@@ -220,12 +220,29 @@ def goal_progress(*, balance: int, budget: int, goal_cents: int, goal_ym: str | 
     return {**out, "status": "open"}
 
 
-def bill_monthly_cents(conn, category_id: int) -> int:
+PER_YEAR = {"monthly": 12, "quarterly": 4, "yearly": 1}
+
+
+def bill_yearly_cents(conn, category_id: int) -> int:
+    """What a category's active bills cost in a year, exactly (whole cents)."""
     rows = conn.execute(
         "SELECT amount_cents, frequency FROM bills WHERE category_id=? AND active=1",
         (category_id,),
     ).fetchall()
-    return round(sum(r["amount_cents"] * PER_MONTH[r["frequency"]] for r in rows))
+    return sum(r["amount_cents"] * PER_YEAR[r["frequency"]] for r in rows)
+
+
+def bill_monthly_cents(conn, category_id: int) -> int:
+    """The usual monthly amount (shown as the category's monthly budget)."""
+    return round(Fraction(bill_yearly_cents(conn, category_id), 12))
+
+
+def bill_month_cents(conn, category_id: int, ym: str) -> int:
+    """This month's share of the yearly bills. Leftover cents are spread across the year so the
+    12 months add up to the yearly cost exactly: a $100.00 yearly bill gives $8.33 in most months
+    and $8.34 in four, never $99.96 a year."""
+    total, m = bill_yearly_cents(conn, category_id), int(ym[5:7])
+    return total * m // 12 - total * (m - 1) // 12
 
 
 def ensure_months(conn, upto: str | None = None) -> None:
@@ -245,13 +262,14 @@ def ensure_months(conn, upto: str | None = None) -> None:
     if not todo:
         return
     cats = conn.execute(
-        "SELECT id, default_budget_cents FROM categories WHERE archived=0"
+        "SELECT id, default_budget_cents, budget_from_bills FROM categories WHERE archived=0"
     ).fetchall()
     for ym in todo:
         conn.execute("INSERT OR IGNORE INTO months(ym) VALUES (?)", (ym,))
         conn.executemany(
             "INSERT OR IGNORE INTO month_budgets(ym, category_id, amount_cents) VALUES (?,?,?)",
-            [(ym, c["id"], c["default_budget_cents"]) for c in cats],
+            [(ym, c["id"], bill_month_cents(conn, c["id"], ym) if c["budget_from_bills"] else c["default_budget_cents"])
+             for c in cats],
         )
 
 
@@ -353,12 +371,15 @@ def set_default_budget(conn, category_id: int, cents: int) -> None:
         set_month_budget(conn, ym, category_id, cents)
 
 
-def refresh_bill_budgets(conn) -> None:
-    """Recompute defaults for categories whose budget comes from their bill list."""
-    for c in conn.execute("SELECT id, default_budget_cents FROM categories WHERE budget_from_bills=1").fetchall():
+def refresh_bill_budgets(conn, force: bool = False) -> None:
+    """Recompute categories whose budget comes from their bill list. Open months get their exact
+    share of the year (see bill_month_cents). force=True after the bills themselves change."""
+    for c in conn.execute("SELECT id, default_budget_cents FROM categories WHERE budget_from_bills=1 AND archived=0").fetchall():
         cents = bill_monthly_cents(conn, c["id"])
-        if cents != c["default_budget_cents"]:
-            set_default_budget(conn, c["id"], cents)
+        if cents != c["default_budget_cents"] or force:
+            conn.execute("UPDATE categories SET default_budget_cents=? WHERE id=?", (cents, c["id"]))
+            for ym in open_months(conn):
+                set_month_budget(conn, ym, c["id"], bill_month_cents(conn, c["id"], ym))
 
 
 # ---------------------------------------------------------------- summaries

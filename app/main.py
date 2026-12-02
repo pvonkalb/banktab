@@ -1410,8 +1410,24 @@ def bills(user=Depends(current_user), conn=Depends(db)):
         "SELECT * FROM bills ORDER BY category_id, CASE frequency WHEN 'monthly' THEN 0 WHEN 'quarterly' THEN 1 ELSE 2 END, name")]
 
 
+def _exists(conn, table: str, row_id: int, what: str) -> None:
+    if not conn.execute(f"SELECT 1 FROM {table} WHERE id=?", (row_id,)).fetchone():
+        raise HTTPException(404, f"That {what} doesn't exist any more. Refresh the page.")
+
+
+def _bill_category(conn, category_id: int | None) -> None:
+    if category_id is None:
+        return
+    c = conn.execute("SELECT archived FROM categories WHERE id=?", (category_id,)).fetchone()
+    if not c:
+        raise core.BudgetError("Pick a category for this bill")
+    if c["archived"]:
+        raise core.BudgetError("That category is retired; pick another one for this bill")
+
+
 @app.post("/api/bills")
 def add_bill(body: BillIn, user=Depends(current_user), conn=Depends(db)):
+    _bill_category(conn, body.category_id)
     with core.tx(conn):
         bid = conn.execute(
             "INSERT INTO bills(name, amount_cents, frequency, renews, category_id, notes, active, due_day, due_month) "
@@ -1419,27 +1435,30 @@ def add_bill(body: BillIn, user=Depends(current_user), conn=Depends(db)):
             (body.name, body.amount_cents, body.frequency, body.renews, body.category_id, body.notes, int(body.active),
              body.due_day, body.due_month if body.frequency != "monthly" else None),
         ).lastrowid
-        core.refresh_bill_budgets(conn)
+        core.refresh_bill_budgets(conn, force=True)
     return {"id": bid}
 
 
 @app.put("/api/bills/{bid}")
 def edit_bill(bid: int, body: BillIn, user=Depends(current_user), conn=Depends(db)):
+    _exists(conn, "bills", bid, "bill")
+    _bill_category(conn, body.category_id)
     with core.tx(conn):
         conn.execute(
             "UPDATE bills SET name=?, amount_cents=?, frequency=?, renews=?, category_id=?, notes=?, active=?, due_day=?, due_month=? "
             "WHERE id=?",
             (body.name, body.amount_cents, body.frequency, body.renews, body.category_id, body.notes, int(body.active),
              body.due_day, body.due_month if body.frequency != "monthly" else None, bid))
-        core.refresh_bill_budgets(conn)
+        core.refresh_bill_budgets(conn, force=True)
     return {"ok": True}
 
 
 @app.delete("/api/bills/{bid}")
 def delete_bill(bid: int, user=Depends(current_user), conn=Depends(db)):
+    _exists(conn, "bills", bid, "bill")
     with core.tx(conn):
         conn.execute("DELETE FROM bills WHERE id=?", (bid,))
-        core.refresh_bill_budgets(conn)
+        core.refresh_bill_budgets(conn, force=True)
     return {"ok": True}
 
 
@@ -1503,6 +1522,7 @@ def add_income(body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
 
 @app.put("/api/income/{iid}")
 def edit_income(iid: int, body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
+    _exists(conn, "income", iid, "income")
     with core.tx(conn):
         conn.execute("UPDATE income SET name=?, amount_cents=?, active=? WHERE id=?",
                      (body.name, body.amount_cents, int(body.active), iid))
@@ -1511,6 +1531,7 @@ def edit_income(iid: int, body: IncomeIn, user=Depends(current_user), conn=Depen
 
 @app.delete("/api/income/{iid}")
 def delete_income(iid: int, user=Depends(current_user), conn=Depends(db)):
+    _exists(conn, "income", iid, "income")
     with core.tx(conn):
         conn.execute("DELETE FROM income WHERE id=?", (iid,))
     return {"ok": True}

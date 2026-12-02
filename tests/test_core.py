@@ -228,3 +228,21 @@ def test_assign_unassigned_raises_one_months_budget_only(conn):
         core.assign_unassigned(conn, "2026-02", 3, 100)
     with pytest.raises(core.BudgetError):
         core.assign_unassigned(conn, "2026-02", 2, 0)
+
+
+def test_bill_shares_add_up_to_the_year_exactly(conn):
+    # $100.00 a year and $50.00 a quarter don't divide into whole cents per month
+    conn.execute("INSERT INTO bills(name, amount_cents, frequency, category_id, active) VALUES ('Domain', 10000, 'yearly', 3, 1)")
+    conn.execute("INSERT INTO bills(name, amount_cents, frequency, category_id, active) VALUES ('Cloud', 4999, 'quarterly', 3, 1)")
+    conn.execute("INSERT INTO bills(name, amount_cents, frequency, category_id, active) VALUES ('Old', 999, 'monthly', 3, 0)")  # inactive
+    year = 10000 + 4999 * 4                       # $299.96 a year: $24.9966.../month
+    assert year % 12
+    shares = [core.bill_month_cents(conn, 3, f"2027-{m:02d}") for m in range(1, 13)]
+    assert sum(shares) == year and max(shares) - min(shares) <= 1
+    assert core.bill_monthly_cents(conn, 3) == round(year / 12)
+    # months created later get their exact share, and the bank over a year covers the bills to the cent
+    core.refresh_bill_budgets(conn, force=True)
+    core.ensure_months(conn, "2027-01")
+    core.ensure_months(conn, "2027-12")
+    got = [r[0] for r in conn.execute("SELECT amount_cents FROM month_budgets WHERE category_id=3 AND ym LIKE '2027-%' ORDER BY ym")]
+    assert got == shares

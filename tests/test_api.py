@@ -589,3 +589,14 @@ def test_import_duplicate_check_matches_each_logged_entry_once(client):
     assert client.post("/api/import/commit", headers=H, json={"rows": good}).json() == {"added": 2}
     kinds = {t["description"]: (t["kind"], t["amount_cents"]) for t in client.get(f"/api/transactions?ym={ym}").json()}
     assert kinds["a"] == ("spend", 700) and kinds["refund"] == ("add", -300)
+
+
+def test_bills_and_income_misuse(client):
+    login(client)
+    bill = {"name": "Phone", "amount_cents": 4500, "frequency": "monthly", "category_id": 1}
+    r = client.post("/api/bills", headers=H, json={**bill, "category_id": 99999})
+    assert r.status_code == 400 and "category" in r.json()["detail"]
+    for method, path, body in (("PUT", "/api/bills/99999", bill), ("DELETE", "/api/bills/99999", None),
+                               ("PUT", "/api/income/99999", {"name": "x", "amount_cents": 100, "active": True}),
+                               ("DELETE", "/api/income/99999", None)):
+        assert client.request(method, path, headers=H, json=body).status_code == 404, path

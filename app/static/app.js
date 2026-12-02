@@ -2196,7 +2196,7 @@ async function settingsBills(body) {
   const billCats = S.categories.filter((c) => c.budget_from_bills);
   const groups = [...billCats.map((c) => [c, bills.filter((b) => b.category_id === c.id)]),
     [null, bills.filter((b) => !billCats.some((c) => c.id === b.category_id))]];
-  body.append(el("p.muted", { style: "margin-top:0" }, "Bills feed the budget of the category they belong to (quarterly ÷ 3, yearly ÷ 12). Inactive bills stay listed but don't count."));
+  body.append(el("p.muted", { style: "margin-top:0" }, "Bills set the budget of the category they belong to: monthly bills as they are, quarterly ÷ 3, yearly ÷ 12. Leftover cents are spread across the year, so twelve months always add up to exactly what the bills cost. Inactive bills stay listed but don't count."));
   for (const [cat, list] of groups) {
     if (!cat && !list.length) continue;
     const total = list.filter((b) => b.active).reduce((a, b) => a + perMonth(b), 0);
@@ -2286,7 +2286,7 @@ async function settingsIncome(body) {
         : el("button.btn.sm.primary", { onclick: saveIt }, "Add")));
   };
   body.append(
-    el("p.muted", { style: "margin-top:0" }, "Monthly take-home income. The Month screen compares it to what you've budgeted (“Left to assign”)."),
+    el("p.muted", { style: "margin-top:0" }, "Monthly take-home income. Settings → Categories subtracts your category budgets from it to show what's left to assign."),
     el("div.card.table-wrap", {}, el("table.t", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Source"), el("th.r", {}, "Per month"), el("th", {}))),
       el("tbody", {}, inc.map(row), row(null)),
@@ -2334,7 +2334,7 @@ async function settingsHousehold(body) {
         el("div.small.faint", {}, "Shown in the menu. Everyone in the household shares one budget.")),
       el("div.field", {}, el("label", {}, "Currency"), currency, el("div.small.faint", {}, "How amounts are shown. Changing it doesn't convert anything.")),
       el("div.field", {}, el("label", {}, "Left to assign buffer (optional)"), buffer,
-        el("div.small.faint", {}, "The amount you like to keep unassigned for mistakes. Leave it empty to turn this off. When Left to assign is more than this, its card points it out so the extra can be given a job.")),
+        el("div.small.faint", {}, "The amount you like to keep unassigned for mistakes. Leave it empty to turn this off. When Left to assign (shown in Settings → Categories) is more than this, it's pointed out there so the extra can be given a job.")),
       isOwner ? el("div.actions", {}, el("a.btn.sm", { href: "/api/household/backup" }, "Download full backup (.db)"),
         el("span.small.faint", {}, "Everything in this budget as one file. Keep it somewhere safe.")) : null),
     el("div.group-h", {}, el("span", {}, "People")),
