@@ -993,8 +993,8 @@ function assignSummary() {
       el("span", {}, el("span.small.faint", {}, "Income"), el("b.num", {}, money(m.income))),
       el("span.op", {}, "−"),
       el("span", {}, el("span.small.faint", {}, `Budgets (${ymLabel(m.ym)})`), el("b.num", {}, money(m.budgeted))),
-      el("span.op", {}, "="),
-      el("span", {}, el("span.small.faint", {}, "Left to assign"), el("b.num.big", { class: tone }, money(m.unassigned)))),
+      el("span.assign-result", {}, el("span.op", {}, "="),
+        el("span", {}, el("span.small.faint", {}, "Left to assign"), el("b.num.big", { class: tone }, money(m.unassigned))))),
     el("p.small", { class: tone || "faint", style: "margin:8px 0 0" },
       m.unassigned < 0 ? `Budgets add up to ${money(-m.unassigned)} more than income. Lower a budget below, or add income in Settings → Income.`
         : buffer && extra > 0 ? `${money(extra)} more than your ${money(buffer)} buffer. Raise a category's budget below, or give it a job for this month only.`
@@ -1176,7 +1176,8 @@ async function renderCategory(id, ym) {
 
   const last = hist.filter((h) => h.ym <= ym).slice(-12);
   if (!last.length) { histWrap.replaceChildren(el("div.faint", {}, "No history.")); return; }
-  const avail = (h) => Math.max(0, h.budget + h.money_in);  // the month's money: budget plus moved in / added
+  const avail = (h) => Math.max(0, h.budget + h.money_in);
+  const anyIn = last.some((h) => h.money_in);  // the month's money: budget plus moved in / added
   const max = Math.max(1, ...last.map((h) => Math.max(h.spent, avail(h))));
   histWrap.replaceChildren(
     el("div.hist", { role: "img", "aria-label": "Spending vs money available (budget plus moved in or added), last 12 months" },
@@ -1184,10 +1185,11 @@ async function renderCategory(id, ym) {
         el("b", { style: `bottom:${(avail(h) / max) * 100}%` }),
         el("i", { class: h.spent > h.budget + h.money_in ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
     el("div.hist-x", {}, last.map((h) => el("span", {}, ymLabel(h.ym, true).split(" ")[0]))),
-    el("div.table-wrap", { style: "margin-top:10px" }, el("table.t", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Month"), el("th.r", {}, "Budget"), el("th.r", {}, "Moved/added"), el("th.r", {}, "Spent"), el("th.r", {}, "Bank"))),
+    el("div.table-wrap", { style: "margin-top:10px" }, el("table.t.hist-table", {},
+      // The "Moved in" column only when some month had money moved in or added (it's usually empty).
+      el("thead", {}, el("tr", {}, el("th", {}, "Month"), el("th.r", {}, "Budget"), anyIn ? el("th.r", {}, "Moved in") : null, el("th.r", {}, "Spent"), el("th.r", {}, "Bank"))),
       el("tbody", {}, [...last].reverse().map((h) => el("tr.click", { onclick: () => go(`#/cat/${id}/${h.ym}`) },
-        el("td", {}, ymLabel(h.ym, true)), el("td.r", {}, moneyEl(h.budget)), el("td.r", {}, h.money_in ? moneyEl(h.money_in) : ""), el("td.r", {}, moneyEl(h.spent)), el("td.r", {}, moneyEl(h.balance))))))));
+        el("td", {}, ymLabel(h.ym, true)), el("td.r", {}, moneyEl(h.budget)), anyIn ? el("td.r", {}, h.money_in ? moneyEl(h.money_in) : "") : null, el("td.r", {}, moneyEl(h.spent)), el("td.r", {}, moneyEl(h.balance))))))));
 }
 
 // ------------------------------------------------------------------ add / edit

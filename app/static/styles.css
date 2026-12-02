@@ -613,3 +613,13 @@ a.cover:hover { text-decoration: underline; }
 .assign-eq b { font-size: 17px; }
 .assign-eq b.big { font-size: 22px; }
 .assign-eq .op { font-size: 18px; color: var(--ink-3); padding-bottom: 2px; }
+
+.assign-result { display: flex; align-items: flex-end; gap: 14px; }
+.assign-result > span:not(.op) { display: grid; gap: 2px; }
+/* Category history table: fits a phone (short month names on one line, tighter cells) */
+.hist-table td:first-child { white-space: nowrap; }
+@media (max-width: 480px) {
+  .hist-table { font-size: 13px; }
+  .hist-table th, .hist-table td { padding: 7px 5px; }
+  .hist-table th:first-child, .hist-table td:first-child { padding-left: 10px; }
+}

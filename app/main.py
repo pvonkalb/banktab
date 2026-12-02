@@ -390,6 +390,13 @@ class SecondStep(BaseModel):
     code: str = Field(max_length=40)
 
 
+def _wrong_code_message(code: str) -> str:
+    """A 6-digit app code and a recovery code fail for different reasons; say the right one."""
+    if len("".join(ch for ch in code if ch.isdigit())) == 6 and len(code.strip()) <= 8:
+        return "That code isn't right. Check the time on your phone and try the newest code."
+    return "That recovery code isn't right or was already used. Each one works once; try another."
+
+
 @app.post("/api/login/2fa")
 def login_second_step(body: SecondStep, request: Request, response: Response, conn=Depends(acct)):
     _require_header(request)
@@ -412,7 +419,7 @@ def login_second_step(body: SecondStep, request: Request, response: Response, co
                     error = (401, "Too many wrong codes. Log in again.")
                 else:
                     conn.execute("UPDATE login_challenges SET tries=tries+1 WHERE token_hash=?", (ch["token_hash"],))
-                    error = (401, "That code isn't right. Check the time on your phone and try the newest code.")
+                    error = (401, _wrong_code_message(body.code))
             else:
                 conn.execute("DELETE FROM login_challenges WHERE token_hash=?", (ch["token_hash"],))
                 _start_session(conn, uid, response, request)
@@ -534,7 +541,7 @@ class SignupIn(BaseModel):
     website: str = ""  # honeypot: people leave it empty, form-filling bots don't
 
 
-def _new_user(conn, *, name, email, password, household_id, role, verified: bool) -> int:
+def _new_user(conn, *, name, email, password, household_id, role, verified: bool, require_verify: bool | None = None) -> int:
     accounts.check_new_password(password)
     if conn.execute("SELECT 1 FROM users WHERE username=? OR email=?", (email, email)).fetchone():
         raise accounts.AccountError("There's already an account with that email. Try logging in or resetting your password.")
@@ -543,7 +550,7 @@ def _new_user(conn, *, name, email, password, household_id, role, verified: bool
                             theme, accent)
            VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (email, email, dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if verified else None,
-         int(not verified), name.strip(), hash_password(password), household_id, role,
+         int(not verified if require_verify is None else require_verify), name.strip(), hash_password(password), household_id, role,
          accounts.DEFAULT_THEME, accounts.DEFAULT_ACCENT)).lastrowid
 
 
@@ -667,13 +674,18 @@ def join(body: JoinIn, request: Request, response: Response, conn=Depends(acct))
         t = accounts.use_token(conn, body.token, "invite")
         # An invite emailed to this exact address proves they own it.
         verified = bool(t["email"]) and t["email"].lower() == email.lower()
+        # Without outgoing email there's no way to confirm an address, and the one-time invite link
+        # (handed over by the owner) is proof enough: let them straight in. Their email stays
+        # unconfirmed, so it can't be used for password resets until it is.
+        trust_link = not verified and not accounts.email_enabled()
         uid = _new_user(conn, name=body.name, email=email, password=body.password,
-                        household_id=t["household_id"], role="member", verified=verified)
-        if verified:
+                        household_id=t["household_id"], role="member", verified=verified,
+                        require_verify=False if trust_link else None)
+        if verified or trust_link:
             _start_session(conn, uid, response, request)
         else:
             _send_verify(conn, request, uid, email)
-    return {"ok": True, "verify": not verified}
+    return {"ok": True, "verify": not (verified or trust_link)}
 
 
 # ---------------------------------------------------------------- household & account settings

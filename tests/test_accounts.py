@@ -136,7 +136,7 @@ def test_password_reset(env):
     client_for("sam@example.com", "brand new passphrase")   # email works as login too
 
 
-def test_invite_join_and_members(env):
+def test_invite_join_and_members(env, monkeypatch):
     data, sent = env
     make_household(data, "Sam & Alex", "sam")
     p = client_for("sam")
@@ -160,7 +160,9 @@ def test_invite_join_and_members(env):
     # invite links are one-use
     assert anon.post("/api/join", headers=H, json={"token": token, "name": "X", "email": "x@example.com",
                                                    "password": "another passphrase"}).status_code == 400
-    # a link-only invite (no email) needs the joiner to confirm their address
+    # a link-only invite (no email) needs the joiner to confirm their address, when email can be sent
+    monkeypatch.setenv("BUDGET_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setattr(main, "BASE_URL", "https://budget.example.com")
     t2 = link_token(p.post("/api/household/invites", headers=H, json={}).json()["link"])
     assert TestClient(main.app).post("/api/join", headers=H, json={"token": t2, "name": "Kid", "email": "kid@example.com",
                                                                    "password": "kids passphrase!"}).json()["verify"] is True
@@ -424,3 +426,20 @@ def test_new_accounts_start_on_bank_theme(env, monkeypatch):
     db.close()
     html = c.get("/").text
     assert '<html lang="en" data-theme="bank" data-accent="gold">' in html   # sign-in screen
+
+
+def test_invite_join_without_email_setup_signs_straight_in(env, monkeypatch):
+    """No SMTP configured (a typical home server): someone joining from an invite link that wasn't
+    emailed to them must not be stuck waiting for a confirmation email that can never arrive."""
+    monkeypatch.delenv("BUDGET_SMTP_HOST", raising=False)
+    data, _ = env
+    make_household(data, "H", "sam")
+    owner = client_for("sam")
+    link = owner.post("/api/household/invites", headers=H, json={}).json()["link"]
+    token = link.split("token=")[1]
+    c = TestClient(main.app)
+    r = c.post("/api/join", headers=H, json={"token": token, "name": "Riley", "email": "riley@example.com", "password": "a long enough password"})
+    assert r.status_code == 200 and r.json()["verify"] is False
+    assert c.get("/api/state").status_code == 200                         # signed in right away
+    c2 = TestClient(main.app)                                              # and can log in again later
+    assert c2.post("/api/login", headers=H, json={"username": "riley@example.com", "password": "a long enough password"}).status_code == 200
