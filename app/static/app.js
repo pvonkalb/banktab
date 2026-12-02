@@ -959,7 +959,8 @@ async function renderMonth(ym) {
 
   $app.replaceChildren(shell("month",
     header, banner, stats, barKey(m.pace), tabBar, ...lists,
-    el("div.section-h", {}, entriesH, el("div.actions", {}, search, isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null)),
+    el("div.section-h", {}, entriesH, el("div.actions", {}, search, isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null,
+      isOpen ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
     txWrap));
 
   let txs = null;
@@ -2118,8 +2119,8 @@ async function renderReports(params) {
     stats, planCard, chart, bankCard, intentCard,
     el("div.group-h", {}, el("span", {}, "Spending by category")),
     catTable(list.filter((t) => !isSaved(t.id))),
-    list.some((t) => isSaved(t.id)) ? [el("div.group-h", {}, el("span", {}, "Invested")), catTable(list.filter((t) => isSaved(t.id)))] : null,
-    el("p.small.faint", {}, "Spent counts purchases only (not the old Uncategorized rows): moving money between categories isn't spending, money added (gifts, bonuses, paybacks) is shown separately, and categories marked Investment in Settings count as invested. " +
+    list.some((t) => isSaved(t.id)) ? [el("div.group-h", {}, el("span", {}, "Invested (part of Spent)")), catTable(list.filter((t) => isSaved(t.id)))] : null,
+    el("p.small.faint", {}, "Spent counts purchases only (not the old Uncategorized rows): moving money between categories isn't spending, money added (gifts, bonuses, paybacks) is shown separately, and categories marked Investment in Settings are listed under Invested (they still count in Spent, so the two tables add up to it). " +
       "Change compares with the same number of months in the previous period. Tap a month bar or a category to dig in."),
   ].flat().filter(Boolean));
 }
@@ -2651,14 +2652,53 @@ async function renderImport(body) {
       "You'll review every row before anything is added, and rows that look already logged are left unticked."),
     el("div.card.pad", { style: "max-width:680px;margin-bottom:14px" }, file),
     area);
-  file.addEventListener("change", async () => {
-    const f = file.files[0];
-    if (!f) return;
-    if (f.size > 2_000_000) return toast("That file is too big (2 MB max)", true);
-    const rows = parseCSV(await f.text());
-    if (rows.length < 2) return toast("That file doesn't look like a CSV with transactions", true);
-    importMapping(area, rows);
-  });
+  file.addEventListener("change", () => startStatement(area, file));
+}
+
+// A bank's column choices are remembered per header row, so next week's file from the same bank
+// goes straight to the review. "Change columns" brings the step back.
+const csvMapKey = (head) => "banktab.csvmap." + head.map((h) => h.trim().toLowerCase()).join("|");
+function loadCsvMap(head) {
+  try {
+    const m = JSON.parse(localStorage.getItem(csvMapKey(head)) || "null");
+    return m && ["neg", "pos", "split"].includes(m.mode) && [m.date, m.desc, m.amt, m.debit, m.credit].every((i) => Number.isInteger(i) && i >= -1 && i < head.length) ? m : null;
+  } catch { return null; }
+}
+function saveCsvMap(head, m) { try { localStorage.setItem(csvMapKey(head), JSON.stringify(m)); } catch { /* fine */ } }
+function rowsFromCsv(rows, m) {
+  const out = [], skipped = [];
+  for (const r of rows.slice(1)) {
+    const date = parseDateLoose(r[m.date]);
+    let cents;
+    if (m.mode === "split") {
+      const d = moneyLoose(r[m.debit]), c = moneyLoose(r[m.credit]);
+      cents = d ? Math.abs(d) : c ? -Math.abs(c) : null;
+    } else {
+      const a = moneyLoose(r[m.amt]);
+      cents = a === null ? null : m.mode === "neg" ? -a : a;
+    }
+    if (!date || !cents) {
+      skipped.push(`${(r[m.desc] || "").trim() || "(no description)"}: ${!date ? `date “${(r[m.date] || "").trim() || "blank"}” isn't a real date` : "no amount"}`);
+      continue;
+    }
+    out.push({ date, description: (r[m.desc] || "").trim().slice(0, 200), amount_cents: cents });
+  }
+  return { out, skipped };
+}
+async function startStatement(area, file) {
+  const f = file.files[0];
+  if (!f) return;
+  if (f.size > 2_000_000) return toast("That file is too big (2 MB max)", true);
+  const rows = parseCSV(await f.text());
+  if (rows.length < 2) return toast("That file doesn't look like a CSV with transactions", true);
+  const saved = loadCsvMap(rows[0]);
+  if (saved) {
+    const { out, skipped } = rowsFromCsv(rows, saved);
+    if (out.length) {
+      try { return await importReview(area, out, skipped, { remap: () => importMapping(area, rows) }); } catch (x) { return toast(x.message, true); }
+    }
+  }
+  importMapping(area, rows);
 }
 
 function importMapping(area, rows) {
@@ -2668,15 +2708,16 @@ function importMapping(area, rows) {
     const s = el("select.input", {}, allowNone ? el("option", { value: "-1" }, "—") : null, head.map((h, i) => el("option", { value: i }, h || `Column ${i + 1}`)));
     s.value = String(idx); return s;
   };
-  const dateCol = sel(Math.max(0, find(/^transaction date$/i, /^date$/i, /date/i)));
-  const descCol = sel(Math.max(0, find(/^description$/i, /^name$/i, /payee|merchant|description|transaction/i, /memo/i)));
+  const saved = loadCsvMap(rows[0]);
+  const dateCol = sel(saved ? saved.date : Math.max(0, find(/^transaction date$/i, /^date$/i, /date/i)));
+  const descCol = sel(saved ? saved.desc : Math.max(0, find(/^description$/i, /^name$/i, /payee|merchant|description|transaction/i, /memo/i)));
   const debitIdx = find(/^debit$/i, /withdraw/i), creditIdx = find(/^credit$/i, /deposit/i), amtIdx = find(/^amount$/i, /amount/i);
   const mode = el("select.input", {},
     el("option", { value: "neg" }, "One amount column: negative = spending (US Bank)"),
     el("option", { value: "pos" }, "One amount column: positive = spending"),
     el("option", { value: "split" }, "Separate debit and credit columns (Capital One)"));
-  mode.value = debitIdx >= 0 && creditIdx >= 0 ? "split" : "neg";
-  const amtCol = sel(Math.max(0, amtIdx)), debitCol = sel(debitIdx, true), creditCol = sel(creditIdx, true);
+  mode.value = saved ? saved.mode : debitIdx >= 0 && creditIdx >= 0 ? "split" : "neg";
+  const amtCol = sel(saved ? Math.max(0, saved.amt) : Math.max(0, amtIdx)), debitCol = sel(saved ? saved.debit : debitIdx, true), creditCol = sel(saved ? saved.credit : creditIdx, true);
   const amtField = el("div.field", {}, el("label", {}, "Amount column"), amtCol);
   const splitFields = el("div.row2", {}, el("div.field", {}, el("label", {}, "Debit (spending)"), debitCol), el("div.field", {}, el("label", {}, "Credit (money in)"), creditCol));
   const showMode = () => { amtField.classList.toggle("hidden", mode.value === "split"); splitFields.classList.toggle("hidden", mode.value !== "split"); };
@@ -2684,34 +2725,21 @@ function importMapping(area, rows) {
 
   area.replaceChildren(el("div.card.pad.form", { style: "max-width:680px;margin-bottom:14px" },
     el("h2.card-title", {}, `Found ${rows.length - 1} rows. Which columns are which?`),
+    el("p.small.faint", { style: "margin:0" }, "Banktab remembers this for files from the same bank, so next time it goes straight to the review."),
     el("div.row2", {}, el("div.field", {}, el("label", {}, "Date"), dateCol), el("div.field", {}, el("label", {}, "Description"), descCol)),
     el("div.field", {}, el("label", {}, "Amounts"), mode), amtField, splitFields,
     el("div.actions", {}, el("button.btn.primary", {
       onclick: async () => {
-        const out = [], skipped = [];
-        for (const r of rows.slice(1)) {
-          const date = parseDateLoose(r[+dateCol.value]);
-          let cents;
-          if (mode.value === "split") {
-            const d = moneyLoose(r[+debitCol.value]), c = moneyLoose(r[+creditCol.value]);
-            cents = d ? Math.abs(d) : c ? -Math.abs(c) : null;
-          } else {
-            const a = moneyLoose(r[+amtCol.value]);
-            cents = a === null ? null : mode.value === "neg" ? -a : a;
-          }
-          if (!date || !cents) {
-            skipped.push(`${(r[+descCol.value] || "").trim() || "(no description)"}: ${!date ? `date “${(r[+dateCol.value] || "").trim() || "blank"}” isn't a real date` : "no amount"}`);
-            continue;
-          }
-          out.push({ date, description: (r[+descCol.value] || "").trim().slice(0, 200), amount_cents: cents });
-        }
+        const m = { date: +dateCol.value, desc: +descCol.value, mode: mode.value, amt: +amtCol.value, debit: +debitCol.value, credit: +creditCol.value };
+        const { out, skipped } = rowsFromCsv(rows, m);
         if (!out.length) return toast("No rows with a date and amount. Check the columns.", true);
-        try { await importReview(area, out, skipped); } catch (x) { toast(x.message, true); }
+        saveCsvMap(rows[0], m);
+        try { await importReview(area, out, skipped, { remap: () => importMapping(area, rows) }); } catch (x) { toast(x.message, true); }
       },
     }, "Next: review rows"))));
 }
 
-async function importReview(area, rows, skipped = []) {
+async function importReview(area, rows, skipped = [], { remap } = {}) {
   rows.sort((a, b) => b.date.localeCompare(a.date));
   const [checks, sugg] = await Promise.all([api("POST", "/api/import/check", { rows }), getSuggestions()]);
   const opens = openMonths();
@@ -2747,18 +2775,32 @@ async function importReview(area, rows, skipped = []) {
           ym !== r.date.slice(0, 7) ? el("span", {}, ` · ${ymLabel(r.date.slice(0, 7), true)} is closed`) : null)),
       el("div.imp-amt.num", { class: r.amount_cents < 0 ? "pos" : null }, (r.amount_cents < 0 ? "+" : "") + money(Math.abs(r.amount_cents))),
       cat, month);
-    return { r, on, desc, cat, month, row };
+    return { r, on, desc, cat, month, row, group: dup ? "dup" : payment || pay ? "skip" : "new" };
   });
+  // The other direction: entries logged in Banktab inside the statement's dates that no row matched.
+  const dates = rows.map((r) => r.date).sort();
+  const matched = checks.map((c) => c.duplicate_of?.id).filter(Boolean);
+  const notOnStatement = await api("POST", "/api/import/unmatched", { start: dates[0], end: dates[dates.length - 1], matched_ids: matched }).catch(() => []);
   const count = el("strong", {});
   const upd = () => { count.textContent = String(items.filter((x) => x.on.checked).length); };
-  area.replaceChildren(
-    el("div.section-h", {}, el("h2", {}, "Review"), el("span.muted", {}, count, " rows will be added")),
-    el("p.small.faint", { style: "margin-top:0" }, "Amounts with + are money coming in (refunds, deposits). Untick anything you don't want, like credit card payments or transfers."),
+  const of = (g) => items.filter((x) => x.group === g);
+  const fresh = of("new"), dups = of("dup"), skips = of("skip");
+  const fold = (title, list, note) => list.length ? el("details.card.imp-fold", {},
+    el("summary", {}, title), note ? el("p.small.faint", { style: "margin:0;padding:0 14px 8px" }, note) : null,
+    el("div.imp-list", { onchange: upd }, list.map((x) => x.row))) : null;
+  area.replaceChildren(...[
+    el("div.section-h", {}, el("h2", {}, `Statement ${dateLabel(dates[0])} – ${dateLabel(dates[dates.length - 1])}`),
+      el("span.muted", {}, count, " ticked to add")),
+    remap ? el("p.small.faint", { style: "margin-top:0" }, "Columns as last time for this bank. ",
+      el("button.link-btn", { type: "button", onclick: remap }, "Change columns")) : null,
     skipped.length ? el("details.card.pad.imp-skipped", { style: "margin-bottom:10px" },
       el("summary", {}, `${skipped.length} row${skipped.length > 1 ? "s" : ""} from the file won't be imported (no real date or no amount, like a totals line)`),
       el("ul.small", { style: "margin:8px 0 0" }, skipped.map((t) => el("li", {}, t)))) : null,
-    el("div.card.imp-list", { onchange: upd }, items.map((x) => x.row)),
-    el("div.actions", { style: "margin:14px 0 30px" }, el("button.btn.primary", {
+    el("h3.imp-h", {}, `Not logged yet (${fresh.length})`),
+    fresh.length ? el("div.card.imp-list", { onchange: upd }, fresh.map((x) => x.row))
+      : el("div.card.pad.muted", {}, "Everything on this statement is already in Banktab."),
+    el("p.small.faint", {}, "Amounts with + are money coming in (refunds). Pick a category for each, untick anything you don't want, then add them."),
+    el("div.actions", { style: "margin:4px 0 18px" }, el("button.btn.primary", {
       onclick: async (e) => {
         const chosen = items.filter((x) => x.on.checked);
         const missing = chosen.filter((x) => !x.cat.value);
@@ -2772,8 +2814,31 @@ async function importReview(area, rows, skipped = []) {
           go(`#/month/${latestOpen()}`);
         } catch (x) { toast(x.message, true); e.target.disabled = false; }
       },
-    }, "Add ticked rows")));
+    }, "Add ticked rows")),
+    fold(`Already logged (${dups.length})`, dups, "Matched to an entry with the same amount within 4 days. Tick one only if it really is a second purchase."),
+    fold(`Card payments, transfers and pay (${skips.length})`, skips, "Left out so nothing is counted twice: card payments move money that's already budgeted, and pay is already your income."),
+    notOnStatement.length ? el("details.card.imp-fold", {},
+      el("summary", {}, `In Banktab but not on this statement (${notOnStatement.length})`),
+      el("p.small.faint", { style: "margin:0;padding:0 14px 8px" }, "Logged with a date in this statement's range, but no row matched. Fine if it was cash or another card; otherwise check for a typo in the amount or an entry logged twice."),
+      el("div", {}, notOnStatement.map((t) => el("a.imp-row.imp-link", { href: `#/edit/${t.id}` },
+        el("div.imp-main", {}, el("div", {}, t.description || "(no description)"), el("div.small.faint", {}, `${dateLabel(t.date)} · ${t.category || ""}`)),
+        el("div.imp-amt.num", { class: t.amount_cents < 0 ? "pos" : null }, (t.amount_cents < 0 ? "+" : "") + money(Math.abs(t.amount_cents))))))) : null,
+  ].filter(Boolean));  // replaceChildren would print an empty section as the word "null"
   upd();
+}
+
+// "Check a statement": the weekly routine of putting the card statement next to the budget.
+async function renderStatement() {
+  await loadState();
+  const file = el("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Statement CSV file" });
+  const area = el("div", {});
+  file.addEventListener("change", () => startStatement(area, file));
+  $app.replaceChildren(shell("month", topBar("Check a statement", "#/month"),
+    el("p.muted", { style: "margin-top:0;max-width:680px" },
+      "Download your card or bank activity as a CSV (Capital One, US Bank and most banks offer it) and pick it here. ",
+      "Banktab shows what's on the statement but not logged yet, ready to add, and anything logged that isn't on it. Nothing is added until you say so."),
+    el("div.card.pad", { style: "max-width:680px;margin-bottom:14px" }, file),
+    area));
 }
 
 // ------------------------------------------------------------------ router
@@ -2804,6 +2869,7 @@ async function render() {
       case "cat": return await renderCategory(+parts[1], parts[2]);
       case "add": return await renderEntryForm(params);
       case "batch": return await renderBatch(params);
+      case "statement": return await renderStatement();
       case "edit": return await renderEntryForm(params, +parts[1]);
       case "search": return await renderSearch(decodeURIComponent(parts.slice(1).join("/")));
       case "reports": return await renderReports(params);

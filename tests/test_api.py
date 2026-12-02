@@ -600,3 +600,23 @@ def test_bills_and_income_misuse(client):
                                ("PUT", "/api/income/99999", {"name": "x", "amount_cents": 100, "active": True}),
                                ("DELETE", "/api/income/99999", None)):
         assert client.request(method, path, headers=H, json=body).status_code == 404, path
+
+
+def test_statement_check_lists_logged_entries_not_on_the_statement(client):
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    mk = lambda day, cents, desc: client.post("/api/entries", headers=H, json={
+        "ym": ym, "category_id": 1, "amount_cents": cents, "description": desc, "date": f"{ym}-{day:02d}"}).json()["id"]
+    on_card = mk(5, 4210, "costco")
+    typo = mk(6, 1999, "typo: should be 19.90")
+    outside = mk(25, 500, "after the statement")
+    rows = [{"date": f"{ym}-05", "description": "COSTCO WHSE", "amount_cents": 4210},
+            {"date": f"{ym}-06", "description": "CAFE", "amount_cents": 1990}]
+    checks = client.post("/api/import/check", headers=H, json={"rows": rows}).json()
+    matched = [c["duplicate_of"]["id"] for c in checks if c["duplicate_of"]]
+    assert matched == [on_card]
+    out = client.post("/api/import/unmatched", headers=H, json={"start": f"{ym}-01", "end": f"{ym}-20", "matched_ids": matched}).json()
+    ids = [r["id"] for r in out]
+    assert typo in ids and on_card not in ids and outside not in ids
+    assert client.post("/api/import/unmatched", headers=H, json={"start": "2026-13-01", "end": f"{ym}-20"}).status_code == 400
+    assert client.post("/api/import/unmatched", headers=H, json={"start": f"{ym}-20", "end": f"{ym}-01"}).status_code == 400

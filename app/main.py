@@ -1739,6 +1739,34 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
     return out
 
 
+class StatementGap(BaseModel):
+    start: str = Field(max_length=10)
+    end: str = Field(max_length=10)
+    matched_ids: list[int] = Field(default=[], max_length=5000)
+
+
+@app.post("/api/import/unmatched")
+def import_unmatched(body: StatementGap, user=Depends(current_user), conn=Depends(db)):
+    """The other direction of a statement check: entries logged in Banktab, dated inside the
+    statement's range, that no row of the statement matched. Typos and double entries show up
+    here (so do cash and other cards, which the page says)."""
+    try:
+        start, end = dt.date.fromisoformat(body.start), dt.date.fromisoformat(body.end)
+    except ValueError:
+        raise core.BudgetError("Those statement dates aren't real dates")
+    if end < start or (end - start).days > 400:
+        raise core.BudgetError("A statement should cover a year or less")
+    skip = set(body.matched_ids)
+    rows = conn.execute(
+        """SELECT t.id, COALESCE(t.posted_date, t.date) AS date, t.description, t.amount_cents, t.kind, t.ym,
+                  c.name AS category, t.source
+           FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+           WHERE t.kind IN ('spend', 'add') AND COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
+           ORDER BY COALESCE(t.posted_date, t.date) DESC, t.id DESC""",
+        (start.isoformat(), end.isoformat())).fetchall()
+    return [dict(r) for r in rows if r["id"] not in skip]
+
+
 class ImportCommitRow(ImportRow):
     category_id: int
     ym: str = Field(max_length=7)
