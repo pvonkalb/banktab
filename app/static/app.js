@@ -128,7 +128,8 @@ function tidyMoneyInput(input) {
 
 function ymLabel(ym, short = false) {
   const [y, m] = ym.split("-").map(Number);
-  return short ? `${MONTH_NAMES[m - 1].slice(0, 3)} ${String(y).slice(2)}` : `${MONTH_NAMES[m - 1]} ${y}`;
+  // Short is "Dec 2026", never "Dec 26", which reads as the 26th of December.
+  return short ? `${MONTH_NAMES[m - 1].slice(0, 3)} ${y}` : `${MONTH_NAMES[m - 1]} ${y}`;
 }
 function dateLabel(d) {
   if (!d) return "";
@@ -679,8 +680,9 @@ function monthHeader(base, ...right) {
   const m = S.summary, isOpen = m.status === "open";
   const months = S.months.map((x) => x.ym);
   const idx = months.indexOf(m.ym);
+  const narrow = matchMedia("(max-width: 380px)").matches;  // small phones: "Dec 2026" so it isn't cut to "December 2…"
   const select = el("select", { "aria-label": "Month", onchange: (e) => go(`${base}/${e.target.value}`) },
-    [...S.months].reverse().map((x) => el("option", { value: x.ym, selected: x.ym === m.ym }, ymLabel(x.ym))));
+    [...S.months].reverse().map((x) => el("option", { value: x.ym, selected: x.ym === m.ym }, ymLabel(x.ym, narrow))));
   return el("header.top", { class: right.some(Boolean) ? "has-action" : null },
     el("div.month-switch", {},
       el("button.icon-btn", { "aria-label": "Previous month", disabled: idx <= 0, onclick: () => go(`${base}/${months[idx - 1]}`) }, icon("left")),
@@ -1060,6 +1062,7 @@ function howItWorks() {
     el("ol.intro-list", {},
       el("li", {}, el("b", {}, "Give every dollar a job. "), "Each month your income is split across categories (Settings → Categories sets the amounts)."),
       el("li", {}, el("b", {}, "Spend from a category. "), "Log purchases with ", el("b", {}, "Add"), ". Each row shows what that category has left."),
+      el("li", {}, el("b", {}, "Check your statement weekly. "), "On the Month page, ", el("b", {}, "Check a statement"), " takes your card's CSV and shows what isn't logged yet, plus anything logged that the card never charged."),
       el("li", {}, el("b", {}, "Leftovers roll into its bank. "), "Whatever a category doesn't spend stays in its bank for later, like a trip or a repair."),
       el("li", {}, el("b", {}, "Over? "), "Fine while its bank covers it. If not, tap ", el("b", {}, "Cover"), " to move money in from another category."),
       el("li", {}, el("b", {}, "Close the month "), "once everything has posted. That locks its numbers so later changes can't rewrite them.")),
@@ -2704,7 +2707,7 @@ async function startStatement(area, file) {
     const { out, skipped } = rowsFromCsv(rows, saved);
     if (out.length) {
       if (tooManyRows(out.length)) return;
-      try { return await importReview(area, out, skipped, { remap: () => importMapping(area, rows) }); } catch (x) { return toast(x.message, true); }
+      try { return await importReview(area, out, skipped, { remap: () => importMapping(area, rows), fromSaved: true }); } catch (x) { return toast(x.message, true); }
     }
   }
   importMapping(area, rows);
@@ -2749,7 +2752,7 @@ function importMapping(area, rows) {
     }, "Next: review rows"))));
 }
 
-async function importReview(area, rows, skipped = [], { remap } = {}) {
+async function importReview(area, rows, skipped = [], { remap, fromSaved = false } = {}) {
   rows.sort((a, b) => b.date.localeCompare(a.date));
   const [checks, sugg] = await Promise.all([api("POST", "/api/import/check", { rows }), getSuggestions()]);
   const opens = openMonths();
@@ -2801,7 +2804,7 @@ async function importReview(area, rows, skipped = [], { remap } = {}) {
   area.replaceChildren(...[
     el("div.section-h", {}, el("h2", {}, `Statement ${dateLabel(dates[0])} – ${dateLabel(dates[dates.length - 1])}`),
       el("span.muted", {}, count, " ticked to add")),
-    remap ? el("p.small.faint", { style: "margin-top:0" }, "Columns as last time for this bank. ",
+    remap ? el("p.small.faint", { style: "margin-top:0" }, fromSaved ? "Columns as last time for this bank. " : "Columns saved for this bank, so next time this step is skipped. ",
       el("button.link-btn", { type: "button", onclick: remap }, "Change columns")) : null,
     skipped.length ? el("details.card.pad.imp-skipped", { style: "margin-bottom:10px" },
       el("summary", {}, `${skipped.length} row${skipped.length > 1 ? "s" : ""} from the file won't be imported (no real date or no amount, like a totals line)`),

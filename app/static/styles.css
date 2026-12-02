@@ -361,7 +361,7 @@ main.setup h1 { margin: 0 0 6px; font-size: 26px; }
 
 /* ---------- CSV import review */
 .imp-list { padding: 0 12px; }
-.imp-row { display: grid; grid-template-columns: auto 1fr 100px 170px 96px; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.imp-row { display: grid; grid-template-columns: auto 1fr 100px 170px 116px; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .imp-row:last-child { border-bottom: 0; }
 .imp-row input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 .imp-row.dup .imp-main input { color: var(--ink-3); }

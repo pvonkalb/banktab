@@ -74,8 +74,11 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   used most lately come first, and amounts of $10,000 or more ask before saving (extra zeros happen).
 - **Add several**: a spreadsheet-style grid for catching up on a week of card statements.
   <kbd>Enter</kbd> moves down a column, so you can type all the places, then all the prices.
-- **Bank CSV import** (US Bank, Capital One and most banks): review every row first;
-  already-logged rows and card payments are flagged so nothing is counted twice.
+- **Check a statement** (Month page): the weekly routine in one screen. Pick your card's CSV (US Bank,
+  Capital One and most banks) and Banktab sorts it into *not logged yet* (categories guessed, ready to add),
+  *already logged*, *card payments, transfers and pay* (left out so nothing counts twice), and *in Banktab
+  but not on this statement*, which is where typos and double entries show up. It remembers each bank's
+  columns, so after the first time it goes straight to the review. Nothing is added until you say so.
 
 **Seeing where it went**
 - **Dashboard** with every envelope's budget, spending and balance in one table, and an icon for how each
@@ -109,7 +112,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
     <td width="50%"><img src="docs/screenshots/reports.png" alt="Reports: monthly spending chart, spending by group and category"><br><sub><b>Reports.</b> Month, quarter or year, against budget.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/import.png" alt="Bank CSV import review with categories guessed and a transfer flagged"><br><sub><b>Bank import.</b> Every row reviewed; transfers and duplicates flagged.</sub></td>
+    <td><img src="docs/screenshots/import.png" alt="Statement check sorting a card CSV into not logged yet, already logged, payments, and not on the statement"><br><sub><b>Check a statement.</b> What's new, what's logged, and what the card never charged.</sub></td>
     <td><img src="docs/screenshots/theme-paper.png" alt="Dashboard in the Paper theme"><br><sub><b>Themes.</b> Bank for dark, Paper for light, or follow your device.</sub></td>
   </tr>
   <tr>
@@ -221,7 +224,7 @@ python tools/demo.py --data demo-data                       # made-up demo house
 ```
 
 With Docker, prefix these with `docker compose exec banktab`. Moving from a spreadsheet? Export
-transactions as CSV and use **Settings → Import**.
+transactions as CSV and use **Settings → Import** (the same review as Check a statement).
 
 ### Wall displays (Home Assistant and similar)
 
