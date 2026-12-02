@@ -55,8 +55,9 @@ the month, and whatever's left in a tab stays there for later.
   saving for money you're putting aside. Spent always means purchases; moved or added money is shown separately.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
   and the monthly amount needed to get there on time.
-- **Reports** by month, quarter or year: trends against budget, by group and category,
-  versus the previous period and the same period last year.
+- **Reports** by month, quarter or year: each category's spending against what it had (budget plus
+  money moved in or added), or switch to a donut of where it went by group; a line of the bank growing
+  month by month; trends versus the previous period and the same period last year.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
 

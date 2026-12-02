@@ -63,6 +63,20 @@ def test_spent_is_purchases_only(conn):
     assert s["left"] == s["budgeted"] - s["spent"] + s["added"]
 
 
+def test_bank_history_matches_month_summary(conn):
+    for ym in ("2026-01", "2026-02", "2026-03"):
+        core.ensure_months(conn, ym)
+    core.add_entry(conn, ym="2026-01", category_id=1, amount_cents=130000, description="big shop")
+    core.add_entry(conn, ym="2026-02", category_id=2, amount_cents=4000, kind="add", description="gift")
+    core.add_move(conn, ym="2026-02", from_id=2, to_id=1, amount_cents=2500)
+    core.add_record(conn, amount_cents=9900, description="points")   # not in any envelope
+    core.close_month(conn, "2026-01", None)
+    hist = dict(core.bank_history(conn))
+    assert set(hist) == {"2026-01", "2026-02", "2026-03"}
+    for ym, bank in hist.items():
+        assert bank == core.month_summary(conn, ym)["bank_total"], ym
+
+
 def test_month_pace():
     assert core.month_pace("2026-01", dt.date(2026, 2, 3)) == 1.0     # finished month
     assert core.month_pace("2026-03", dt.date(2026, 2, 3)) == 0.0     # not started (closed Feb early)

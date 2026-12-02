@@ -449,6 +449,23 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
     }
 
 
+def bank_history(conn) -> list[tuple[str, int]]:
+    """Total of every envelope's bank at the end of each month: [(ym, cents), ...], oldest first.
+    Same basis as month_summary's bank_total (budget minus every entry, month by month)."""
+    rows = conn.execute(
+        """WITH per AS (
+               SELECT mb.ym, mb.amount_cents - COALESCE(sum(t.amount_cents), 0) AS d
+               FROM month_budgets mb
+               LEFT JOIN transactions t ON t.ym = mb.ym AND t.category_id = mb.category_id
+               GROUP BY mb.ym, mb.category_id)
+           SELECT ym, sum(d) FROM per GROUP BY ym ORDER BY ym""").fetchall()
+    out, running = [], 0
+    for ym, d in rows:
+        running += d
+        out.append((ym, running))
+    return out
+
+
 # ---------------------------------------------------------------- transactions
 
 def _clean_date(value: str | None) -> str | None:

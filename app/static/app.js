@@ -1669,18 +1669,97 @@ async function renderReports(params) {
         el("td.r.num.opt", {}, money(rows.reduce((a, t) => a + t.budget, 0))), el("td", {}), el("td", {})))));
   };
 
-  // Spending by group (Needs / Fun / ...).
+  // ---- Main card: each category against its money for the period (Bars), or the share of spending by
+  // group (Share). A category's money = budget + moved in + added, so a covered overspend isn't "over".
+  const planRows = Object.values(data.rows.reduce((acc, r) => {
+    if (r.ym < effStart || r.ym > lastDone || isSaved(r.category_id)) return acc;
+    const t = (acc[r.category_id] ||= { id: r.category_id, spent: 0, money: 0 });
+    t.spent += r.spent; t.money += r.budget + r.moved + r.added;
+    return acc;
+  }, {})).filter((t) => t.spent || t.money);
+  const order = Object.fromEntries(S.categories.map((c, i) => [c.id, i]));
+  planRows.sort((a, b) => (order[a.id] ?? 999) - (order[b.id] ?? 999));
+  const monthPace = kind === "month" && p === thisMonth && S.summary.ym === p ? S.summary.pace : null;   // today marker, this month only
+  const barsView = () => el("div.plan", {}, planRows.map((t) => {
+    const used = t.money > 0 ? t.spent / t.money : (t.spent > 0 ? 2 : 0);
+    const c = cat[t.id], hot = used > 1 || (monthPace !== null && c?.track === "spending" && used > monthPace + 0.1);
+    return el("a.plan-row", { href: `#/cat/${t.id}/${lastDone}`, title: `${c?.name}: spent ${money(t.spent)} of ${money(t.money)}` },
+      el("span.plan-name", {}, c?.name || "?"),
+      el("span.plan-track", {},
+        el("i", { class: used > 1 ? "over" : hot ? "warn" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }),
+        monthPace !== null && c?.track === "spending" ? el("b", { style: `left:${(monthPace * 100).toFixed(1)}%` }) : null),
+      el("span.plan-amt.num", {}, money(t.spent), el("span.faint", {}, ` of ${money(t.money)}`)),
+      el("span.plan-pct.num", { class: used > 1 ? "neg" : null }, t.money > 0 ? `${Math.round(used * 100)}%` : "–"));
+  }));
+  // Share: spending by group as a donut, with each group's categories listed under it.
   const groups = {};
-  for (const t of list) if (!isSaved(t.id)) { const g = cat[t.id]?.grp || "Other"; groups[g] = (groups[g] || 0) + t.spent; }
-  const gTotal = Object.values(groups).reduce((a, b) => a + b, 0);
+  for (const t of list) if (!isSaved(t.id) && t.spent > 0) {
+    const g = cat[t.id]?.grp || "Other";
+    (groups[g] ||= { total: 0, cats: [] }).total += t.spent;
+    groups[g].cats.push(t);
+  }
   const gOrder = [...GROUPS, "Other"].filter((g) => groups[g]);
-  const groupCard = el("div.card.pad", {},
-    el("div.section-title", {}, el("span", {}, "Where it went")),
-    gOrder.map((g) => el("div.share-row", {},
-      el("span", {}, g),
-      el("div.hbar", {}, el("i", { style: `width:${gTotal ? (Math.max(0, groups[g]) / gTotal) * 100 : 0}%` })),
-      el("span.num", {}, money(groups[g])),
-      el("span.num.faint", {}, gTotal ? `${Math.round((groups[g] / gTotal) * 100)}%` : ""))));
+  const gTotal = gOrder.reduce((a, g) => a + groups[g].total, 0);
+  const NCOL = 5;   // group colors are .gc0-.gc4 in styles.css, chosen per theme so neighbors stay distinct
+  const shareView = () => {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 200 200"); svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Share of spending by group: " + gOrder.map((g) => `${g} ${Math.round(groups[g].total / gTotal * 100)}%`).join(", "));
+    const R = 72, C = 2 * Math.PI * R; let off = 0;
+    gOrder.forEach((g, i) => {
+      const len = gTotal ? (groups[g].total / gTotal) * C : 0, arc = document.createElementNS(SVG_NS, "circle");
+      for (const [k, v] of Object.entries({ r: R, cx: 100, cy: 100, fill: "none", class: `gc${i % NCOL}`, "stroke-width": 30,
+        "stroke-dasharray": `${Math.max(0, len - (gOrder.length > 1 ? 2 : 0))} ${C}`, "stroke-dashoffset": -off, transform: "rotate(-90 100 100)" })) arc.setAttribute(k, v);
+      svg.append(arc); off += len;
+    });
+    const label = (y, text, cls) => { const t = document.createElementNS(SVG_NS, "text"); t.setAttribute("x", 100); t.setAttribute("y", y);
+      t.setAttribute("text-anchor", "middle"); t.setAttribute("class", cls); t.textContent = text; svg.append(t); };
+    label(98, money(gTotal), "donut-total"); label(118, "spent", "donut-sub");
+    return el("div.share", {}, svg, el("div.share-list", {}, gOrder.map((g, i) => {
+      const sub = el("div.share-cats", { hidden: true }, groups[g].cats.sort((a, b) => b.spent - a.spent).map((t) =>
+        el("div", {}, el("span", {}, cat[t.id]?.name || "?"), el("span.num", {}, money(t.spent)))));
+      return [el("button.share-g", { type: "button", "aria-expanded": "false", onclick: (e) => {
+        sub.hidden = !sub.hidden; e.currentTarget.setAttribute("aria-expanded", String(!sub.hidden)); } },
+        el("i", { class: `gc${i % NCOL}` }), el("span", {}, g),
+        el("span.num.faint", {}, `${Math.round((groups[g].total / gTotal) * 100)}%`), el("span.num", {}, money(groups[g].total))), sub];
+    })));
+  };
+  let view = "bars";
+  const planBody = el("div", {});
+  const viewSeg = el("div.seg.mini", { role: "tablist" });
+  const planTitle = el("span", {}), planNote = el("p.small.faint", { style: "margin:10px 0 0" });
+  const drawPlan = () => {
+    planTitle.textContent = view === "bars" ? "Spent vs what each category had" : "Where it went";
+    planNote.textContent = view === "bars" ? "What each category had = its budget plus money moved in or added." +
+      (monthPace !== null ? " The line marks today on everyday-spending categories." : "") : "Tap a group to see its categories. Investments aren't included.";
+    viewSeg.replaceChildren(...[["bars", "Bars"], ["share", "Share"]].map(([k, l]) => el("button", { type: "button", role: "tab",
+      class: view === k ? "on" : null, "aria-selected": view === k, onclick: () => { view = k; drawPlan(); } }, l)));
+    planBody.replaceChildren(view === "bars" ? barsView() : shareView());
+  };
+  drawPlan();
+  const planCard = el("div.card.pad", { style: "margin-bottom:14px" },
+    el("div.section-title", {}, planTitle, viewSeg), planBody, planNote);
+
+  // ---- The bank over the 12 months shown in the monthly chart.
+  const bankPts = (data.bank || []).filter((x) => x.ym >= chartStart && x.ym <= lastDone);
+  let bankCard = null;
+  if (bankPts.length > 1) {
+    const W = 600, Hh = 140, lo = Math.min(0, ...bankPts.map((x) => x.bank)), hi = Math.max(1, ...bankPts.map((x) => x.bank));
+    const X = (i) => (i / (bankPts.length - 1)) * W, Y = (v) => 8 + (hi - v) / (hi - lo || 1) * (Hh - 16);
+    const line = bankPts.map((x, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(x.bank).toFixed(1)}`).join("");
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "bank-line");
+    svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `The bank went from ${money(bankPts[0].bank)} to ${money(bankPts.at(-1).bank)}`);
+    const mk = (d, cls) => { const p2 = document.createElementNS(SVG_NS, "path"); p2.setAttribute("d", d); p2.setAttribute("class", cls); svg.append(p2); };
+    mk(`${line}L${W},${Hh}L0,${Hh}Z`, "area"); mk(line, "stroke");
+    const first = bankPts[0], last = bankPts.at(-1), delta = last.bank - first.bank;
+    bankCard = el("div.card.pad", { style: "margin-bottom:14px" },
+      el("div.section-title", {}, el("span", {}, "The bank"), el("span.num", {}, money(last.bank))),
+      svg,
+      el("div.hist-x", {}, bankPts.map((x) => el("span", {}, ymLabel(x.ym, true).split(" ")[0]))),
+      el("p.small", { style: "margin:8px 0 0", class: delta >= 0 ? "good-text" : "warn-text" },
+        `${delta >= 0 ? "Up" : "Down"} ${money(Math.abs(delta))} since ${ymLabel(first.ym)}`, el("span.faint", {}, ": money saved up across all categories, month by month.")));
+  }
 
   // Need / want / impulse, when entries are tagged.
   const tagged = data.intents.filter((x) => x.intent);
@@ -1692,8 +1771,7 @@ async function renderReports(params) {
     untagged ? el("p.small.faint", { style: "margin:8px 0 0" }, `${untagged.n} entries (${money(untagged.spent)}) aren't tagged.`) : null) : null;
 
   body.replaceChildren(...[
-    stats, chart,
-    el("div.rep-grid", { class: intentCard ? "two" : null }, groupCard, intentCard),
+    stats, planCard, chart, bankCard, intentCard,
     el("div.group-h", {}, el("span", {}, "Spending by category")),
     catTable(list.filter((t) => !isSaved(t.id))),
     list.some((t) => isSaved(t.id)) ? [el("div.group-h", {}, el("span", {}, "Invested")), catTable(list.filter((t) => isSaved(t.id)))] : null,

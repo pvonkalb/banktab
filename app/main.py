@@ -1257,25 +1257,30 @@ def category_history(category_id: int, user=Depends(current_user), conn=Depends(
 
 @app.get("/api/reports")
 def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
-    """Per month and category: purchases ('spend' entries), money added ('add' entries) and the
-    month's budget, for months start..end inclusive. Moves are left out: they aren't spending."""
+    """Per month and category: purchases ('spend' entries), money added ('add' entries), money moved
+    in or out ('move', positive = in) and the month's budget, for months start..end inclusive.
+    Moves aren't spending; they're returned so a category's money = budget + moved + added.
+    Also the total bank at the end of each month in the range."""
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
     rows = conn.execute(
-        """SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added FROM (
-             SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added
+        """SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added,
+                  sum(moved) AS moved FROM (
+             SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added, 0 AS moved
                FROM month_budgets WHERE ym BETWEEN ?1 AND ?2
              UNION ALL
              SELECT ym, category_id, 0,
                     sum(CASE WHEN kind='spend' THEN amount_cents ELSE 0 END),
-                    -sum(CASE WHEN kind='add' THEN amount_cents ELSE 0 END)
-               FROM transactions WHERE ym BETWEEN ?1 AND ?2 AND kind IN ('spend','add')
+                    -sum(CASE WHEN kind='add' THEN amount_cents ELSE 0 END),
+                    -sum(CASE WHEN kind='move' THEN amount_cents ELSE 0 END)
+               FROM transactions WHERE ym BETWEEN ?1 AND ?2 AND kind IN ('spend','add','move')
                GROUP BY ym, category_id)
            GROUP BY ym, category_id ORDER BY ym""", (start, end)).fetchall()
     intents = conn.execute(
         """SELECT COALESCE(intent, '') AS intent, sum(amount_cents) AS spent, count(*) AS n FROM transactions
            WHERE ym BETWEEN ? AND ? AND kind='spend' GROUP BY 1""", (start, end)).fetchall()
-    return {"rows": [dict(r) for r in rows], "intents": [dict(r) for r in intents]}
+    bank = [{"ym": ym, "bank": cents} for ym, cents in core.bank_history(conn) if start <= ym <= end]
+    return {"rows": [dict(r) for r in rows], "intents": [dict(r) for r in intents], "bank": bank}
 
 
 # ---------------------------------------------------------------- settings: categories, bills, income

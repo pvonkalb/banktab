@@ -160,8 +160,11 @@ def test_reports(client):
     client.post("/api/moves", headers=H, json={"ym": ym, "from_id": 2, "to_id": 1, "amount_cents": 1000})
     r = client.get(f"/api/reports?start={ym}&end={ym}").json()
     rows = {x["category_id"]: x for x in r["rows"]}
-    assert rows[1] == {"ym": ym, "category_id": 1, "budget": 120000, "spent": 5700, "added": 0}  # move not counted
-    assert rows[2]["spent"] == 0 and rows[2]["added"] == 40000
+    # the move isn't spending; it shows as moved (positive = in)
+    assert rows[1] == {"ym": ym, "category_id": 1, "budget": 120000, "spent": 5700, "added": 0, "moved": 1000}
+    assert rows[2]["spent"] == 0 and rows[2]["added"] == 40000 and rows[2]["moved"] == -1000
+    # the bank line ends where the dashboard's bank total is
+    assert r["bank"][-1] == {"ym": ym, "bank": client.get(f"/api/state?ym={ym}").json()["summary"]["bank_total"]}
     assert {x["intent"]: x["spent"] for x in r["intents"]} == {"need": 5000, "": 700}
     assert client.get(f"/api/reports?start={ym}&end=2001-01").status_code == 400
     assert client.get("/api/reports?start=nope&end=2001-01").status_code == 400

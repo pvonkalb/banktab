@@ -481,3 +481,47 @@ a.cover { font-size: 11.5px; font-weight: 650; color: var(--accent); text-decora
 a.cover:hover { text-decoration: underline; }
 .stat.stat-bad { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); }
 .close-sum { font-size: 15px; margin: 0; }
+
+/* ---------- reports: spent vs what each category had (Bars) and share by group (Share) */
+.seg.mini { display: inline-flex; width: auto; padding: 2px; }
+.seg.mini button { padding: 4px 12px; font-size: 13px; }
+.plan { display: grid; gap: 2px; }
+.plan-row { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0, 1fr) minmax(0, max-content) 48px; gap: 12px; align-items: center;
+  padding: 6px 4px; border-radius: 8px; color: inherit; text-decoration: none; font-size: 14px; }
+.plan-row:hover { background: var(--surface-2); }
+.plan-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-track { position: relative; height: 10px; border-radius: 5px; background: var(--surface-2); }
+.plan-track > i { position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--bar); }
+.plan-track > i.warn { background: color-mix(in srgb, var(--warn) 45%, var(--bad)); }
+.plan-track > i.over { background: var(--bar-over); }
+.plan-track > b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .7; border-radius: 1px; }
+.plan-amt { text-align: right; white-space: nowrap; font-size: 13px; }
+.plan-pct { text-align: right; font-weight: 650; }
+@media (max-width: 640px) {
+  .plan-row { grid-template-columns: minmax(0, 1fr) 44px; gap: 4px 10px; }
+  .plan-track { grid-column: 1 / -1; grid-row: 2; }
+  .plan-amt { display: none; }
+}
+.share { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 22px; align-items: center; }
+.share svg { width: 100%; height: auto; display: block; }
+.share .donut-total { font: 700 19px var(--font); fill: var(--ink); }
+.share .donut-sub { font: 12px var(--font); fill: var(--ink-3); }
+.share-g { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; width: 100%;
+  padding: 9px 4px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.share-g:first-child { border-top: 0; }
+.share-g > i { width: 12px; height: 12px; border-radius: 3px; }
+.share-g:hover { background: var(--surface-2); }
+.share-cats { padding: 0 4px 8px 26px; font-size: 13px; color: var(--ink-2); }
+.share-cats > div { display: flex; justify-content: space-between; padding: 2px 0; }
+@media (max-width: 600px) { .share { grid-template-columns: minmax(0, 1fr); } .share svg { max-width: 220px; margin: 0 auto; } }
+.bank-line { width: 100%; height: 140px; display: block; }
+.bank-line .area { fill: var(--accent); opacity: .16; }
+.bank-line .stroke { fill: none; stroke: var(--accent); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+/* donut group colors: Bank (dark) and Paper (light) each get five that stay apart from each other */
+.share circle.gc0 { stroke: var(--accent); } .share-g i.gc0 { background: var(--accent); }
+.share circle.gc1 { stroke: var(--good); } .share-g i.gc1 { background: var(--good); }
+.share circle.gc2 { stroke: #6fa8dc; } .share-g i.gc2 { background: #6fa8dc; }
+.share circle.gc3 { stroke: #c98bd6; } .share-g i.gc3 { background: #c98bd6; }
+.share circle.gc4 { stroke: var(--ink-3); } .share-g i.gc4 { background: var(--ink-3); }
+:root[data-theme="paper"] .share circle.gc2 { stroke: #2f6f9f; } :root[data-theme="paper"] .share-g i.gc2 { background: #2f6f9f; }
+:root[data-theme="paper"] .share circle.gc3 { stroke: #8a4f9e; } :root[data-theme="paper"] .share-g i.gc3 { background: #8a4f9e; }
