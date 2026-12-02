@@ -639,13 +639,19 @@ function goalBlock(c, title = c.name) {
 
 function goalDialog(cat) {
   const amount = el("input.input.num", { value: cat.goal_cents ? centsToInput(cat.goal_cents) : "", inputmode: "decimal", placeholder: "e.g. 3000", required: true });
-  const month = el("input.input", { type: "month", value: cat.goal_ym || "", min: todayISO().slice(0, 7), "aria-label": "Reach it by (optional)" });
+  // The earliest month allowed is this one, or the goal's own month if that has already passed, so an overdue
+  // goal can still be edited (the browser would otherwise refuse to save it).
+  const thisYm = todayISO().slice(0, 7);
+  const minYm = cat.goal_ym && cat.goal_ym < thisYm ? cat.goal_ym : thisYm;
+  const month = el("input.input", { type: "month", value: cat.goal_ym || "", min: minYm, "aria-label": "Reach it by (optional)" });
   const close = modal(cat.goal_cents ? `Goal for ${cat.name}` : `Set a goal for ${cat.name}`, el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
       const v = parseMoney(amount.value);
       if (v === null || v <= 0) return toast("Enter the amount you want saved", true);
+      if (v > MAX_CENTS) return toast(`A goal can be at most ${money(MAX_CENTS)}`, true);
       if (month.value && !/^\d{4}-\d{2}$/.test(month.value)) return toast("Pick a month like 2027-06", true);
+      if (month.value && month.value < thisYm && month.value !== cat.goal_ym) return toast(`Pick ${ymLabel(thisYm)} or later. That month has already gone by.`, true);
       try { await api("PATCH", `/api/categories/${cat.id}`, { goal_cents: v, goal_ym: month.value || null }); close(); toast("Goal saved"); render(); }
       catch (x) { toast(x.message, true); }
     },
