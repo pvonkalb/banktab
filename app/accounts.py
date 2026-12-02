@@ -58,7 +58,7 @@ def open_accounts(data_dir: Path) -> sqlite3.Connection:
 
 def _ensure_columns(conn) -> None:
     """Columns added after the first release."""
-    add = {"households": [("currency", "TEXT NOT NULL DEFAULT 'USD'")],
+    add = {"households": [("currency", "TEXT NOT NULL DEFAULT 'USD'"), ("buffer_cents", "INTEGER")],
            "users": [("theme", f"TEXT NOT NULL DEFAULT '{DEFAULT_THEME}'"), ("accent", f"TEXT NOT NULL DEFAULT '{DEFAULT_ACCENT}'"),
                      ("totp_secret", "TEXT"), ("totp_on_at", "TEXT"), ("totp_last_step", "INTEGER")]}
     for table, cols in add.items():

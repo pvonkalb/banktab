@@ -83,7 +83,7 @@ def test_signup_verify_setup(env, monkeypatch):
     assert c.post("/api/verify", headers=H, json={"token": link_token(sent[-1][2])}).status_code == 400  # one use
 
     st = c.get("/api/state").json()   # verify logged them in
-    assert st["household"] == {"id": st["household"]["id"], "name": "Sam & Alex", "setup_done": False, "currency": "USD"}
+    assert st["household"] == {"id": st["household"]["id"], "name": "Sam & Alex", "setup_done": False, "currency": "USD", "buffer_cents": None}
     assert st["user"]["role"] == "owner"
     r = c.post("/api/setup", headers=H, json={"categories": [{"name": "Groceries", "grp": "Needs", "budget_cents": 60000},
                                                              {"name": "Roth IRA", "grp": "Investing - Long", "budget_cents": 50000,
@@ -250,7 +250,7 @@ def test_migrate_legacy(env):
     main.DATA_DIR = dest  # restored by the fixture's monkeypatch
     c = client_for("sam")
     st = c.get("/api/state").json()
-    assert st["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD"}
+    assert st["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None}
     tx = c.get(f"/api/transactions?q=old").json()[0]
     assert tx["entered_by_name"] == "Sam" and tx["amount_cents"] == 250
     h = core.connect(accounts.household_path(dest, hid))
@@ -371,7 +371,7 @@ def test_first_run_claims_orphan_household(env):
     r = c.post("/api/first-run", headers=H, json={"code": main._setup_code, "name": "Sam", "login": "sam",
                                                   "password": "sams passphrase"})
     assert r.status_code == 200
-    assert c.get("/api/state").json()["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD"}
+    assert c.get("/api/state").json()["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None}
 
 
 def test_theme_currency_backup_health(env):

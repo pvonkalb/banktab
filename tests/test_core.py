@@ -208,3 +208,23 @@ def test_prev_spent_is_last_months_purchases_only(conn):
     assert bal(conn, "2026-02", "Misc")["prev_spent"] == 4200
     assert bal(conn, "2026-02", "Food")["prev_spent"] == 0
     assert bal(conn, "2026-01", "Misc")["prev_spent"] is None   # December wasn't set up
+
+
+def test_assign_unassigned_raises_one_months_budget_only(conn):
+    conn.execute("INSERT INTO income(name, amount_cents) VALUES ('Pay', 150000)")
+    core.ensure_months(conn, "2026-01")
+    core.ensure_months(conn, "2026-02")
+    s = core.month_summary(conn, "2026-02")
+    left_to_assign = s["unassigned"]
+    assert left_to_assign > 0
+    core.assign_unassigned(conn, "2026-02", 2, 2500)
+    after = core.month_summary(conn, "2026-02")
+    assert after["unassigned"] == left_to_assign - 2500
+    assert bal(conn, "2026-02", "Misc")["budget"] == 20000 + 2500
+    assert bal(conn, "2026-01", "Misc")["budget"] == 20000          # other months untouched
+    with pytest.raises(core.BudgetError):                             # can't push Left to assign below zero
+        core.assign_unassigned(conn, "2026-02", 2, after["unassigned"] + 1)
+    with pytest.raises(core.BudgetError):                             # budget comes from bills
+        core.assign_unassigned(conn, "2026-02", 3, 100)
+    with pytest.raises(core.BudgetError):
+        core.assign_unassigned(conn, "2026-02", 2, 0)

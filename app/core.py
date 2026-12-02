@@ -313,6 +313,28 @@ def set_month_budget(conn, ym: str, category_id: int, cents: int) -> None:
     )
 
 
+def assign_unassigned(conn, ym: str, category_id: int, cents: int) -> None:
+    """Give part of Left to assign (income - this month's budgets) a job: add it to one category's
+    budget for `ym` only. It can't take more than is unassigned, so Left to assign never goes negative
+    this way. Categories whose budget comes from the bills list are refused (the bills would reset it)."""
+    require_open(conn, ym)
+    if cents <= 0:
+        raise BudgetError("Enter an amount")
+    cat = conn.execute("SELECT archived, budget_from_bills FROM categories WHERE id=?", (category_id,)).fetchone()
+    if not cat or cat["archived"]:
+        raise BudgetError("Pick a category")
+    if cat["budget_from_bills"]:
+        raise BudgetError("That category's budget comes from its bills; pick another")
+    income = conn.execute("SELECT COALESCE(sum(amount_cents),0) FROM income WHERE active=1").fetchone()[0]
+    budgeted = conn.execute("SELECT COALESCE(sum(amount_cents),0) FROM month_budgets WHERE ym=?", (ym,)).fetchone()[0]
+    if cents > income - budgeted:
+        raise BudgetError(f"Only {(income - budgeted) / 100:,.2f} is left to assign")
+    conn.execute(
+        "INSERT INTO month_budgets(ym, category_id, amount_cents) VALUES (?,?,?) "
+        "ON CONFLICT(ym, category_id) DO UPDATE SET amount_cents = amount_cents + excluded.amount_cents",
+        (ym, category_id, cents))
+
+
 def set_default_budget(conn, category_id: int, cents: int) -> None:
     """Change a category's default and apply it to every open month (like editing
     'Monthly Spending' in the sheet changed the live month)."""

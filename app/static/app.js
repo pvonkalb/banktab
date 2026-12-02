@@ -762,7 +762,10 @@ async function renderDashboard(ym) {
       el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(sum(cats, "spent"))), " · Bank ",
         el("span.num", { class: sum(cats, "balance") < 0 ? "neg" : null }, money(sum(cats, "balance"))))));
 
-  const withGoals = m.categories.filter((c) => c.goal && !c.archived);
+  // Goals that need attention (past due, or behind) come first; the rest keep their usual order.
+  const goalRank = { due: 0, behind: 1 };
+  const withGoals = m.categories.filter((c) => c.goal && !c.archived)
+    .map((c, i) => [c, i]).sort(([a, i], [b, j]) => (goalRank[a.goal.status] ?? 2) - (goalRank[b.goal.status] ?? 2) || i - j).map(([c]) => c);
   const goals = withGoals.length ? [
     el("div.section-h", {}, el("h2", {}, "Savings goals")),
     el("div.card.goals", {}, withGoals.map((c) => el("a.goal-link", { href: `#/cat/${c.id}/${m.ym}` }, goalBlock(c))))] : null;
@@ -952,15 +955,55 @@ async function renderMonth(ym) {
 // Left to assign is income minus budgets. A small positive amount is a deliberate buffer, so it stays
 // neutral; only a negative amount (budgets add up to more than income) is flagged.
 function monthStats(m) {
-  const toAssign = m.unassigned >= 0
-    ? stat("Left to assign", m.unassigned, `of ${money(m.income)} income, not given to a category`)
-    : el("div.card.stat.stat-bad", {}, el("div.label", {}, "Left to assign"), el("div.value", {}, moneyEl(m.unassigned)),
-      el("div.small", { class: "neg" }, `Budgets add up to ${money(-m.unassigned)} more than income`));
+  // Left to assign is a deliberate buffer. With a buffer set (Settings → Household), anything above it
+  // gets a gentle nudge; "Give it a job" adds some of it to one category's budget for this month.
+  const buffer = S.household.buffer_cents || 0, extra = m.unassigned - buffer;
+  const job = m.status === "open" && m.unassigned > 0
+    ? el("button.link-btn.job-btn", { type: "button", onclick: () => assignDialog(m) }, "Give it a job ›") : null;
+  const toAssign = m.unassigned < 0
+    ? el("div.card.stat.stat-bad", {}, el("div.label", {}, "Left to assign"), el("div.value", {}, moneyEl(m.unassigned)),
+      el("div.small", { class: "neg" }, `Budgets add up to ${money(-m.unassigned)} more than income`))
+    : el("div.card.stat", { class: buffer && extra > 0 ? "stat-nudge" : null },
+      el("div.label", {}, "Left to assign"), el("div.value", {}, moneyEl(m.unassigned)),
+      el("div.small.faint", {}, buffer && extra > 0 ? `${money(extra)} more than your ${money(buffer)} buffer`
+        : buffer ? `within your ${money(buffer)} buffer` : `of ${money(m.income)} income, not given to a category`),
+      job);
   return el("div.stats", {},
     stat("Left this month", m.left),
     stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
     stat("Bank", m.bank_total, "saved up in all categories"),
     m.status === "open" ? toAssign : stat("Budgeted", m.budgeted));
+}
+
+// "Give it a job": raise one category's budget for this month out of Left to assign.
+function assignDialog(m) {
+  const buffer = S.household.buffer_cents || 0, extra = m.unassigned - buffer;
+  const amount = el("input.input.num", { inputmode: "decimal", placeholder: "0.00", autocomplete: "off",
+    value: buffer && extra > 0 ? centsToInput(extra) : "" });
+  const cats = S.categories.filter((c) => !c.archived && !c.budget_from_bills);
+  const left = Object.fromEntries(m.categories.map((c) => [c.id, c.left]));
+  const cat = el("select.input", { required: true, "aria-label": "Category" }, el("option", { value: "" }, "Pick a category"),
+    cats.map((c) => el("option", { value: c.id }, `${c.name} · ${money(left[c.id] ?? 0)} left`)));
+  const close = modal("Give it a job", el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const v = parseMoney(amount.value);
+      if (!v || v <= 0) return toast("Enter an amount", true);
+      if (v > m.unassigned) return toast(`Only ${money(m.unassigned)} is left to assign`, true);
+      if (!cat.value) return toast("Pick a category", true);
+      try {
+        await api("POST", `/api/months/${m.ym}/assign`, { category_id: +cat.value, amount_cents: v });
+        close(); toast(`${money(v)} added to ${catById(+cat.value)?.name}'s ${ymLabel(m.ym)} budget`); render();
+      } catch (x) { toast(x.message, true); }
+    },
+  },
+    el("p.muted", { style: "margin:0" }, `${money(m.unassigned)} of this month's income isn't in any category yet. ` +
+      `Adding some to a category raises its budget for ${ymLabel(m.ym)} only; other months and the default budget stay the same.`),
+    el("div.row2", {}, el("div.field", {}, el("label", {}, "Amount"), amount), el("div.field", {}, el("label", {}, "Add it to"), cat)),
+    buffer ? el("p.small.faint", { style: "margin:0" }, `Your buffer is ${money(buffer)}; the amount is filled in so that much stays unassigned.`) : null,
+    el("div.actions", {},
+      el("button.btn", { type: "button", onclick: () => close() }, "Cancel"),
+      el("button.btn.primary", { type: "submit" }, "Add to budget"))));
 }
 
 function stat(label, cents, sub) {
@@ -1273,7 +1316,9 @@ async function renderEntryForm(params, editId) {
     const banner = coverCat && coverCat.left < 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
       el("strong", {}, `${coverCat.name} is ${money(-coverCat.left)} over this month. `),
       coverCat.balance >= 0 ? `Its bank (${money(coverCat.balance)}) already covers that, so moving money in is optional.`
-        : `Its bank is ${money(coverCat.balance)} too, so moving money in brings it back.`)) : null;
+        : `Its bank is ${money(coverCat.balance)} too, so moving money in brings it back.`),
+      coverCat.balance >= 0 ? el("button.btn.sm", { type: "button", style: "margin-left:auto",
+        onclick: () => (history.length > 1 ? history.back() : go("#/dash")) }, "Leave it, the bank covers it") : null) : null;
     return [banner,
       el("div.field", {}, el("label", {}, "To"), catSelect(st.to, usable, (id) => { st.to = id; drawCats(); }, "Move money to")),
       el("div.field", {}, el("span.label-row", {}, "From"), ...rows, more, moveCheck)];
@@ -1836,7 +1881,8 @@ async function renderReports(params) {
 
   const catTable = (rows) => {
     rows.sort((a, b) => b.spent - a.spent);
-    const cmax = Math.max(1, ...rows.map((t) => Math.max(t.spent, t.budget)));
+    // Each bar is scaled to its own budget (full = all of it spent), so one big category can't
+    // flatten the rest. Red = spent more than its budget.
     const total = rows.reduce((a, t) => a + t.spent, 0);
     return el("div.card.table-wrap", {}, el("table.t.rep", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Spent"), el("th.opt", {}, ""),
@@ -1846,9 +1892,11 @@ async function renderReports(params) {
         return el("tr.click", { onclick: () => go(`#/cat/${t.id}/${lastDone}`), title: prevSpent === null ? null : `${prevName}: ${money(t.prev)}` },
           el("td", {}, cat[t.id]?.name || "?"),
           el("td.r.num", {}, money(t.spent)),
-          el("td.opt.barcell", {}, el("div.hbar", {},
-            el("i", { style: `width:${(Math.max(0, t.spent) / cmax) * 100}%` }),
-            t.budget ? el("b", { style: `left:${(t.budget / cmax) * 100}%` }) : null)),
+          el("td.opt.barcell", {}, (() => {
+            const used = t.budget > 0 ? Math.max(0, t.spent) / t.budget : t.spent > 0 ? Infinity : 0;
+            return el("div.hbar", { title: t.budget > 0 ? `${Math.round(used * 100)}% of its ${money(t.budget)} budget` : t.spent > 0 ? "No budget for this period" : null },
+              el("i", { class: used > 1 ? "over" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }));
+          })()),
           el("td.r.num.opt", {}, money(t.budget)),
           el("td.r.num.faint", {}, total > 0 ? `${Math.round((t.spent / total) * 100)}%` : ""),
           el("td.r.num", { class: c === null || Math.round(c * 100) === 0 ? "faint" : c > 0 ? "neg" : "pos-text" }, c === null ? "–" : `${c > 0 ? "+" : ""}${(c * 100).toFixed(0)}%`));
@@ -2165,6 +2213,15 @@ async function settingsHousehold(body) {
   currency.addEventListener("change", async () => {
     try { await api("PATCH", "/api/household", { currency: currency.value }); toast("Saved"); await loadState(); render(); } catch (x) { toast(x.message, true); }
   });
+  // Usual size of the Left to assign buffer; above it, the card nudges you to give the extra a job.
+  const buffer = el("input.input.num", { inputmode: "decimal", placeholder: "e.g. 25.00", disabled: !isOwner, "aria-label": "Buffer",
+    style: "max-width:160px", value: S.household.buffer_cents ? centsToInput(S.household.buffer_cents) : "" });
+  buffer.addEventListener("change", async () => {
+    const v = buffer.value.trim() === "" ? 0 : parseMoney(buffer.value);
+    if (v === null || v < 0) return toast("Enter an amount like 25.00, or leave it empty", true);
+    try { await api("PATCH", "/api/household", { buffer_cents: v }); toast(v ? `Buffer set to ${money(v)}` : "Buffer turned off"); await loadState(); }
+    catch (x) { toast(x.message, true); }
+  });
   const memberRow = (m) => el("tr", {},
     el("td", {}, m.display_name, m.id === S.user.id ? el("span.faint", {}, " (you)") : null, el("div.small.faint", {}, m.email || "")),
     el("td", {}, m.role === "owner" ? "Owner" : "Member"),
@@ -2181,6 +2238,8 @@ async function settingsHousehold(body) {
       el("div.field", {}, el("label", {}, "Household name"), name,
         el("div.small.faint", {}, "Shown in the menu. Everyone in the household shares one budget.")),
       el("div.field", {}, el("label", {}, "Currency"), currency, el("div.small.faint", {}, "How amounts are shown. Changing it doesn't convert anything.")),
+      el("div.field", {}, el("label", {}, "Left to assign buffer (optional)"), buffer,
+        el("div.small.faint", {}, "The amount you like to keep unassigned for mistakes. Leave it empty to turn this off. When Left to assign is more than this, its card points it out so the extra can be given a job.")),
       isOwner ? el("div.actions", {}, el("a.btn.sm", { href: "/api/household/backup" }, "Download full backup (.db)"),
         el("span.small.faint", {}, "Everything in this budget as one file. Keep it somewhere safe.")) : null),
     el("div.group-h", {}, el("span", {}, "People")),

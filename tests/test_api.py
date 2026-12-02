@@ -218,6 +218,18 @@ def test_frequent_categories(client):
     assert client.get("/api/categories/frequent").json()["spend"] == [2, 1]
 
 
+def test_household_buffer_setting(client):
+    login(client)
+    assert client.get("/api/state").json()["household"]["buffer_cents"] is None
+    assert client.patch("/api/household", headers=H, json={"buffer_cents": 2500}).status_code == 200
+    assert client.get("/api/state").json()["household"]["buffer_cents"] == 2500
+    client.patch("/api/household", headers=H, json={"name": "Renamed"})          # other edits leave it alone
+    assert client.get("/api/state").json()["household"]["buffer_cents"] == 2500
+    client.patch("/api/household", headers=H, json={"buffer_cents": 0})          # 0 = off
+    assert client.get("/api/state").json()["household"]["buffer_cents"] is None
+    assert client.patch("/api/household", headers=H, json={"buffer_cents": -5}).status_code == 422
+
+
 def test_batch_entries(client):
     login(client)
     ym = client.get("/api/state").json()["summary"]["ym"]

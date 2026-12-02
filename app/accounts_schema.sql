@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS households (
     name        TEXT NOT NULL,
     setup_done  INTEGER NOT NULL DEFAULT 0,   -- 0 = show the first-run setup screen
     currency    TEXT NOT NULL DEFAULT 'USD',  -- ISO 4217 code, display only
+    buffer_cents INTEGER,                     -- usual Left to assign buffer (optional; above it gets a nudge)
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

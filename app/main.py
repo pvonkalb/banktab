@@ -172,7 +172,8 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 # ---------------------------------------------------------------- sessions
 
 USER_SQL = """SELECT u.id, u.username, u.email, u.email_verified_at, u.display_name, u.household_id, u.role,
-                     u.theme, u.accent, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency
+                     u.theme, u.accent, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency,
+                     h.buffer_cents
               FROM users u JOIN households h ON h.id = u.household_id"""
 
 
@@ -684,6 +685,7 @@ def household(user=Depends(current_user), conn=Depends(acct)):
 class HouseholdPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=60)
     currency: str | None = Field(None, pattern=r"^[A-Z]{3}$")
+    buffer_cents: int | None = Field(None, ge=0, lt=10**10)   # 0 turns the buffer nudge off
 
 
 @app.patch("/api/household")
@@ -692,6 +694,8 @@ def rename_household(body: HouseholdPatch, user=Depends(owner), conn=Depends(acc
         conn.execute("UPDATE households SET name=? WHERE id=?", (body.name.strip(), user["household_id"]))
     if body.currency:
         conn.execute("UPDATE households SET currency=? WHERE id=?", (body.currency, user["household_id"]))
+    if "buffer_cents" in body.model_fields_set:
+        conn.execute("UPDATE households SET buffer_cents=? WHERE id=?", (body.buffer_cents or None, user["household_id"]))
     return {"ok": True}
 
 
@@ -1009,7 +1013,7 @@ def state(ym: str | None = None, user=Depends(current_user), conn=Depends(db)):
         "user": {**{k: user[k] for k in ("id", "username", "email", "display_name", "role", "theme", "accent")},
                  "twofa": bool(user["totp_on_at"])},
         "household": {"id": user["household_id"], "name": user["household_name"], "setup_done": bool(user["setup_done"]),
-                      "currency": user["currency"]},
+                      "currency": user["currency"], "buffer_cents": user["buffer_cents"]},
         "today": dt.date.today().isoformat(),
         "months": months,
         "summary": core.month_summary(conn, ym),
@@ -1233,6 +1237,19 @@ class Amount(BaseModel):
 def set_budget(ym: str, category_id: int, body: Amount, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         core.set_month_budget(conn, core.valid_ym(ym), category_id, body.amount_cents)
+    return {"ok": True}
+
+
+class AssignIn(BaseModel):
+    category_id: int
+    amount_cents: int = Field(gt=0, lt=10**10)
+
+
+@app.post("/api/months/{ym}/assign")
+def assign(ym: str, body: AssignIn, user=Depends(current_user), conn=Depends(db)):
+    """'Give it a job': raise one category's budget for this month out of Left to assign."""
+    with core.tx(conn):
+        core.assign_unassigned(conn, core.valid_ym(ym), body.category_id, body.amount_cents)
     return {"ok": True}
 
 

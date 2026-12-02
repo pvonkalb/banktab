@@ -590,3 +590,7 @@ a.cover:hover { text-decoration: underline; }
   .btab-nm, .btab-lf { font-size: 10px; }
 }
 .entries-tab { font-size: 14px; font-weight: 500; color: var(--ink-3); }
+.hbar i.over { background: var(--bar-over); }
+/* Left to assign: above the household's buffer, a gentle accent edge (never red) */
+.stat.stat-nudge { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.job-btn { margin-top: 6px; font-weight: 600; }
