@@ -466,7 +466,14 @@ ol.codes code { user-select: all; }
 .due-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; border-top: 1px solid var(--line); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; }
 .due-row .actions .btn { flex: none; }
-@media (max-width: 520px) { .due-row { grid-template-columns: minmax(0, 1fr) auto; } .due-row .actions { grid-column: 1 / -1; justify-content: flex-end; } }
+/* Phones: each bill stays one line (name · amount · Skip Log) so the category list is reachable sooner */
+@media (max-width: 520px) {
+  .due-row { gap: 2px 8px; padding: 8px 12px; }
+  .due-row .name { white-space: nowrap; }
+  .due-row .sub { overflow: hidden; text-overflow: ellipsis; }
+  .due-row .actions { gap: 4px !important; }
+  .due-row .actions .btn.sm { padding: 5px 9px; }
+}
 
 /* ---------- bucket status icons (see STATUS in app.js); each has its own glyph, not just a color */
 .st { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; margin-right: 8px; vertical-align: middle; flex: none; }
@@ -637,3 +644,15 @@ a.cover:hover { text-decoration: underline; }
 }
 .assign-eq > span.assign-result { display: flex; align-items: flex-end; gap: 14px; }
 @media (max-width: 640px) { table.cat-settings td { border: 0; } }
+
+/* Add on a phone: Save stays on screen just above the bottom menu */
+@media (max-width: 859px) {
+  .entry-actions { position: sticky; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 5;
+    background: var(--surface); margin: 0 -16px -16px; padding: 10px 16px; border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; }
+}
+/* Dashboard: "Over: Home repairs, Medical · 4 spending fast  See ›" */
+.attention { display: flex; align-items: center; gap: 10px; width: 100%; margin: 0 0 14px; padding: 10px 12px; text-align: left;
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--line));
+  border-radius: 12px; color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+.attention .st { margin: 0; }
+.attention > .faint { white-space: nowrap; }

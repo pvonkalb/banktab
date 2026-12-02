@@ -705,6 +705,17 @@ async function renderDashboard(ym) {
 
   const stats = monthStats(m);
   const intro = howItWorks();
+  // "Needs a look": over budgets and fast spenders, named, so they're seen before any scrolling.
+  const overCats = m.categories.filter((c) => !c.archived && (c.status === "over" || c.status === "over_bank"));
+  const fastCats = m.categories.filter((c) => !c.archived && c.status === "fast");
+  const jump = () => document.querySelector(matchMedia("(max-width: 639px)").matches ? ".dash-list" : ".dash-table")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const attention = m.status === "open" && (overCats.length || fastCats.length) ? el("button.attention", { type: "button", onclick: jump },
+    el("span.st." + (overCats.some((c) => c.status === "over_bank") ? "s-bad" : "s-warn"), { "aria-hidden": "true" }, statusGlyph(overCats.some((c) => c.status === "over_bank") ? "over_bank" : overCats.length ? "over" : "fast")),
+    el("span.grow", {},
+      overCats.length ? el("b", {}, `Over: ${overCats.map((c) => c.name).join(", ")}`) : null,
+      overCats.length && fastCats.length ? " · " : null,
+      fastCats.length ? `${fastCats.length} spending fast` : null),
+    el("span.faint", {}, "See ›")) : null;
 
   // Retired categories only show up while they still hold money or had activity this month.
   const cats = m.categories.filter((c) => !c.archived || c.balance || c.spent);
@@ -779,7 +790,7 @@ async function renderDashboard(ym) {
   const dueWrap = el("div", {});
   $app.replaceChildren(shell("dash",
     monthHeader("#/dash", monthAction()),
-    intro, banner, stats, dueWrap, table, phoneList, goals,
+    intro, banner, stats, attention, dueWrap, table, phoneList, goals,
     statusLegend(m.pace),
     el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. “mo” under Bank = how many months of budget it holds.",
       withGoals.length ? null : " Saving up for something? Open a category and set a goal.")));
@@ -1537,7 +1548,7 @@ async function renderEntryForm(params, editId) {
       el("div.row2", {}, el("div.field", {}, el("label", {}, "Date"), date), monthField),
       isRecord ? el("p.small.muted", { style: "margin:0" }, "Tracking-only records count toward trackers but not toward any envelope (e.g. something paid with points).") : null,
       extras, err,
-      el("div.actions", {}, delBtn, againBtn, saveBtn))));
+      el("div.actions.entry-actions", {}, delBtn, againBtn, saveBtn))));
   if (existing?.kind === "move" && existing.description) desc.value = existing.description;
   // An entry in a closed month is shown read-only, with the way to change it, instead of a Save that fails.
   if (existing?.ym && monthStatus(existing.ym) === "closed") {
