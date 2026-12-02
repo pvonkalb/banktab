@@ -197,6 +197,27 @@ def test_split_move_is_all_or_nothing(client):
     assert left() == after
 
 
+def test_frequent_categories(client):
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    assert client.get("/api/categories/frequent").json() == {"spend": [], "add": []}
+    import datetime as dt
+    today = dt.date.today().isoformat()
+    c3 = client.post("/api/categories", headers=H, json={"name": "Gas", "grp": "Needs"}).json()["id"]
+    for cat, n in ((2, 3), (1, 2), (c3, 1)):   # used once isn't "frequent"
+        for _ in range(n):
+            client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cat, "amount_cents": 100, "kind": "spend", "date": today})
+    for _ in range(2):
+        r = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": c3, "amount_cents": 100, "kind": "add", "date": today})
+        assert r.status_code == 200, r.text
+    assert client.get("/api/categories/frequent").json() == {"spend": [2, 1], "add": [c3]}
+    # long-ago entries don't count
+    old = (dt.date.today() - dt.timedelta(days=120)).isoformat()
+    for _ in range(5):
+        client.post("/api/entries", headers=H, json={"ym": ym, "category_id": c3, "amount_cents": 100, "kind": "spend", "date": old})
+    assert client.get("/api/categories/frequent").json()["spend"] == [2, 1]
+
+
 def test_batch_entries(client):
     login(client)
     ym = client.get("/api/state").json()["summary"]["ym"]

@@ -970,6 +970,12 @@ async function renderCategory(id, ym) {
 
 // ------------------------------------------------------------------ add / edit
 
+// Categories used most lately ({spend: [ids], add: [ids]}), shown first in the Add form.
+let frequentCache = null;
+async function getFrequent() {
+  if (!frequentCache) frequentCache = await api("GET", "/api/categories/frequent").catch(() => null);
+  return frequentCache || { spend: [], add: [] };
+}
 async function getSuggestions() {
   if (!suggestionCache) suggestionCache = await api("GET", "/api/suggestions").catch(() => null);
   return suggestionCache || [];
@@ -1042,11 +1048,19 @@ async function renderEntryForm(params, editId) {
   const balances = Object.fromEntries(S.summary.categories.map((c) => [c.id, c.left]));
   const activeCats = S.categories.filter((c) => !c.archived || c.id === st.cat || c.id === st.from || c.id === st.to);
 
+  // The ones used most in the last 90 days come first (for this kind of entry), then a thin line,
+  // then everything else in the usual order. Fewer than 3 frequent ones isn't worth reordering.
+  let frequent = { spend: [], add: [] };
+  getFrequent().then((f) => { frequent = f; if (st.kind !== "move" && !existing) drawCats(); });
   function catChips(selected, onPick) {
-    return el("div.chips", {}, activeCats.map((c) => el("button.chip", {
+    const chip = (c) => el("button.chip", {
       type: "button", class: selected === c.id ? "on" : null, "aria-pressed": selected === c.id,
       onclick: () => onPick(c.id),
-    }, c.name, balances[c.id] !== undefined ? el("span.bal.num", {}, money(balances[c.id])) : null)));
+    }, c.name, balances[c.id] !== undefined ? el("span.bal.num", {}, money(balances[c.id])) : null);
+    const top = existing ? [] : (frequent[st.kind] || []).map((id) => activeCats.find((c) => c.id === id)).filter(Boolean);
+    if (top.length < 3) return el("div.chips", {}, activeCats.map(chip));
+    return el("div.chips", {}, top.map(chip), el("span.chips-break", { "aria-hidden": "true" }),
+      activeCats.filter((c) => !top.includes(c)).map(chip));
   }
 
   // Move money: one "To" and one or more "From" rows. With one row the whole amount comes from it;
@@ -1263,7 +1277,7 @@ async function renderEntryForm(params, editId) {
       }
       saveBtn.disabled = true;
       await api(method, path, body);
-      suggestionCache = null;
+      suggestionCache = null; frequentCache = null;
       toast(existing ? "Saved" : "Added " + money(cents));
       if (again) {
         amount.value = ""; desc.value = ""; notes.value = ""; st.cat = null; st.intent = null;
@@ -1560,7 +1574,7 @@ async function renderBatch(params) {
     btn.disabled = true;
     try {
       await api("POST", "/api/entries/batch", { rows: ready.map((x) => x.row) });
-      suggestionCache = null;
+      suggestionCache = null; frequentCache = null;
       toast(`Added ${ready.length} entr${ready.length === 1 ? "y" : "ies"}`);
       go(`#/month/${month.value}`);
     } catch (x) {
@@ -2457,7 +2471,7 @@ async function importReview(area, rows) {
         try {
           const r = await api("POST", "/api/import/commit", { rows: chosen.map((x) => ({
             date: x.r.date, description: x.desc.value, amount_cents: x.r.amount_cents, category_id: +x.cat.value, ym: x.month.value })) });
-          suggestionCache = null;
+          suggestionCache = null; frequentCache = null;
           toast(`Added ${r.added} entries`);
           go(`#/month/${latestOpen()}`);
         } catch (x) { toast(x.message, true); e.target.disabled = false; }

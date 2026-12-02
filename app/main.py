@@ -1593,6 +1593,21 @@ def suggestions(user=Depends(current_user), conn=Depends(db)):
     return [dict(r) for r in rows]
 
 
+@app.get("/api/categories/frequent")
+def frequent_categories(user=Depends(current_user), conn=Depends(db)):
+    """The categories used most in the last 90 days, per entry kind, for the Add form to show first."""
+    since = (dt.date.today() - dt.timedelta(days=90)).isoformat()
+    out = {"spend": [], "add": []}
+    for kind in out:
+        rows = conn.execute(
+            """SELECT t.category_id FROM transactions t JOIN categories c ON c.id = t.category_id
+               WHERE t.kind = ? AND NOT c.archived AND COALESCE(t.date, t.ym || '-15') >= ?
+               GROUP BY t.category_id HAVING count(*) >= 2 ORDER BY count(*) DESC, max(t.id) DESC LIMIT 6""",
+            (kind, since)).fetchall()
+        out[kind] = [r[0] for r in rows]
+    return out
+
+
 # ---------------------------------------------------------------- bank CSV import
 # The browser reads the CSV and maps its columns; the server checks for entries that are
 # already logged and then adds the chosen rows like normal entries (source = 'csv').
