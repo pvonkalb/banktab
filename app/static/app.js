@@ -533,6 +533,12 @@ function inNote(c) {
   if (c.added) bits.push(`${c.added > 0 ? "+" : "−"}${money(Math.abs(c.added))} added`);
   return bits.join(" · ");
 }
+// "Cover" link for a category that's over this month: opens Move money with the shortfall filled in.
+function coverLink(c, ym) {
+  if (c.left >= 0 || monthStatus(ym) !== "open") return null;
+  return el("a.cover", { href: `#/add?kind=move&to=${c.id}&ym=${ym}&amount=${-c.left}&cover=1`,
+    onclick: (e) => e.stopPropagation(), title: `Move money into ${c.name} to cover it` }, "Cover ›");
+}
 // Progress bar: share of this month's money (budget + moved/added) spent, with today's marker on spending buckets.
 function paceBar(c, pace, showToday) {
   const avail = c.budget + c.moved + c.added;
@@ -668,7 +674,7 @@ async function renderDashboard(ym) {
         el("td.r.num.opt", {}, money(c.budget)),
         cell(c.spent, false),
         el("td.r.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left),
-          note ? el("div.cell-note", {}, note) : null),
+          note ? el("div.cell-note", {}, note) : null, coverLink(c, m.ym) ? el("div", {}, coverLink(c, m.ym)) : null),
         cell(c.balance), monthsSaved(c)));
     }
   }
@@ -813,7 +819,7 @@ async function renderMonth(ym) {
       paceBar(c, m.pace, true),
       el("div.sub", {}, `${money(c.spent)} of ${money(avail)}`, note ? ` (${note})` : "",
         STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace)) : null),
-      el("div.sub.r", {}, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
+      el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
   }
 
   // Entries for the month.
@@ -913,7 +919,8 @@ async function renderCategory(id, ym) {
     c.goal ? el("div.card.goals", { style: "margin-bottom:12px" }, goalBlock(c, "Savings goal")) : null,
     el("div.actions", { style: "margin-bottom:14px" },
       isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
-      isOpen ? el("a.btn", { href: `#/add?kind=move&to=${id}&ym=${ym}` }, "Move money in") : null,
+      isOpen ? el("a.btn", {
+        href: `#/add?kind=move&to=${id}&ym=${ym}` + (c.left < 0 ? `&amount=${-c.left}&cover=1` : "") }, c.left < 0 ? "Cover it" : "Move money in") : null,
       isOpen ? el("a.btn", { href: `#/add?kind=move&from=${id}&ym=${ym}` }, "Move money out") : null,
       c.archived ? null : el("button.btn", { type: "button", onclick: () => goalDialog(catById(id)) }, c.goal ? "Edit goal" : "Set a goal")),
     el("div.section-h", {}, el("h2", {}, "Last 12 months")), histWrap,
@@ -974,7 +981,7 @@ async function renderEntryForm(params, editId) {
 
   const amount = el("input.input.amount-input", {
     inputmode: "decimal", placeholder: "0.00", "aria-label": "Amount", autocomplete: "off",
-    value: existing ? centsToInput(Math.abs(existing.amount_cents)) : "",
+    value: existing ? centsToInput(Math.abs(existing.amount_cents)) : params.get("amount") > 0 ? centsToInput(+params.get("amount")) : "",
   });
   const desc = el("input.input", { list: "desc-list", placeholder: "e.g. costco", value: existing?.description || "", autocomplete: "off", maxlength: 200 });
   const notes = el("textarea.input", { placeholder: "Optional", maxlength: 1000 }, existing?.notes || "");
@@ -1019,14 +1026,75 @@ async function renderEntryForm(params, editId) {
     }, c.name, balances[c.id] !== undefined ? el("span.bal.num", {}, money(balances[c.id])) : null)));
   }
 
-  const catArea = el("div", {});
+  // Move money: one "To" and one or more "From" rows. With one row the whole amount comes from it;
+  // with several, each row has its own amount and they must add up to the total before it saves.
+  // Everything is saved together (/api/moves/split), so a move can't end up half done.
+  st.sources = [{ from: st.from, cents: null }];
+  const coverCat = params.get("cover") && st.to ? S.summary.categories.find((c) => c.id === st.to) : null;
+  // Order for picking a source: everyday spending first, bills next, saving buckets last (so covering an
+  // overspend doesn't quietly raid savings), and within each, most money left this month first.
+  const trackRank = { spending: 0, bill: 1, saving: 2 };
+  const bySpare = (a, b) => (trackRank[a.track] ?? 0) - (trackRank[b.track] ?? 0) || (balances[b.id] ?? 0) - (balances[a.id] ?? 0);
+  if (coverCat && !st.from) {  // covering an overspend: suggest the spending category with the most left
+    const best = activeCats.filter((c) => !c.archived && c.id !== st.to && c.track !== "saving" && (balances[c.id] ?? 0) > 0)
+      .sort(bySpare)[0];
+    if (best) st.sources[0].from = best.id;
+  }
+  const moveCheck = el("div.move-check", { "aria-live": "polite" });
+  const catLabel = (c) => `${c.name} · ${money(balances[c.id] ?? 0)} left${c.track === "saving" ? " (saving)" : ""}`;
+  function catSelect(value, choices, onPick, label) {
+    const sel = el("select.input", { "aria-label": label, onchange: (e) => onPick(e.target.value ? +e.target.value : null) },
+      el("option", { value: "" }, "Pick a category"), choices.map((c) => el("option", { value: c.id }, catLabel(c))));
+    sel.value = value ?? "";
+    return sel;
+  }
+  const sourcesTotal = () => st.sources.reduce((a, x) => a + (x.cents || 0), 0);
+  function drawCheck() {
+    if (st.kind !== "move" || st.sources.length < 2) { moveCheck.replaceChildren(); return; }
+    const total = parseMoney(amount.value) || 0, diff = total - sourcesTotal();
+    const ok = diff === 0 && total > 0;
+    if (ok) err.textContent = "";
+    moveCheck.className = "move-check " + (ok ? "good-text" : "warn-text");
+    moveCheck.replaceChildren(`${money(sourcesTotal())} of ${money(total)} covered · `,
+      ok ? "adds up" : diff > 0 ? `${money(diff)} still to pick` : `${money(-diff)} too much`);
+  }
+  amount.addEventListener("input", drawCheck);
+  function moveArea() {
+    const usable = activeCats.filter((c) => !c.archived || c.id === st.to || st.sources.some((x) => x.from === c.id));
+    // Sources: most money left this month first, without the "To" category or ones already used in another row.
+    const spare = (mine) => usable.filter((c) => c.id !== st.to && (c.id === mine || !st.sources.some((x) => x.from === c.id)))
+      .sort(bySpare);
+    const many = st.sources.length > 1;
+    const rows = st.sources.map((src, i) => {
+      const amt = el("input.input.num", { inputmode: "decimal", placeholder: "0.00", autocomplete: "off",
+        value: src.cents ? centsToInput(src.cents) : "", "aria-label": `Amount from ${catById(src.from)?.name || "this category"}` });
+      amt.addEventListener("input", () => { src.cents = parseMoney(amt.value); drawCheck(); });
+      return el("div.move-src", { class: many ? "many" : null },
+        catSelect(src.from, spare(src.from), (id) => { src.from = id; drawCats(); }, many ? `Take money from, source ${i + 1}` : "Take money from"),
+        many ? amt : null,
+        many ? el("button.icon-btn", { type: "button", "aria-label": "Remove this category", title: "Remove",
+          onclick: () => { st.sources.splice(i, 1); drawCats(); } }, "✕") : null);
+    });
+    const more = st.sources.length < 10 ? el("button.link-btn", { type: "button", onclick: () => {
+      if (st.sources.length === 1) st.sources[0].cents = parseMoney(amount.value) || null;  // first row keeps the whole amount
+      st.sources.push({ from: null, cents: null }); drawCats();
+    } }, "+ Take from another category too") : null;
+    const banner = coverCat && coverCat.left < 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
+      el("strong", {}, `${coverCat.name} is ${money(-coverCat.left)} over this month. `),
+      coverCat.balance >= 0 ? `Its bank (${money(coverCat.balance)}) already covers that, so moving money in is optional.`
+        : `Its bank is ${money(coverCat.balance)} too, so moving money in brings it back.`)) : null;
+    return [banner,
+      el("div.field", {}, el("label", {}, "To"), catSelect(st.to, usable, (id) => { st.to = id; drawCats(); }, "Move money to")),
+      el("div.field", {}, el("span.label-row", {}, "From"), ...rows, more, moveCheck)];
+  }
+
+  const catArea = el("div.form", { style: "gap:14px" });
   function drawCats() {
     if (st.kind === "move" && existing) {
       catArea.replaceChildren(el("p.muted", { style: "margin:0" }, `From ${catById(st.from)?.name ?? "?"} → to ${catById(st.to)?.name ?? "?"}. To change the categories, delete this move and make a new one.`));
     } else if (st.kind === "move") {
-      catArea.replaceChildren(
-        el("div.field", {}, el("span.label-row", {}, "From"), catChips(st.from, (id) => { st.from = id; drawCats(); })),
-        el("div.field", { style: "margin-top:14px" }, el("span.label-row", {}, "To"), catChips(st.to, (id) => { st.to = id; drawCats(); })));
+      catArea.replaceChildren(...moveArea().filter(Boolean));
+      drawCheck();
     } else if (st.kind === "record") {
       catArea.replaceChildren();
     } else {
@@ -1094,9 +1162,17 @@ async function renderEntryForm(params, editId) {
     let method = "POST", path;
     try {
       if (st.kind === "move") {
-        if (!st.from || !st.to) { err.textContent = "Pick both categories."; return; }
+        if (existing && (!st.from || !st.to)) { err.textContent = "Pick both categories."; return; }
         if (existing) { method = "PATCH"; path = `/api/entries/${existing.id}`; Object.assign(body, { amount_cents: cents, ym: month.value }); }
-        else { path = "/api/moves"; Object.assign(body, { ym: month.value, from_id: st.from, to_id: st.to, amount_cents: cents }); }
+        else {
+          if (!st.to) { err.textContent = "Pick where the money goes."; return; }
+          const srcs = st.sources.length === 1 ? [{ from_id: st.sources[0].from, amount_cents: cents }]
+            : st.sources.map((x) => ({ from_id: x.from, amount_cents: x.cents }));
+          if (srcs.some((x) => !x.from_id)) { err.textContent = "Pick a category to take the money from."; return; }
+          if (srcs.some((x) => !(x.amount_cents > 0))) { err.textContent = "Enter an amount for each category."; return; }
+          if (srcs.reduce((a, x) => a + x.amount_cents, 0) !== cents) { err.textContent = `The amounts have to add up to ${money(cents)}.`; return; }
+          path = "/api/moves/split"; Object.assign(body, { ym: month.value, to_id: st.to, sources: srcs });
+        }
       } else if (st.kind === "record") {
         Object.assign(body, { amount_cents: cents, description: desc.value, tag_ids: [...st.tags], reimbursed: reimbursed.checked });
         if (existing) { method = "PATCH"; path = `/api/entries/${existing.id}`; } else path = "/api/records";
@@ -1114,6 +1190,7 @@ async function renderEntryForm(params, editId) {
       toast(existing ? "Saved" : "Added " + money(cents));
       if (again) {
         amount.value = ""; desc.value = ""; notes.value = ""; st.cat = null; st.intent = null;
+        st.sources = [{ from: null, cents: null }];
         drawCats(); drawIntent(); amount.focus(); saveBtn.disabled = false;
         await loadState(month.value);
         Object.assign(balances, Object.fromEntries(S.summary.categories.map((c) => [c.id, c.left])));

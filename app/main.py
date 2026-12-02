@@ -1081,6 +1081,19 @@ class MoveIn(BaseModel):
     date: str | None = None
 
 
+class MoveSource(BaseModel):
+    from_id: int
+    amount_cents: int = Field(gt=0, lt=10**10)
+
+
+class SplitMoveIn(BaseModel):
+    ym: str
+    to_id: int
+    sources: list[MoveSource] = Field(min_length=1, max_length=10)
+    notes: str = Field("", max_length=1000)
+    date: str | None = None
+
+
 class RecordIn(BaseModel):
     amount_cents: int = Field(gt=-10**10, lt=10**10)
     description: str = Field("", max_length=200)
@@ -1133,6 +1146,15 @@ def create_move(body: MoveIn, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         mid = core.add_move(conn, **body.model_dump(), user_id=user["id"])
     return {"move_id": mid}
+
+
+@app.post("/api/moves/split")
+def create_split_move(body: SplitMoveIn, user=Depends(current_user), conn=Depends(db)):
+    """One move into to_id from one or more categories, saved all together or not at all."""
+    with core.tx(conn):
+        ids = core.add_split_move(conn, ym=body.ym, to_id=body.to_id, notes=body.notes, date=body.date, user_id=user["id"],
+                                  sources=[(s.from_id, s.amount_cents) for s in body.sources])
+    return {"move_ids": ids}
 
 
 @app.post("/api/records")

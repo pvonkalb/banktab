@@ -531,6 +531,24 @@ def add_move(conn, *, ym: str, from_id: int, to_id: int, amount_cents: int, note
     return move_id
 
 
+def add_split_move(conn, *, ym: str, to_id: int, sources: list[tuple[int, int]], notes: str = "",
+                   date: str | None = None, user_id: int | None = None) -> list[str]:
+    """Move money into one envelope from several: sources = [(from_id, cents), ...].
+
+    Each source is an ordinary move (its own pair of rows), so editing or deleting one works as
+    before. Call inside one tx(conn) so the whole thing is saved, or nothing is.
+    """
+    if not sources:
+        raise BudgetError("Pick at least one category to take money from")
+    if len(sources) > 10:
+        raise BudgetError("Use 10 or fewer categories in one move")
+    froms = [f for f, _ in sources]
+    if len(set(froms)) != len(froms):
+        raise BudgetError("Each category can only appear once in a move")
+    return [add_move(conn, ym=ym, from_id=f, to_id=to_id, amount_cents=c, notes=notes, date=date, user_id=user_id)
+            for f, c in sources]
+
+
 def add_record(conn, *, amount_cents: int, description: str = "", notes: str = "",
                date: str | None = None, tag_ids: list[int] | None = None,
                reimbursed: bool = False, user_id: int | None = None, source: str = "app",

@@ -35,7 +35,9 @@ the month, and whatever's left in a tab stays there for later.
   in its "bank" so you can save up for a vacation or a repair.
 - **Closing a month** locks its entries and leftovers (with a one-step reopen), so changing next
   month's budget never rewrites history. Leave a month open until everything posts, or close it early.
-- **Move money between envelopes** when one runs short, and **add money** for gifts and refunds.
+- **Move money between envelopes** when one runs short: tap **Cover** on an overspent category and the
+  shortfall is filled in. Take it from one category or split it across several ($7.40 from one, $5 from
+  another); it's saved all at once or not at all. **Add money** for gifts and refunds.
 - **Bills drive budgets:** monthly, quarterly and yearly subscriptions roll up into a monthly amount.
 - **Due this month:** bills show up on the dashboard when they're due; one tap logs them (amount
   editable for bills that vary), or skip a month.

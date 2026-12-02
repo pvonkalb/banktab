@@ -167,6 +167,33 @@ def test_reports(client):
     assert client.get("/api/reports?start=nope&end=2001-01").status_code == 400
 
 
+def test_split_move_is_all_or_nothing(client):
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    cid = client.post("/api/categories", headers=H, json={"name": "Gas", "grp": "Needs", "default_budget_cents": 20000}).json()["id"]
+    left = lambda: {c["name"]: (c["left"], c["moved"]) for c in client.get(f"/api/state?ym={ym}").json()["summary"]["categories"]}
+    before = left()
+    # $12.40 into Gas: $7.40 from Food/Drink and $5.00 from Misc, in one save
+    r = client.post("/api/moves/split", headers=H, json={"ym": ym, "to_id": cid, "sources": [
+        {"from_id": 1, "amount_cents": 740}, {"from_id": 2, "amount_cents": 500}]})
+    assert r.status_code == 200 and len(r.json()["move_ids"]) == 2
+    after = left()
+    assert after["Gas"] == (before["Gas"][0] + 1240, 1240)
+    assert after["Food/Drink"] == (before["Food/Drink"][0] - 740, -740)
+    assert after["Misc"] == (before["Misc"][0] - 500, -500)
+    # a bad second source (unknown category) saves nothing, not even the good first one
+    r = client.post("/api/moves/split", headers=H, json={"ym": ym, "to_id": cid, "sources": [
+        {"from_id": 1, "amount_cents": 100}, {"from_id": 999, "amount_cents": 100}]})
+    assert r.status_code == 400 and left() == after
+    # same category twice, moving into itself, empty, and zero amounts are refused
+    for sources in ([{"from_id": 1, "amount_cents": 100}, {"from_id": 1, "amount_cents": 100}],
+                    [{"from_id": cid, "amount_cents": 100}], []):
+        assert client.post("/api/moves/split", headers=H, json={"ym": ym, "to_id": cid, "sources": sources}).status_code in (400, 422)
+    assert client.post("/api/moves/split", headers=H, json={"ym": ym, "to_id": cid, "sources": [
+        {"from_id": 1, "amount_cents": 0}]}).status_code == 422
+    assert left() == after
+
+
 def test_batch_entries(client):
     login(client)
     ym = client.get("/api/state").json()["summary"]["ym"]
