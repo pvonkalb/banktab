@@ -8,7 +8,9 @@
   --a-dark: #2dd4bf;  --a-dark-soft: #123c37; --a-dark-ink: #062b27;
   --radius: 12px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --num: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, monospace;
+  /* Numbers use the normal UI font with even-width (tabular) digits, so columns still line up.
+     A monospace stack depended on each browser's fixed-width font setting and looked different everywhere. */
+  --num: var(--font);
 }
 :root[data-accent="blue"]     { --a-light: #1d4ed8; --a-light-soft: #dce7fe; --a-dark: #60a5fa; --a-dark-soft: #172a4a; --a-dark-ink: #0b1a33; }
 :root[data-accent="violet"]   { --a-light: #6d28d9; --a-light-soft: #ece4fd; --a-dark: #a78bfa; --a-dark-soft: #2a1f4a; --a-dark-ink: #1b1233; }
@@ -63,7 +65,7 @@ body {
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--accent); }
-.num { font-family: var(--num); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.num { font-family: var(--num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; letter-spacing: -.01em; }
 .neg { color: var(--bad); }
 .warn-text { color: var(--warn); }
 .pos { color: var(--good); }
@@ -194,7 +196,7 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 textarea.input { min-height: 64px; resize: vertical; }
 .amount-wrap { position: relative; }
 .amount-wrap span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-size: 26px; color: var(--ink-3); }
-.amount-input { font-size: 30px; font-weight: 650; padding: 10px 14px 10px 34px; font-family: var(--num); }
+.amount-input { font-size: 30px; font-weight: 650; padding: 10px 14px 10px 34px; font-family: var(--num); font-variant-numeric: tabular-nums; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--surface-2); padding: 3px; border-radius: 11px; }
 .seg button { border: 0; background: none; padding: 8px 6px; border-radius: 8px; cursor: pointer; font-weight: 600; color: var(--ink-2); }
@@ -535,3 +537,6 @@ a.cover:hover { text-decoration: underline; }
 .share circle.gc4 { stroke: var(--ink-3); } .share-g i.gc4 { background: var(--ink-3); }
 :root[data-theme="paper"] .share circle.gc2 { stroke: #2f6f9f; } :root[data-theme="paper"] .share-g i.gc2 { background: #2f6f9f; }
 :root[data-theme="paper"] .share circle.gc3 { stroke: #8a4f9e; } :root[data-theme="paper"] .share-g i.gc3 { background: #8a4f9e; }
+
+/* Add form: most-used categories first, then a hairline, then the rest */
+.chips-break { flex-basis: 100%; height: 1px; background: var(--line); margin: 2px 0; }
