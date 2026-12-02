@@ -684,3 +684,33 @@ def test_no_new_money_into_a_retired_category(client):
         assert r.status_code == 400 and "Old hobby is retired" in r.json()["detail"], r.text
     assert client.post("/api/moves", headers=H, json={"ym": ym, "from_id": cid, "to_id": 1, "amount_cents": 100}).status_code == 200
     assert client.patch(f"/api/entries/{kept}", headers=H, json={"amount_cents": 350}).status_code == 200
+
+
+def test_a_retried_save_is_not_added_twice(client):
+    """Save pressed again after a dropped connection: same Idempotency-Key -> the first result, no duplicate."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    count = lambda: len(client.get(f"/api/transactions?q=retry-me").json())
+    body = {"ym": ym, "category_id": 1, "amount_cents": 815, "description": "retry-me"}
+    k = {**H, "Idempotency-Key": "form-1:abc"}
+    first = client.post("/api/entries", headers=k, json=body).json()
+    again = client.post("/api/entries", headers=k, json=body).json()
+    assert first == again and count() == 1
+    assert client.post("/api/entries", headers={**H, "Idempotency-Key": "form-2:abc"}, json=body).status_code == 200
+    assert count() == 2                                   # a new form is a new entry
+    assert client.post("/api/entries", headers=H, json=body).status_code == 200 and count() == 3   # no key: as before
+    # a refused save doesn't use up its key
+    bad = {**body, "category_id": 99999}
+    assert client.post("/api/entries", headers={**H, "Idempotency-Key": "form-3:x"}, json=bad).status_code in (400, 404)
+    assert client.post("/api/entries", headers={**H, "Idempotency-Key": "form-3:x"}, json=body).status_code == 200 and count() == 4
+    # the grid, the statement import and moves are covered too
+    rows = {"rows": [{"ym": ym, "category_id": 1, "amount_cents": 100, "description": "retry-me"}]}
+    kb = {**H, "Idempotency-Key": "grid-1:a"}
+    assert client.post("/api/entries/batch", headers=kb, json=rows).json() == client.post("/api/entries/batch", headers=kb, json=rows).json()
+    imp = {"rows": [{"date": f"{ym}-02", "description": "retry-me", "amount_cents": 100, "category_id": 1, "ym": ym}]}
+    ki = {**H, "Idempotency-Key": "imp-1:a"}
+    client.post("/api/import/commit", headers=ki, json=imp); client.post("/api/import/commit", headers=ki, json=imp)
+    assert count() == 6
+    mv = {"ym": ym, "from_id": 1, "to_id": 2, "amount_cents": 100}
+    km = {**H, "Idempotency-Key": "move-1:a"}
+    assert client.post("/api/moves", headers=km, json=mv).json() == client.post("/api/moves", headers=km, json=mv).json()

@@ -116,3 +116,11 @@ CREATE TABLE IF NOT EXISTS income (
     amount_cents INTEGER NOT NULL,
     active       INTEGER NOT NULL DEFAULT 1
 );
+
+-- Saves the page has already made, so pressing Save again after a dropped connection
+-- returns the first result instead of adding the entry twice. Kept for 7 days.
+CREATE TABLE IF NOT EXISTS request_log (
+    key        TEXT PRIMARY KEY,
+    response   TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

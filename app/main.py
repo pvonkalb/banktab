@@ -19,6 +19,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import json
 import os
 import secrets
 import sqlite3
@@ -1177,34 +1178,73 @@ def get_move_other(tx_id: int, user=Depends(current_user), conn=Depends(db)):
     return rows[0]
 
 
+class _Once:
+    """One write transaction that a retry can't repeat. The page sends an Idempotency-Key with each
+    save (the same key if Save is pressed again after a dropped connection). If that key was already
+    saved, the first reply is returned and nothing is added twice. The key is stored in the same
+    transaction as the entries, so there's never one without the other.
+
+        with _Once(request, conn) as once:
+            if once.cached is not None: return once.cached
+            ...
+            return once.done({"id": tid})
+    """
+
+    def __init__(self, request: Request, conn: sqlite3.Connection):
+        self.conn, self.key, self.cached = conn, (request.headers.get("idempotency-key") or "")[:80], None
+
+    def __enter__(self):
+        self.conn.execute("BEGIN IMMEDIATE")
+        if self.key:
+            self.conn.execute("DELETE FROM request_log WHERE created_at < datetime('now', '-7 days')")
+            row = self.conn.execute("SELECT response FROM request_log WHERE key=?", (self.key,)).fetchone()
+            if row:
+                self.cached = json.loads(row[0])
+        return self
+
+    def done(self, out: dict) -> dict:
+        if self.key:
+            self.conn.execute("INSERT INTO request_log(key, response) VALUES (?, ?)", (self.key, json.dumps(out)))
+        return out
+
+    def __exit__(self, exc_type, exc, tb):
+        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+        return False
+
+
 @app.post("/api/entries")
-def create_entry(body: EntryIn, user=Depends(current_user), conn=Depends(db)):
-    with core.tx(conn):
-        tid = core.add_entry(conn, **body.model_dump(), user_id=user["id"])
-    return {"id": tid}
+def create_entry(body: EntryIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
+        return once.done({"id": core.add_entry(conn, **body.model_dump(), user_id=user["id"])})
 
 
 @app.post("/api/moves")
-def create_move(body: MoveIn, user=Depends(current_user), conn=Depends(db)):
-    with core.tx(conn):
-        mid = core.add_move(conn, **body.model_dump(), user_id=user["id"])
-    return {"move_id": mid}
+def create_move(body: MoveIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
+        return once.done({"move_id": core.add_move(conn, **body.model_dump(), user_id=user["id"])})
 
 
 @app.post("/api/moves/split")
-def create_split_move(body: SplitMoveIn, user=Depends(current_user), conn=Depends(db)):
+def create_split_move(body: SplitMoveIn, request: Request, user=Depends(current_user), conn=Depends(db)):
     """One move into to_id from one or more categories, saved all together or not at all."""
-    with core.tx(conn):
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
         ids = core.add_split_move(conn, ym=body.ym, to_id=body.to_id, notes=body.notes, date=body.date, user_id=user["id"],
                                   sources=[(s.from_id, s.amount_cents) for s in body.sources])
-    return {"move_ids": ids}
+        return once.done({"move_ids": ids})
 
 
 @app.post("/api/records")
-def create_record(body: RecordIn, user=Depends(current_user), conn=Depends(db)):
-    with core.tx(conn):
-        tid = core.add_record(conn, **body.model_dump(), user_id=user["id"])
-    return {"id": tid}
+def create_record(body: RecordIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
+        return once.done({"id": core.add_record(conn, **body.model_dump(), user_id=user["id"])})
 
 
 class BatchRow(BaseModel):
@@ -1220,11 +1260,13 @@ class BatchIn(BaseModel):
 
 
 @app.post("/api/entries/batch")
-def create_batch(body: BatchIn, user=Depends(current_user), conn=Depends(db)):
+def create_batch(body: BatchIn, request: Request, user=Depends(current_user), conn=Depends(db)):
     """Several entries at once (the weekly catch-up grid). All or nothing: if any row is
     bad, nothing is saved and the error says which row."""
     ids = []
-    with core.tx(conn):
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
         for i, r in enumerate(body.rows, 1):
             if r.amount_cents == 0:
                 raise core.BudgetError(f"Row {i}: amount can't be zero")
@@ -1234,7 +1276,7 @@ def create_batch(body: BatchIn, user=Depends(current_user), conn=Depends(db)):
                                           description=r.description, date=r.date, user_id=user["id"]))
             except core.BudgetError as e:
                 raise core.BudgetError(f"Row {i}: {e}")
-    return {"ids": ids}
+        return once.done({"ids": ids})
 
 
 @app.patch("/api/entries/{tx_id}")
@@ -1506,11 +1548,13 @@ class BillLog(BaseModel):
 
 
 @app.post("/api/bills/{bid}/log")
-def log_bill(bid: int, body: BillLog, user=Depends(current_user), conn=Depends(db)):
-    with core.tx(conn):
+def log_bill(bid: int, body: BillLog, request: Request, user=Depends(current_user), conn=Depends(db)):
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
         tx_id = core.log_bill(conn, bid, ym=core.valid_ym(body.ym), amount_cents=body.amount_cents,
                               date=body.date or None, category_id=body.category_id, user_id=user["id"])
-    return {"id": tx_id}
+        return once.done({"id": tx_id})
 
 
 class BillSkip(BaseModel):
@@ -1797,8 +1841,10 @@ class ImportCommit(BaseModel):
 
 
 @app.post("/api/import/commit")
-def import_commit(body: ImportCommit, user=Depends(current_user), conn=Depends(db)):
-    with core.tx(conn):  # all or nothing
+def import_commit(body: ImportCommit, request: Request, user=Depends(current_user), conn=Depends(db)):
+    with _Once(request, conn) as once:  # all or nothing, and never twice
+        if once.cached is not None:
+            return once.cached
         for r in body.rows:
             if r.amount_cents == 0:
                 continue
@@ -1806,7 +1852,7 @@ def import_commit(body: ImportCommit, user=Depends(current_user), conn=Depends(d
                                  amount_cents=abs(r.amount_cents), kind="spend" if r.amount_cents > 0 else "add",
                                  description=r.description, date=r.date, user_id=user["id"], source="csv")
             conn.execute("UPDATE transactions SET posted_date=date WHERE id=?", (tid,))
-    return {"added": len([r for r in body.rows if r.amount_cents])}
+        return once.done({"added": len([r for r in body.rows if r.amount_cents])})
 
 
 # ---------------------------------------------------------------- front end

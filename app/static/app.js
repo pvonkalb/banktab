@@ -145,13 +145,32 @@ function toast(msg, bad = false) {
   toast.t = setTimeout(() => ($toast.className = ""), bad ? 4200 : 2200);
 }
 
-async function api(method, path, body) {
+// once: a key made when a form opens (newKey()). Saves sent with it can't be added twice: pressing Save
+// again after a dropped connection gets the first result back. The key includes a fingerprint of what's
+// sent, so a retry with different values (a corrected amount) counts as a new save.
+const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+function fingerprint(text) {  // FNV-1a, enough to tell two saves apart
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}
+async function api(method, path, body, { once } = {}) {
   const opts = { method, headers: { "X-Budget": "1" }, credentials: "same-origin" };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const r = await fetch(path, opts);
+  if (once) opts.headers["Idempotency-Key"] = `${once}:${fingerprint(opts.body || "")}`;
+  let r;
+  try { r = await fetch(path, opts); }
+  catch {
+    // No answer at all (no signal, server down). Say plainly whether anything could have been saved.
+    const offline = navigator.onLine === false;
+    if (method === "GET") throw new Error(offline ? "You're offline, so Banktab can't load right now. Try again when you have signal."
+      : "Couldn't reach Banktab. Check your connection and try again.");
+    throw new Error(offline ? "You're offline, so this wasn't saved. Everything you typed is still here: try again when you have signal."
+      : "Couldn't reach Banktab, so this may not have saved. Press Save again when you have signal: if it did go through, it won't be added twice.");
+  }
   if (r.status === 401 && !path.startsWith("/api/login")) {  // a wrong password or code is just an error message
     S = null;
     if (!isPublicRoute()) renderLogin();
@@ -860,7 +879,7 @@ function logBillDialog(b, ym) {
   const cat = el("select.input", { required: true }, el("option", { value: "" }, "Pick a category"),
     S.categories.filter((c) => !c.archived).map((c) => el("option", { value: c.id }, c.name)));
   cat.value = b.category_id ?? "";
-  const btn = el("button.btn.primary", { type: "submit" }, "Log it");
+  const btn = el("button.btn.primary", { type: "submit" }, "Log it"), saveKey = newKey();
   const close = modal(`Log ${b.name}`, el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
@@ -872,7 +891,7 @@ function logBillDialog(b, ym) {
       const send = async () => {
         btn.disabled = true;
         try {
-          await api("POST", `/api/bills/${b.id}/log`, { ym, amount_cents: v, date: date.value || null, category_id: +cat.value });
+          await api("POST", `/api/bills/${b.id}/log`, { ym, amount_cents: v, date: date.value || null, category_id: +cat.value }, { once: saveKey });
           close(); toast(`${b.name} logged`); render();
         } catch (x) { toast(x.message, true); btn.disabled = false; }
       };
@@ -1323,6 +1342,7 @@ async function renderEntryForm(params, editId) {
   // with several, each row has its own amount and they must add up to the total before it saves.
   // Everything is saved together (/api/moves/split), so a move can't end up half done.
   st.sources = [{ from: st.from, cents: null }];
+  st.saveKey = newKey();
   const coverCat = params.get("cover") && st.to ? S.summary.categories.find((c) => c.id === st.to) : null;
   // The Cover link carries the shortfall from the screen it was tapped on, which may be stale (the other
   // person may have logged or covered something since). Use the amount as it is now.
@@ -1556,7 +1576,8 @@ async function renderEntryForm(params, editId) {
         }
       }
       saveBtn.disabled = true;
-      await api(method, path, body);
+      await api(method, path, body, { once: method === "POST" ? st.saveKey : null });
+      st.saveKey = newKey();  // the next save (Save & add another) is a new entry
       suggestionCache = null; frequentCache = null;
       toast(existing ? "Saved" : "Added " + money(cents));
       if (again) {
@@ -1852,6 +1873,7 @@ async function renderBatch(params) {
   }
 
   let bigOk = "";
+  const batchKey = newKey();  // the grid is left after saving, so one key per visit
   async function save(btn) {
     const ready = [], problems = [];
     rows.forEach((r, i) => {
@@ -1886,7 +1908,7 @@ async function renderBatch(params) {
     }
     btn.disabled = true;
     try {
-      await api("POST", "/api/entries/batch", { rows: ready.map((x) => x.row) });
+      await api("POST", "/api/entries/batch", { rows: ready.map((x) => x.row) }, { once: batchKey });
       suggestionCache = null; frequentCache = null;
       toast(`Added ${ready.length} entr${ready.length === 1 ? "y" : "ies"}`);
       go(`#/month/${month.value}`);
@@ -2837,6 +2859,7 @@ function importMapping(area, rows) {
 }
 
 async function importReview(area, rows, skipped = [], { remap, fromSaved = false } = {}) {
+  const commitKey = newKey();
   rows.sort((a, b) => b.date.localeCompare(a.date));
   const [checks, sugg] = await Promise.all([api("POST", "/api/import/check", { rows }), getSuggestions()]);
   const opens = openMonths();
@@ -2905,7 +2928,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
         e.target.disabled = true;
         try {
           const r = await api("POST", "/api/import/commit", { rows: chosen.map((x) => ({
-            date: x.r.date, description: x.desc.value, amount_cents: x.r.amount_cents, category_id: +x.cat.value, ym: x.month.value })) });
+            date: x.r.date, description: x.desc.value, amount_cents: x.r.amount_cents, category_id: +x.cat.value, ym: x.month.value })) }, { once: commitKey });
           suggestionCache = null; frequentCache = null;
           toast(`Added ${r.added} entries`);
           go(`#/month/${latestOpen()}`);
