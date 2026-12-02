@@ -729,12 +729,35 @@ async function renderDashboard(ym) {
         cell(c.balance), monthsSaved(c)));
     }
   }
-  const table = el("div.card.table-wrap", {}, el("table.t.dash", {},
+  const table = el("div.card.table-wrap.dash-table", {}, el("table.t.dash", {},
     el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r.opt", {}, "Budget"), el("th.r", {}, "Spent"),
       el("th.r", {}, "Left"), el("th.r", {}, "Bank"), el("th.r.opt", { title: "Bank ÷ monthly budget" }, "Months"))),
     el("tbody", {}, body),
     el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num.opt", {}, money(sum(cats, "budget"))),
       cell(sum(cats, "spent"), false), el("td.r.num", { class: leftClass(sum(cats, "left"), sum(cats, "balance")) }, money(sum(cats, "left"))), cell(sum(cats, "balance")), el("td.opt", {})))));
+
+  // Phones get the same numbers as a compact list instead of a 4-column table (which needed
+  // headers that scrolled away and wrapped every name): name + Left on top, Spent · Bank labeled below.
+  const phoneRow = (c) => {
+    const note = inNote(c), cover = coverLink(c, m.ym);
+    return el("a.dl-row", { href: `#/cat/${c.id}/${m.ym}` },
+      el("div.dl-name", {}, statusIcon(c, m.pace), el("span", {}, c.name)),
+      el("div.dl-left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
+      el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(c.spent)), " · Bank ",
+        el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))),
+      el("div.dl-sub.r", {}, note ? el("span", {}, note) : null, note && cover ? " · " : null, cover));
+  };
+  const phoneList = el("div.card.dash-list", {},
+    el("div.dl-head", {}, el("span", {}, "Category"), el("span", {}, "Left")),
+    order.map((g) => [
+      el("div.dl-grp", {}, el("span", {}, g),
+        el("span.num", { class: leftClass(sum(groups[g], "left"), sum(groups[g], "balance")) }, money(sum(groups[g], "left")))),
+      groups[g].map(phoneRow)]).flat(2),
+    el("div.dl-total", {},
+      el("div.dl-name", {}, "Total"),
+      el("div.dl-left.num", { class: leftClass(sum(cats, "left"), sum(cats, "balance")) }, money(sum(cats, "left"))),
+      el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(sum(cats, "spent"))), " · Bank ",
+        el("span.num", { class: sum(cats, "balance") < 0 ? "neg" : null }, money(sum(cats, "balance"))))));
 
   const withGoals = m.categories.filter((c) => c.goal && !c.archived);
   const goals = withGoals.length ? [
@@ -744,7 +767,7 @@ async function renderDashboard(ym) {
   const dueWrap = el("div", {});
   $app.replaceChildren(shell("dash",
     monthHeader("#/dash", monthAction()),
-    banner, stats, dueWrap, table, goals,
+    banner, stats, dueWrap, table, phoneList, goals,
     statusLegend(m.pace),
     el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. Months = how many months of budget the bank holds.",
       withGoals.length ? null : " Saving up for something? Open a category and set a goal.")));
