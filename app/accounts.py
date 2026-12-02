@@ -66,6 +66,9 @@ def _ensure_columns(conn) -> None:
         for name, decl in cols:
             if name not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    # Only Bank (dark) and Paper (light) are left; move people off the retired themes.
+    conn.execute("UPDATE users SET theme='paper' WHERE theme='light'")
+    conn.execute("UPDATE users SET theme='bank' WHERE theme IN ('dark', 'noir')")
 
 
 def backup_all(data_dir: Path, dest: Path, keep: int) -> tuple[Path, int, int]:

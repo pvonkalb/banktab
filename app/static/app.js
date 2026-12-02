@@ -81,9 +81,18 @@ function setCurrency(code) {
 }
 
 // Theme: stored on the server per person, cached locally so theme.js can apply it before the page draws.
+// Two themes: Bank (dark) and Paper (light). "system" picks one from the device's light/dark setting.
+// Accounts saved before the other themes were retired may still say light / dark / noir.
+const LEGACY_THEME = { light: "paper", dark: "bank", noir: "bank" };
+const darkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+function resolveTheme(theme) {
+  const t = LEGACY_THEME[theme] || theme || "bank";
+  return t === "system" ? (darkQuery?.matches ? "bank" : "paper") : t;
+}
+darkQuery?.addEventListener?.("change", () => { if (S?.user?.theme === "system") applyTheme("system", S.user.accent); });
 function applyTheme(theme, accent) {
   const d = document.documentElement;
-  d.setAttribute("data-theme", theme || "bank");
+  d.setAttribute("data-theme", resolveTheme(theme));
   d.setAttribute("data-accent", accent || "gold");
   try { localStorage.setItem("budget-theme", JSON.stringify({ theme, accent })); } catch { /* private mode */ }
   const meta = document.querySelector('meta[name="theme-color"]');
@@ -462,6 +471,55 @@ async function renderSetup() {
 function leftClass(left, bank) { return left >= 0 ? null : bank < 0 ? "neg" : "warn-text"; }
 const leftTitle = (left, bank) => left < 0 && bank >= 0 ? "Over this month's budget, covered by money saved in this category" : null;
 
+// ------------------------------------------------------------------ bucket status (dashboard icons)
+// core.category_status() picks the word; this gives it an icon and a label. Every status has its own
+// glyph so it doesn't rely on color alone.
+const STATUS = {
+  on:        ["●", "On pace", "s-on"],
+  slow:      ["↓", "Under pace", "s-good"],
+  fast:      ["▲", "Spending fast", "s-warn"],
+  over:      ["!", "Over, covered by its bank", "s-warn"],
+  over_bank: ["✖", "Over, and its bank is negative", "s-bad"],
+  paid:      ["✓", "Paid", "s-muted"],
+  part:      ["◐", "Partly paid", "s-muted"],
+  due:       ["○", "Not paid yet", "s-muted"],
+  saving:    ["↑", "Saving", "s-good"],
+};
+const TRACKS = [["spending", "Spending"], ["bill", "Bill"], ["saving", "Saving"]];
+function statusLabel(st, pace) {
+  if (pace >= 1 && st === "slow") return "Under budget";   // a finished month has no "pace"
+  if (pace >= 1 && st === "on") return "On budget";
+  return STATUS[st]?.[1] || "";
+}
+function statusIcon(c, pace) {
+  const s = STATUS[c.status];
+  if (!s) return el("span.st.s-none", { "aria-hidden": "true" });
+  const label = statusLabel(c.status, pace);
+  return el("span.st." + s[2], { title: label, role: "img", "aria-label": label }, s[0]);
+}
+// Money moved in/out or added this month, as a short note: "+$50.00 moved in".
+function inNote(c) {
+  const bits = [];
+  if (c.moved) bits.push(`${c.moved > 0 ? "+" : "−"}${money(Math.abs(c.moved))} moved ${c.moved > 0 ? "in" : "out"}`);
+  if (c.added) bits.push(`${c.added > 0 ? "+" : "−"}${money(Math.abs(c.added))} added`);
+  return bits.join(" · ");
+}
+// Progress bar: share of this month's money (budget + moved/added) spent, with today's marker on spending buckets.
+function paceBar(c, pace, showToday) {
+  const avail = c.budget + c.moved + c.added;
+  const pct = avail > 0 ? Math.min(100, Math.max(0, (c.spent / avail) * 100)) : (c.spent > 0 ? 100 : 0);
+  const cls = { fast: "warn", over: "warn", over_bank: "over", paid: "done-quiet", saving: "save" }[c.status] || null;
+  return el("div.bar", { class: cls },
+    el("i", { style: `width:${pct.toFixed(1)}%` }),
+    showToday && c.track === "spending" && pace > 0 && pace < 1 ? el("b", { style: `left:${(pace * 100).toFixed(1)}%`, title: "Today" }) : null);
+}
+function statusLegend(pace) {
+  const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving"];
+  return el("div.status-legend", { "aria-label": "What the icons mean" },
+    keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, STATUS[k][0]), statusLabel(k, pace))),
+    pace > 0 && pace < 1 ? el("span", {}, el("span.today-key", { "aria-hidden": "true" }), "Today, on the Month bars") : null);
+}
+
 // ------------------------------------------------------------------ savings goals
 // A goal is a target for a category's bank balance, with an optional month to reach it by.
 
@@ -553,7 +611,7 @@ async function renderDashboard(ym) {
     el("a.btn.sm", { href: `#/month/${pending[0]}` }, "Go to month")) : null;
 
   const stats = el("div.stats", {},
-    stat("Total spent", m.spent),
+    stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
     stat("Left in budget", m.left),
     stat("The bank", m.bank_total),
     m.status === "open" ? stat("Left to assign", m.unassigned) : stat("Budgeted", m.budgeted));
@@ -575,10 +633,14 @@ async function renderDashboard(ym) {
     body.push(el("tr.grp", {}, el("td", {}, g), el("td.r.num.opt", {}, money(sum(gc, "budget"))),
       cell(sum(gc, "spent"), false), el("td.r.num", { class: leftClass(sum(gc, "left"), sum(gc, "balance")) }, money(sum(gc, "left"))), cell(sum(gc, "balance")), el("td.opt", {})));
     for (const c of gc) {
+      const note = inNote(c);
       body.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`) },
-        el("td", {}, el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name)),
+        el("td", {}, statusIcon(c, m.pace), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name)),
         el("td.r.num.opt", {}, money(c.budget)),
-        cell(c.spent, false), el("td.r.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)), cell(c.balance), monthsSaved(c)));
+        cell(c.spent, false),
+        el("td.r.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left),
+          note ? el("div.cell-note", {}, note) : null),
+        cell(c.balance), monthsSaved(c)));
     }
   }
   const table = el("div.card.table-wrap", {}, el("table.t.dash", {},
@@ -597,7 +659,8 @@ async function renderDashboard(ym) {
   $app.replaceChildren(shell("dash",
     monthHeader("#/dash", monthAction()),
     banner, stats, dueWrap, table, goals,
-    el("p.small.faint", {}, "Tap a category for its entries and history. Months = how many months of budget the bank holds.",
+    statusLegend(m.pace),
+    el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. Months = how many months of budget the bank holds.",
       withGoals.length ? null : " Saving up for something? Open a category and set a goal.")));
   if (m.status === "open") fillDueCard(dueWrap, m.ym).catch(() => {});
 }
@@ -697,7 +760,7 @@ async function renderMonth(ym) {
   const stats = el("div.stats", {},
     stat("Left this month", m.left),
     stat("In the bank", m.bank_total),
-    stat("Spent (net)", m.spent),
+    stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
     isOpen ? stat("Left to assign", m.unassigned, "of " + money(m.income) + " income") : stat("Budgeted", m.budgeted));
 
   // Category list grouped like the sheet.
@@ -714,13 +777,13 @@ async function renderMonth(ym) {
   });
 
   function catRow(c) {
-    const pct = c.budget > 0 ? Math.min(100, Math.max(0, (c.spent / c.budget) * 100)) : (c.spent > 0 ? 100 : 0);
-    const over = c.left < 0;
+    const avail = c.budget + c.moved + c.added, note = inNote(c);
     return el("a.cat", { href: `#/cat/${c.id}/${m.ym}` },
-      el("div.name", {}, c.name),
+      el("div.name", {}, statusIcon(c, m.pace), c.name),
       el("div.left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
-      el("div.bar", { class: over ? "over" : null }, el("i", { style: `width:${pct.toFixed(1)}%` })),
-      el("div.sub", {}, `${money(c.spent)} of ${money(c.budget)}`),
+      paceBar(c, m.pace, true),
+      el("div.sub", {}, `${money(c.spent)} of ${money(avail)}`, note ? ` (${note})` : "",
+        STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace)) : null),
       el("div.sub.r", {}, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
   }
 
@@ -817,7 +880,7 @@ async function renderCategory(id, ym) {
     el("div.stats", {},
       el("div.card.stat", {}, el("div.label", {}, "Budget this month"), isOpen ? budgetInput : el("div.value", {}, moneyEl(c.budget)),
         c.budget_from_bills ? el("div.small.faint", {}, "Set from your bills list") : null),
-      stat("Spent (net)", c.spent), stat("Left this month", c.left), stat("In the bank", c.balance)),
+      stat("Spent", c.spent, inNote(c) || null), stat("Left this month", c.left), stat("In the bank", c.balance)),
     c.goal ? el("div.card.goals", { style: "margin-bottom:12px" }, goalBlock(c, "Savings goal")) : null,
     el("div.actions", { style: "margin-bottom:14px" },
       isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
@@ -832,17 +895,18 @@ async function renderCategory(id, ym) {
 
   const last = hist.filter((h) => h.ym <= ym).slice(-12);
   if (!last.length) { histWrap.replaceChildren(el("div.faint", {}, "No history.")); return; }
-  const max = Math.max(1, ...last.map((h) => Math.max(h.spent, h.budget)));
+  const avail = (h) => Math.max(0, h.budget + h.money_in);  // the month's money: budget plus moved in / added
+  const max = Math.max(1, ...last.map((h) => Math.max(h.spent, avail(h))));
   histWrap.replaceChildren(
-    el("div.hist", { role: "img", "aria-label": "Spending vs budget, last 12 months" },
-      last.map((h) => el("div.col", { title: `${ymLabel(h.ym)}: spent ${money(h.spent)} of ${money(h.budget)}` },
-        el("b", { style: `bottom:${(h.budget / max) * 100}%` }),
-        el("i", { class: h.spent > h.budget ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
+    el("div.hist", { role: "img", "aria-label": "Spending vs money available (budget plus moved in or added), last 12 months" },
+      last.map((h) => el("div.col", { title: `${ymLabel(h.ym)}: spent ${money(h.spent)} of ${money(h.budget + h.money_in)}${h.money_in ? ` (budget ${money(h.budget)}, ${money(h.money_in)} moved in or added)` : ""}` },
+        el("b", { style: `bottom:${(avail(h) / max) * 100}%` }),
+        el("i", { class: h.spent > h.budget + h.money_in ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
     el("div.hist-x", {}, last.map((h) => el("span", {}, ymLabel(h.ym, true).split(" ")[0]))),
     el("div.table-wrap", { style: "margin-top:10px" }, el("table.t", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Month"), el("th.r", {}, "Budget"), el("th.r", {}, "Spent"), el("th.r", {}, "Bank"))),
+      el("thead", {}, el("tr", {}, el("th", {}, "Month"), el("th.r", {}, "Budget"), el("th.r", {}, "Moved/added"), el("th.r", {}, "Spent"), el("th.r", {}, "Bank"))),
       el("tbody", {}, [...last].reverse().map((h) => el("tr.click", { onclick: () => go(`#/cat/${id}/${h.ym}`) },
-        el("td", {}, ymLabel(h.ym, true)), el("td.r", {}, moneyEl(h.budget)), el("td.r", {}, moneyEl(h.spent)), el("td.r", {}, moneyEl(h.balance))))))));
+        el("td", {}, ymLabel(h.ym, true)), el("td.r", {}, moneyEl(h.budget)), el("td.r", {}, h.money_in ? moneyEl(h.money_in) : ""), el("td.r", {}, moneyEl(h.spent)), el("td.r", {}, moneyEl(h.balance))))))));
 }
 
 // ------------------------------------------------------------------ add / edit
@@ -1556,6 +1620,10 @@ async function settingsCategories(body) {
     const grp = el("select.input", { "aria-label": "Group", style: "min-width:120px" }, el("option", { value: "" }, "—"), GROUPS.map((g) => el("option", { value: g }, g)));
     grp.value = c.grp || "";
     grp.addEventListener("change", () => save(c.id, { grp: grp.value || null }));
+    const track = el("select.input", { "aria-label": `${c.name}: how the dashboard judges it`, style: "min-width:110px", disabled: !!c.archived },
+      TRACKS.map(([v, label]) => el("option", { value: v }, label)));
+    track.value = c.track || "spending";
+    track.addEventListener("change", () => save(c.id, { track: track.value }));
     const swap = (j) => async () => {
       const other = arr[j];
       await api("PATCH", `/api/categories/${c.id}`, { sort: other.sort });
@@ -1565,6 +1633,7 @@ async function settingsCategories(body) {
     return el("tr", {},
       el("td", {}, name),
       el("td", {}, grp),
+      el("td", {}, track),
       el("td.r", {}, budget, c.budget_from_bills ? el("div.small.faint", {}, "from bills") : null),
       el("td", {}, el("label.check", { title: "Reports count money in this category as invested, not spent" },
         el("input", { type: "checkbox", checked: !!c.is_investment, onchange: (e) => save(c.id, { is_investment: e.target.checked }) }), "Investment")),
@@ -1578,8 +1647,10 @@ async function settingsCategories(body) {
   const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal" });
   body.append(
     el("p.muted", { style: "margin-top:0" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports count them as invested instead of spent."),
+    el("p.muted", {}, "Track sets how the dashboard judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
+      el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan."),
     el("div.card.table-wrap", {}, el("table.t", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th.r", {}, "Monthly"), el("th", { title: "Reports count it as invested, not spent" }, "Reports"), el("th", {}))),
+      el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th", {}, "Track"), el("th.r", {}, "Monthly"), el("th", { title: "Reports count it as invested, not spent" }, "Reports"), el("th", {}))),
       el("tbody", {}, active.map(row)))),
     el("form.card.pad.actions", {
       style: "margin-top:12px;align-items:flex-end",
@@ -1786,9 +1857,9 @@ async function settingsHousehold(body) {
   }
 }
 
-const THEMES = [["bank", "Bank", "Dark wood and gold, like an old vault (the default)"],
-  ["system", "Match device", "Light or dark, following your phone or computer"], ["light", "Light", "Clean and bright"],
-  ["dark", "Dark", "Easy on the eyes at night"], ["noir", "Noir", "True black, great on OLED phones"], ["paper", "Paper", "Warm, low-glare light"]];
+const THEMES = [["bank", "Bank", "Dark: wood and gold, like an old vault (the default)"],
+  ["paper", "Paper", "Light: warm parchment, low glare"],
+  ["system", "Match device", "Bank when your phone or computer is in dark mode, Paper when it's light"]];
 const ACCENTS = [["teal", "Teal", "#0f766e"], ["blue", "Blue", "#1d4ed8"], ["violet", "Violet", "#6d28d9"], ["rose", "Rose", "#be123c"],
   ["amber", "Amber", "#a14a08"], ["green", "Green", "#137336"], ["graphite", "Graphite", "#334155"], ["gold", "Gold", "#c9971f"]];
 

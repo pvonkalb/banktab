@@ -44,7 +44,7 @@ MAX_HOUSEHOLDS = int(os.environ.get("BUDGET_MAX_HOUSEHOLDS", "100"))
 BACKUP_KEEP = int(os.environ.get("BUDGET_BACKUP_KEEP", "14"))
 VERSION = "1.0.0"
 SOURCE_URL = os.environ.get("BUDGET_SOURCE_URL", "")
-THEMES = ("system", "light", "dark", "noir", "paper", "bank")
+THEMES = ("bank", "paper", "system")
 ACCENTS = ("teal", "blue", "violet", "rose", "amber", "green", "graphite", "gold")
 MAX_BODY = 3 * 1024 * 1024  # bytes; CSV imports are the biggest requests
 COOKIE = "budget_session"
@@ -795,7 +795,7 @@ def delete_household(body: PasswordConfirm, request: Request, response: Response
 class AccountPatch(BaseModel):
     display_name: str | None = Field(None, min_length=1, max_length=60)
     email: str | None = Field(None, max_length=254)
-    theme: Literal["system", "light", "dark", "noir", "paper", "bank"] | None = None
+    theme: Literal["bank", "paper", "system"] | None = None
     accent: Literal["teal", "blue", "violet", "rose", "amber", "green", "graphite", "gold"] | None = None
 
 
@@ -988,7 +988,7 @@ def setup(body: SetupIn, user=Depends(current_user), conn=Depends(db), aconn=Dep
 
 def _cats(conn):
     return [dict(r) for r in conn.execute(
-        "SELECT id, name, grp, sort, default_budget_cents, budget_from_bills, archived, is_investment, goal_cents, goal_ym "
+        "SELECT id, name, grp, sort, default_budget_cents, budget_from_bills, archived, is_investment, goal_cents, goal_ym, track "
         "FROM categories ORDER BY archived, sort, name")]
 
 
@@ -1216,16 +1216,20 @@ def set_budget(ym: str, category_id: int, body: Amount, user=Depends(current_use
 
 @app.get("/api/history/{category_id}")
 def category_history(category_id: int, user=Depends(current_user), conn=Depends(db)):
-    """Budget / spent / running balance for one category, every month."""
+    """Budget / spent / running balance for one category, every month.
+    spent = purchases only; moved and added (money in, positive) are separate, as in month_summary."""
     rows = conn.execute(
         """SELECT mb.ym, mb.amount_cents AS budget,
-                  COALESCE((SELECT sum(amount_cents) FROM transactions t
-                            WHERE t.ym = mb.ym AND t.category_id = mb.category_id), 0) AS spent
-           FROM month_budgets mb WHERE mb.category_id=? ORDER BY mb.ym""", (category_id,)).fetchall()
+                  COALESCE(sum(CASE WHEN t.kind = 'spend' THEN t.amount_cents END), 0) AS spent,
+                  -COALESCE(sum(CASE WHEN t.kind IN ('move', 'add') THEN t.amount_cents END), 0) AS money_in,
+                  COALESCE(sum(t.amount_cents), 0) AS net
+           FROM month_budgets mb
+           LEFT JOIN transactions t ON t.ym = mb.ym AND t.category_id = mb.category_id
+           WHERE mb.category_id=? GROUP BY mb.ym ORDER BY mb.ym""", (category_id,)).fetchall()
     out, bal = [], 0
     for r in rows:
-        bal += r["budget"] - r["spent"]
-        out.append({"ym": r["ym"], "budget": r["budget"], "spent": r["spent"], "balance": bal})
+        bal += r["budget"] - r["net"]
+        out.append({"ym": r["ym"], "budget": r["budget"], "spent": r["spent"], "money_in": r["money_in"], "balance": bal})
     return out
 
 
@@ -1269,6 +1273,7 @@ class CategoryPatch(BaseModel):
     budget_from_bills: bool | None = None
     archived: bool | None = None
     is_investment: bool | None = None
+    track: Literal["spending", "bill", "saving"] | None = None
     # Savings goal: send goal_cents null to remove the goal (its month goes with it).
     goal_cents: int | None = Field(None, gt=0, lt=10**10)
     goal_ym: str | None = Field(None, max_length=7)
@@ -1297,6 +1302,8 @@ def edit_category(cid: int, body: CategoryPatch, user=Depends(current_user), con
             conn.execute("UPDATE categories SET budget_from_bills=? WHERE id=?", (int(f["budget_from_bills"]), cid))
         if "is_investment" in f:
             conn.execute("UPDATE categories SET is_investment=? WHERE id=?", (int(f["is_investment"]), cid))
+        if f.get("track"):
+            conn.execute("UPDATE categories SET track=? WHERE id=?", (f["track"], cid))
         if "archived" in f:
             conn.execute("UPDATE categories SET archived=? WHERE id=?", (int(f["archived"]), cid))
             if f["archived"]:  # stop budgeting it in open months

@@ -48,7 +48,9 @@ the month, and whatever's left in a tab stays there for later.
   already-logged rows and card payments are flagged so nothing is counted twice.
 
 **Seeing where it went**
-- **Dashboard** with every envelope's budget, spending and balance in one table.
+- **Dashboard** with every envelope's budget, spending and balance in one table, and an icon for how each
+  one stands: on pace, under pace, spending fast or over for everyday spending; paid or not yet for bills;
+  saving for money you're putting aside. Spent always means purchases; moved or added money is shown separately.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
   and the monthly amount needed to get there on time.
 - **Reports** by month, quarter or year: trends against budget, by group and category,
@@ -60,7 +62,7 @@ the month, and whatever's left in a tab stays there for later.
 - Several households per server, **each in its own database file**.
 - Invite a partner by link; owners and members; sign-up with email confirmation; password reset.
 - Optional **two-step login** with any authenticator app, plus one-time recovery codes.
-- Six themes (Bank, the default: dark wood and gold; Match device, Light, Dark, Noir and Paper) and eight accent colors, per person.
+- Two themes: **Bank** (dark wood and gold, the default) and **Paper** (warm parchment), or let it follow your device's light/dark setting. Eight accent colors, picked per person.
 - Installable on a phone (PWA), currency per household, CSV export and full-backup download.
 
 <table>
@@ -70,7 +72,7 @@ the month, and whatever's left in a tab stays there for later.
   </tr>
   <tr>
     <td><img src="docs/screenshots/import.png" alt="Bank CSV import review with categories guessed and a transfer flagged"><br><sub><b>Bank import.</b> Every row reviewed; transfers and duplicates flagged.</sub></td>
-    <td><img src="docs/screenshots/theme-light.png" alt="Dashboard in the Light theme with a teal accent"><br><sub><b>Themes.</b> Bank is the default; Light, Dark, Noir and Paper are a click away.</sub></td>
+    <td><img src="docs/screenshots/theme-paper.png" alt="Dashboard in the Paper theme"><br><sub><b>Themes.</b> Bank for dark, Paper for light, or follow your device.</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/bills-due.png" alt="Dashboard with a Due this month card listing bills, each with Skip and Log buttons"><br><sub><b>Bills due.</b> One tap logs this month's bills; skip the ones you didn't pay.</sub></td>
@@ -120,7 +122,7 @@ Browser (plain JS, no build step)  ──HTTPS──▶  FastAPI  ──▶  dat
   household's data can't leak into another's. Backing up, exporting or deleting a household is a
   single file. The budget logic in `app/core.py` has no idea other households exist.
 - **Money is integer cents.** Positive = money out of an envelope, negative = money in. Every
-  envelope balance is the sum of (budget − spent) over all months up to now.
+  envelope balance is the sum of (budget + moved in + added − spent) over all months up to now.
 - **Each month keeps its own copy of every budget**, copied from the defaults when the month opens.
   Changing a default updates open and future months only, which is what makes closing a month safe.
 - **The front end** is ~2,000 lines of plain JavaScript that builds the DOM with `textContent`

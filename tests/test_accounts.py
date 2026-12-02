@@ -379,13 +379,25 @@ def test_theme_currency_backup_health(env):
     make_household(data, "H", "sam")
     p = client_for("sam")
     assert p.get("/api/health").json()["ok"] is True
-    assert p.patch("/api/account", headers=H, json={"theme": "noir", "accent": "violet"}).status_code == 200
+    assert p.patch("/api/account", headers=H, json={"theme": "paper", "accent": "violet"}).status_code == 200
     assert p.patch("/api/account", headers=H, json={"theme": "neon"}).status_code == 422
+    assert p.patch("/api/account", headers=H, json={"theme": "noir"}).status_code == 422   # retired theme
     assert p.patch("/api/account", headers=H, json={"theme": "bank", "accent": "gold"}).status_code == 200
     assert p.get("/api/state").json()["user"]["theme"] == "bank"
-    p.patch("/api/account", headers=H, json={"theme": "noir", "accent": "violet"})
+    p.patch("/api/account", headers=H, json={"theme": "system", "accent": "violet"})
     st = p.get("/api/state").json()
-    assert st["user"]["theme"] == "noir" and st["user"]["accent"] == "violet"
+    assert st["user"]["theme"] == "system" and st["user"]["accent"] == "violet"
+    # accounts saved on a retired theme are moved to Bank (dark) or Paper (light) on startup
+    conn = accounts.open_accounts(data)
+    conn.execute("UPDATE users SET theme='noir'")
+    conn.close()
+    conn = accounts.open_accounts(data)
+    assert conn.execute("SELECT DISTINCT theme FROM users").fetchall()[0][0] == "bank"
+    conn.execute("UPDATE users SET theme='light'")
+    conn.close()
+    conn = accounts.open_accounts(data)
+    assert conn.execute("SELECT DISTINCT theme FROM users").fetchall()[0][0] == "paper"
+    conn.close()
     assert p.patch("/api/household", headers=H, json={"currency": "eur"}).status_code == 422
     p.patch("/api/household", headers=H, json={"currency": "EUR"})
     assert p.get("/api/state").json()["household"]["currency"] == "EUR"

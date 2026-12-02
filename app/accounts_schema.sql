@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash     TEXT NOT NULL,
     household_id      INTEGER NOT NULL REFERENCES households(id),
     role              TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'member')),
-    theme             TEXT NOT NULL DEFAULT 'bank',           -- system / light / dark / noir / paper / bank
+    theme             TEXT NOT NULL DEFAULT 'bank',           -- bank (dark) / paper (light) / system (follows the device)
     accent            TEXT NOT NULL DEFAULT 'gold',
     totp_secret       TEXT,                                   -- two-step login secret (set while turning it on)
     totp_on_at        TEXT,                                   -- when two-step login was turned on; NULL = off

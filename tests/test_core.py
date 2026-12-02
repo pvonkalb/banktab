@@ -45,6 +45,67 @@ def test_add_money_and_move(conn):
     assert conn.execute("SELECT count(*) FROM transactions WHERE move_id=?", (mid,)).fetchone()[0] == 0
 
 
+def test_spent_is_purchases_only(conn):
+    """A move into a bucket or money added must not lower what it shows as spent."""
+    core.ensure_months(conn, "2026-01")
+    core.add_entry(conn, ym="2026-01", category_id=1, amount_cents=120000, description="groceries")  # Food over by 200
+    core.add_move(conn, ym="2026-01", from_id=2, to_id=1, amount_cents=5000)
+    core.add_entry(conn, ym="2026-01", category_id=2, amount_cents=3000, kind="add", description="refund")
+    s = core.month_summary(conn, "2026-01", today=dt.date(2026, 1, 15))
+    food, misc = bal(conn, "2026-01", "Food"), bal(conn, "2026-01", "Misc")
+    assert (food["spent"], food["moved"], food["added"]) == (120000, 5000, 0)
+    assert (misc["spent"], misc["moved"], misc["added"]) == (0, -5000, 3000)
+    # left and the bank are unchanged by the split: budget + moved + added - spent
+    assert food["left"] == 100000 + 5000 - 120000 == food["balance"]
+    assert misc["left"] == 20000 - 5000 + 3000 == misc["balance"]
+    # month totals: purchases only; moves cancel out; added is separate
+    assert (s["spent"], s["moved"], s["added"]) == (120000, 0, 3000)
+    assert s["left"] == s["budgeted"] - s["spent"] + s["added"]
+
+
+def test_month_pace():
+    assert core.month_pace("2026-01", dt.date(2026, 2, 3)) == 1.0     # finished month
+    assert core.month_pace("2026-03", dt.date(2026, 2, 3)) == 0.0     # not started (closed Feb early)
+    assert core.month_pace("2026-02", dt.date(2026, 2, 14)) == 0.5   # 14 of 28 days
+    assert core.month_pace("2024-02", dt.date(2024, 2, 29)) == 1.0   # leap year
+
+
+@pytest.mark.parametrize("track,available,spent,balance,pace,want", [
+    ("spending", 10000, 5000, 9000, 0.5, "on"),
+    ("spending", 10000, 6000, 9000, 0.5, "on"),         # within 10 points of pace
+    ("spending", 10000, 6100, 9000, 0.5, "fast"),
+    ("spending", 10000, 3900, 9000, 0.5, "slow"),
+    ("spending", 10000, 11000, 500, 0.5, "over"),       # over, but its bank still covers it
+    ("spending", 10000, 11000, -500, 0.5, "over_bank"),
+    ("spending", 0, 0, 0, 0.5, "none"),
+    ("bill", 26500, 26200, 100, 0.7, "paid"),           # bills vary: 90% or more counts as paid
+    ("bill", 24000, 21252, 100, 0.7, "part"),
+    ("bill", 24000, 0, 100, 0.7, "due"),
+    ("bill", 24000, 25000, -1000, 0.7, "over_bank"),
+    ("saving", 30000, 0, 150000, 0.7, "saving"),
+    ("saving", 30000, 40000, 150000, 0.7, "over"),
+])
+def test_category_status(track, available, spent, balance, pace, want):
+    assert core.category_status(track=track, available=available, spent=spent, left=available - spent,
+                                balance=balance, pace=pace) == want
+
+
+def test_bill_bucket_paid_when_its_bills_are_logged(conn):
+    """A bill that came in under budget still counts as paid once every bill due is logged."""
+    conn.execute("UPDATE categories SET track='bill' WHERE id=3")
+    b1 = conn.execute("INSERT INTO bills(name, amount_cents, frequency, category_id) VALUES ('Electric', 10000, 'monthly', 3)").lastrowid
+    b2 = conn.execute("INSERT INTO bills(name, amount_cents, frequency, category_id) VALUES ('Water', 5000, 'monthly', 3)").lastrowid
+    core.refresh_bill_budgets(conn)
+    core.ensure_months(conn, "2026-01")
+    status = lambda: next(c for c in core.month_summary(conn, "2026-01", today=dt.date(2026, 1, 20))["categories"]
+                          if c["id"] == 3)["status"]
+    assert status() == "due"
+    core.log_bill(conn, b1, ym="2026-01", amount_cents=7000)   # came in low: 7,000 of 15,000
+    assert status() == "part"
+    core.log_bill(conn, b2, ym="2026-01", amount_cents=4000)   # 11,000 of 15,000, under 90%, but all logged
+    assert status() == "paid"
+
+
 def test_closed_month_is_locked_and_defaults_dont_rewrite_it(conn):
     core.ensure_months(conn, "2026-01")
     core.ensure_months(conn, "2026-02")

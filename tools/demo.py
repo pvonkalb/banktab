@@ -40,6 +40,10 @@ CATEGORIES = [
     ("Emergency fund", "Investing - Long", 300, False, False),
     ("Roth IRA", "Investing - Long", 500, True, False),
 ]
+# How the dashboard judges each one (anything not listed is "spending": compared with the month's pace).
+TRACK = {"Mortgage": "bill", "Utilities": "bill", "Insurance": "bill", "Phone & internet": "bill", "Subscriptions": "bill",
+         "Roth IRA": "bill", "Travel": "saving", "Gifts": "saving", "Home repairs": "saving", "Medical": "saving",
+         "Emergency fund": "saving"}
 BILLS = [  # (name, $, frequency, category, renews)
     ("Electric", 112.00, "monthly", "Utilities", ""), ("Natural gas", 58.00, "monthly", "Utilities", ""),
     ("Water & sewer", 46.00, "monthly", "Utilities", ""), ("Trash", 24.00, "monthly", "Utilities", ""),
@@ -77,8 +81,8 @@ def build(data_dir: Path, months: int, seed: int) -> tuple[str, str]:
     cat = {}
     for i, (name, grp, budget, invest, from_bills) in enumerate(CATEGORIES, 1):
         cat[name] = conn.execute(
-            "INSERT INTO categories(name, grp, sort, default_budget_cents, is_investment, budget_from_bills) VALUES (?,?,?,?,?,?)",
-            (name, grp, i, budget * 100, int(invest), int(from_bills))).lastrowid
+            "INSERT INTO categories(name, grp, sort, default_budget_cents, is_investment, budget_from_bills, track) VALUES (?,?,?,?,?,?,?)",
+            (name, grp, i, budget * 100, int(invest), int(from_bills), TRACK.get(name, "spending"))).lastrowid
     for name, amount, freq, category, renews in BILLS:
         conn.execute("INSERT INTO bills(name, amount_cents, frequency, renews, category_id) VALUES (?,?,?,?,?)",
                      (name, round(amount * 100), freq, renews, cat[category]))

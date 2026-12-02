@@ -176,7 +176,10 @@ def test_batch_entries(client):
     r = client.post("/api/entries/batch", headers=H, json={"rows": rows})
     assert len(r.json()["ids"]) == 3
     cats = {c["name"]: c for c in client.get(f"/api/state?ym={ym}").json()["summary"]["categories"]}
-    assert cats["Food/Drink"]["spent"] == 4210 + 1899 and cats["Misc"]["spent"] == -40000
+    assert cats["Food/Drink"]["spent"] == 4210 + 1899
+    # money added isn't negative spending: it shows as added, and still raises what's left
+    assert cats["Misc"]["spent"] == 0 and cats["Misc"]["added"] == 40000
+    assert cats["Misc"]["left"] == cats["Misc"]["budget"] + 40000
     txs = {t["description"]: t for t in client.get(f"/api/transactions?ym={ym}").json()}
     assert txs["gift"]["kind"] == "add" and txs["grocer"]["date"] == f"{ym}-02" and txs["costco"]["date"] is None
     # one bad row -> nothing saved, error names the row
@@ -233,13 +236,21 @@ def test_goal_columns_added_to_older_databases(tmp_path):
     old = core.SCHEMA.read_text(encoding="utf-8").replace(
         "    is_investment        INTEGER NOT NULL DEFAULT 0,  -- reports count it as invested, not spent\n"
         "    goal_cents           INTEGER,           -- savings goal: target bank balance (NULL = no goal)\n"
-        "    goal_ym              TEXT               -- optional target month 'YYYY-MM' for the goal\n",
+        "    goal_ym              TEXT,              -- optional target month 'YYYY-MM' for the goal\n"
+        "    track                TEXT NOT NULL DEFAULT 'spending'  -- how the dashboard judges it:\n"
+        "                         CHECK (track IN ('spending', 'bill', 'saving'))  -- pace / paid or not / saving\n",
         "    is_investment        INTEGER NOT NULL DEFAULT 0\n")
-    assert "goal_cents" not in old
+    assert "goal_cents" not in old and "DEFAULT 'spending'" not in old
     conn.executescript(old)
+    conn.executemany("INSERT INTO categories(name, is_investment) VALUES (?,?)",
+                     [("Groceries", 0), ("Roth IRA", 1), ("Internet", 0)])
+    conn.execute("INSERT INTO bills(name, amount_cents, frequency, category_id) VALUES ('ISP', 6000, 'monthly', 3)")
     core.init_db(conn)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(categories)")}
-    assert {"goal_cents", "goal_ym"} <= cols
+    assert {"goal_cents", "goal_ym", "track"} <= cols
+    # starting guess: investments and categories with bills are bills, the rest spending
+    assert dict(conn.execute("SELECT name, track FROM categories").fetchall()) == {
+        "Groceries": "spending", "Roth IRA": "bill", "Internet": "bill"}
     conn.close()
 
 

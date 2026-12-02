@@ -47,6 +47,14 @@ def init_db(conn: sqlite3.Connection) -> None:
     if "goal_cents" not in cols:
         conn.execute("ALTER TABLE categories ADD COLUMN goal_cents INTEGER")
         conn.execute("ALTER TABLE categories ADD COLUMN goal_ym TEXT")
+    if "track" not in cols:
+        conn.execute("ALTER TABLE categories ADD COLUMN track TEXT NOT NULL DEFAULT 'spending' "
+                     "CHECK (track IN ('spending', 'bill', 'saving'))")
+        # Starting guess, changeable in Settings -> Categories: anything paid from the bills list
+        # or invested is a bill; anything with a savings goal is a saving bucket.
+        conn.execute("""UPDATE categories SET track='bill' WHERE budget_from_bills=1 OR is_investment=1
+                        OR id IN (SELECT category_id FROM bills WHERE active=1 AND category_id IS NOT NULL)""")
+        conn.execute("UPDATE categories SET track='saving' WHERE track='spending' AND goal_cents IS NOT NULL")
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(transactions)")}
     if "bill_id" not in cols:
         conn.execute("ALTER TABLE transactions ADD COLUMN bill_id INTEGER REFERENCES bills(id) ON DELETE SET NULL")
@@ -323,22 +331,76 @@ def refresh_bill_budgets(conn) -> None:
 
 # ---------------------------------------------------------------- summaries
 
-def month_summary(conn, ym: str) -> dict:
+def month_pace(ym: str, today: dt.date | None = None) -> float:
+    """How far through `ym` we are: 0.0 before it starts, 1.0 once it's over."""
+    today = today or dt.date.today()
+    current = ym_of(today)
+    if ym < current:
+        return 1.0
+    if ym > current:
+        return 0.0
+    days = (dt.date.fromisoformat(next_ym(ym) + "-01") - dt.timedelta(days=1)).day
+    return today.day / days
+
+
+PACE_SLACK = 0.10   # within 10 points of the month's pace counts as "on pace"
+BILL_PAID = 0.90    # a bill bucket that has used 90% of its money counts as paid (bills vary a little)
+
+
+def category_status(*, track: str, available: int, spent: int, left: int, balance: int, pace: float,
+                    bills_done: bool = False) -> str:
+    """One word for how a bucket stands this month, for the dashboard icons.
+
+    available = budget + money moved in or added; left = available - spent.
+    over / over_bank (its bank is negative too) apply to every bucket. Then by track:
+    spending -> fast / on / slow against the month's pace; bill -> paid / part / due; saving -> saving.
+    A bill bucket is paid once 90% of its money is used, or when every bill on the bills list that is
+    due this month has been logged or skipped (bills_done), so a bill that came in low still counts.
+    none = nothing budgeted and nothing spent.
+    """
+    if left < 0:
+        return "over" if balance >= 0 else "over_bank"
+    if track == "saving":
+        return "saving"
+    if available <= 0:
+        return "none"
+    used = spent / available
+    if track == "bill":
+        return "paid" if used >= BILL_PAID or bills_done else "part" if spent > 0 else "due"
+    if used > pace + PACE_SLACK:
+        return "fast"
+    if used < pace - PACE_SLACK:
+        return "slow"
+    return "on"
+
+
+def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
     """Per-category budget / spent / left for `ym`, plus each envelope's running balance
-    (the sheet's 'The Bank') as of the end of `ym`."""
+    (the sheet's 'The Bank') as of the end of `ym`.
+
+    spent is purchases only ('spend' entries). Money moved between envelopes ('move') and money
+    added ('add': gifts, refunds) are reported separately as moved / added, both positive = money in.
+    left = budget + moved + added - spent, and balance sums that over every month up to `ym`.
+    """
     rows = conn.execute(
         """
         WITH per AS (
-            SELECT mb.ym, mb.category_id,
-                   mb.amount_cents AS budget,
-                   COALESCE((SELECT sum(t.amount_cents) FROM transactions t
-                             WHERE t.ym = mb.ym AND t.category_id = mb.category_id), 0) AS spent
+            SELECT mb.ym, mb.category_id, mb.amount_cents AS budget,
+                   COALESCE(sum(CASE WHEN t.kind = 'spend' THEN t.amount_cents END), 0) AS spent,
+                   -COALESCE(sum(CASE WHEN t.kind = 'move' THEN t.amount_cents END), 0) AS moved,
+                   -COALESCE(sum(CASE WHEN t.kind = 'add' THEN t.amount_cents END), 0) AS added,
+                   COALESCE(sum(t.amount_cents), 0) AS net
             FROM month_budgets mb
+            LEFT JOIN transactions t ON t.ym = mb.ym AND t.category_id = mb.category_id
+            GROUP BY mb.ym, mb.category_id
         )
-        SELECT c.id, c.name, c.grp, c.sort, c.archived, c.budget_from_bills, c.goal_cents, c.goal_ym,
+        SELECT c.id, c.name, c.grp, c.sort, c.archived, c.budget_from_bills, c.goal_cents, c.goal_ym, c.track,
                COALESCE(cur.budget, 0) AS budget,
                COALESCE(cur.spent, 0)  AS spent,
-               (SELECT COALESCE(sum(p.budget - p.spent), 0) FROM per p
+               COALESCE(cur.moved, 0)  AS moved,
+               COALESCE(cur.added, 0)  AS added,
+               COALESCE(cur.net, 0)    AS net,
+               (SELECT COALESCE(sum(p.budget - p.net), 0) FROM per p
                  WHERE p.category_id = c.id AND p.ym <= :ym) AS balance,
                cur.category_id IS NOT NULL AS in_month
         FROM categories c
@@ -347,10 +409,21 @@ def month_summary(conn, ym: str) -> dict:
         """,
         {"ym": ym},
     ).fetchall()
+    pace = month_pace(ym, today)
+    # Categories whose bills due this month are all logged or skipped.
+    per_cat: dict[int, list[bool]] = {}
+    for b in bills_due(conn, ym)["due"]:
+        if b["category_id"]:
+            per_cat.setdefault(b["category_id"], []).append(bool(b["logged"] or b["skipped"]))
+    bills_done = {cid for cid, done in per_cat.items() if all(done)}
     cats = []
     for r in rows:
         d = dict(r)
-        d["left"] = d["budget"] - d["spent"]
+        net = d.pop("net")
+        d["left"] = d["budget"] - net
+        d["status"] = category_status(track=d["track"], available=d["budget"] + d["moved"] + d["added"],
+                                      spent=d["spent"], left=d["left"], balance=d["balance"], pace=pace,
+                                      bills_done=d["id"] in bills_done)
         goal_cents, goal_ym = d.pop("goal_cents"), d.pop("goal_ym")
         d["goal"] = goal_progress(balance=d["balance"], budget=d["budget"], goal_cents=goal_cents,
                                   goal_ym=goal_ym, ym=ym) if goal_cents else None
@@ -367,7 +440,10 @@ def month_summary(conn, ym: str) -> dict:
         "income": income,
         "budgeted": total_budget,
         "spent": sum(c["spent"] for c in cats),
+        "moved": sum(c["moved"] for c in cats),
+        "added": sum(c["added"] for c in cats),
         "left": sum(c["left"] for c in cats),
+        "pace": pace,
         "bank_total": sum(c["balance"] for c in cats),
         "unassigned": income - total_budget,
     }

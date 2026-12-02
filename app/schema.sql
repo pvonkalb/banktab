@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS categories (
     archived             INTEGER NOT NULL DEFAULT 0,
     is_investment        INTEGER NOT NULL DEFAULT 0,  -- reports count it as invested, not spent
     goal_cents           INTEGER,           -- savings goal: target bank balance (NULL = no goal)
-    goal_ym              TEXT               -- optional target month 'YYYY-MM' for the goal
+    goal_ym              TEXT,              -- optional target month 'YYYY-MM' for the goal
+    track                TEXT NOT NULL DEFAULT 'spending'  -- how the dashboard judges it:
+                         CHECK (track IN ('spending', 'bill', 'saving'))  -- pace / paid or not / saving
 );
 
 CREATE TABLE IF NOT EXISTS months (
