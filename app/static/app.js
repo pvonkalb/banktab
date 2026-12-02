@@ -112,11 +112,13 @@ function centsToInput(c) { return (c / 100).toFixed(2); }
 // The server refuses amounts of $100,000,000 or more; anything from $10,000 up asks "are you sure?" first,
 // since an extra zero or two is the easiest typo to make and the hardest to spot later.
 const MAX_CENTS = 10 ** 10 - 1, BIG_CENTS = 10 ** 6;
+// An amount for an input box, with thousands commas so 999,999.00 and 9,999,999.00 don't look alike.
+function centsToGrouped(c) { return (c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 // Tidy a typed amount when the field loses focus ("9999" -> "9,999.00") without changing its value.
 function tidyMoneyInput(input) {
   input.addEventListener("blur", () => {
     const c = parseMoney(input.value);
-    if (c !== null && Math.abs(c) <= MAX_CENTS) input.value = (c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (c !== null && Math.abs(c) <= MAX_CENTS) input.value = centsToGrouped(c);
   });
   return input;
 }
@@ -1095,9 +1097,20 @@ async function renderEntryForm(params, editId) {
     }
     if (many) {
       const diff = total - sourcesTotal(), head = `${money(sourcesTotal())} of ${money(total)} covered · `;
-      if (diff === 0 && total > 0) good.push(head + "adds up");
-      else if (diff > 0) { bad.push(head + `${money(diff)} still to pick`); st.sources.filter((x) => !x.cents).forEach((x) => flag(x.amt)); }
-      else { bad.push(head + `${money(-diff)} too much`); st.sources.forEach((x) => flag(x.amt)); }
+      // Show the sum itself, so the total can be checked by eye: "Dining out $5.00 + Travel $3.00 = $8.00".
+      const parts = st.sources.filter((x) => x.cents).map((x) => `${catById(x.from)?.name ?? "No category"} ${money(x.cents)}`);
+      const sum = parts.length > 1 ? el("div.chk-sum", {}, `${parts.join(" + ")} = ${money(sourcesTotal())}`) : null;
+      // One tap to fix it: put the difference on the first row with no amount, or else on the last row.
+      const target = st.sources.find((x) => !x.cents) || st.sources[st.sources.length - 1];
+      const fixed = (target.cents || 0) + diff;
+      const where = catById(target.from)?.name ?? (target.cents ? "the last row" : "the empty row");
+      const fix = total > 0 && total <= MAX_CENTS && diff !== 0 && fixed > 0 && fixed <= MAX_CENTS
+        ? el("button.link-btn.chk-fix", { type: "button", onclick: () => { target.cents = fixed; drawCats(); } },
+          diff > 0 ? `Put the rest on ${where}` : `Take it off ${where}`)
+        : null;
+      if (diff === 0 && total > 0) good.push([head + "adds up", sum]);
+      else if (diff > 0) { bad.unshift([head + `${money(diff)} still to pick`, sum, fix]); st.sources.filter((x) => !x.cents).forEach((x) => flag(x.amt)); }
+      else { bad.unshift([head + `${money(-diff)} too much`, sum, fix]); st.sources.forEach((x) => flag(x.amt)); }
     }
     if (total > 0 && total <= MAX_CENTS) for (const x of st.sources) {
       const amt = many ? x.cents || 0 : total, left = balances[x.from];
@@ -1107,7 +1120,8 @@ async function renderEntryForm(params, editId) {
       }
     }
     if (!bad.length) err.textContent = "";
-    const line = (cls, icon, t) => el(`div.chk.chk-${cls}`, {}, el(`span.st.s-${cls}`, {}, statusGlyph(icon)), el("span", {}, t));
+    const line = (cls, icon, t) => el(`div.chk.chk-${cls}`, {}, el(`span.st.s-${cls}`, {}, statusGlyph(icon)),
+      el("div.grow", {}, ...[t].flat().filter(Boolean)));
     moveCheck.className = "move-check";
     moveCheck.replaceChildren(...bad.map((t) => line("bad", "over_bank", t)),
       ...good.map((t) => line("good", "paid", t)), ...warn.map((t) => line("warn", "over", t)));
@@ -1122,7 +1136,7 @@ async function renderEntryForm(params, editId) {
     const many = st.sources.length > 1;
     const rows = st.sources.map((src, i) => {
       const amt = el("input.input.num", { inputmode: "decimal", placeholder: "0.00", autocomplete: "off",
-        value: src.cents ? centsToInput(src.cents) : "", "aria-label": `Amount from ${catById(src.from)?.name || "this category"}` });
+        value: src.cents ? centsToGrouped(src.cents) : "", "aria-label": `Amount from ${catById(src.from)?.name || "this category"}` });
       amt.addEventListener("input", () => { src.cents = parseMoney(amt.value); drawCheck(); });
       tidyMoneyInput(amt);
       return el("div.move-src", { class: many ? "many" : null },
