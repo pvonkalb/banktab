@@ -227,7 +227,9 @@ function modal(title, body, { onClose } = {}) {
   return close;
 }
 
-function confirmBox(title, text, okLabel, onOk, danger = false) {
+// onCancel runs when the box is closed without OK (Cancel, Escape or a tap outside).
+function confirmBox(title, text, okLabel, onOk, danger = false, onCancel = null) {
+  let ok = false;
   const close = modal(title, el("div.form", {},
     el("p.muted", { style: "margin:0" }, text),
     el("div.actions", {},
@@ -235,9 +237,9 @@ function confirmBox(title, text, okLabel, onOk, danger = false) {
       el("button.btn.primary", {
         class: danger ? "danger" : null, onclick: async (e) => {
           e.target.disabled = true;
-          try { await onOk(); close(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
+          try { ok = true; await onOk(); close(); } catch (err) { ok = false; toast(err.message, true); e.target.disabled = false; }
         },
-      }, okLabel))));
+      }, okLabel))), { onClose: () => { if (!ok) onCancel?.(); } });
 }
 
 // ------------------------------------------------------------------ logged-out screens
@@ -2211,7 +2213,19 @@ async function settingsCategories(body) {
     const budget = el("input.input.num", { value: centsToInput(c.default_budget_cents), inputmode: "decimal", disabled: !!c.budget_from_bills || !!c.archived, style: "width:110px", "aria-label": `${c.name} monthly budget` });
     budget.addEventListener("change", () => {
       const v = parseMoney(budget.value);
-      if (v === null || v < 0) { budget.value = centsToInput(c.default_budget_cents); return toast("Enter an amount like 250.00", true); }
+      const undo = () => { budget.value = centsToInput(c.default_budget_cents); };
+      if (v === null || v < 0) { undo(); return toast("Enter an amount like 250.00", true); }
+      if (v > MAX_CENTS) { undo(); return toast(`A budget can be at most ${money(MAX_CENTS)}`, true); }
+      if (v === c.default_budget_cents) return;
+      // A big budget is usually an extra zero. Say what it would do to Left to assign before saving.
+      if (v >= BIG_CENTS) {
+        const m = S.summary, now = m.categories.find((x) => x.id === c.id)?.budget ?? c.default_budget_cents;
+        const after = m.status === "open" ? m.unassigned - (v - now) : null;
+        return confirmBox(`Budget ${money(v)} a month for ${c.name}?`,
+          "That's a big monthly budget. Check the zeros and the decimal point." +
+            (after === null ? "" : ` Left to assign for ${ymLabel(m.ym)} would go from ${money(m.unassigned)} to ${money(after)}.`),
+          "Yes, save it", () => save(c.id, { default_budget_cents: v }), false, undo);
+      }
       save(c.id, { default_budget_cents: v });
     });
     const name = el("input.input", { value: c.name, maxlength: 60, style: "min-width:130px", "aria-label": "Name" });
@@ -2226,11 +2240,14 @@ async function settingsCategories(body) {
       TRACKS.map(([v, label]) => el("option", { value: v }, label)));
     track.value = c.track || "spending";
     track.addEventListener("change", () => save(c.id, { track: track.value }));
-    const swap = (j) => async () => {
+    const swap = (j) => async (e) => {
       const other = arr[j];
-      await api("PATCH", `/api/categories/${c.id}`, { sort: other.sort });
-      await api("PATCH", `/api/categories/${other.id}`, { sort: c.sort === other.sort ? c.sort + (j > i ? 1 : -1) : c.sort });
-      render();
+      e.currentTarget.disabled = true;  // a quick double tap would otherwise swap twice
+      try {
+        await api("PATCH", `/api/categories/${c.id}`, { sort: other.sort });
+        await api("PATCH", `/api/categories/${other.id}`, { sort: c.sort === other.sort ? c.sort + (j > i ? 1 : -1) : c.sort });
+      } catch (x) { toast(x.message, true); }
+      await loadState(); render();
     };
     return el("tr", {},
       el("td.cs-name", { "data-l": "Name" }, name),
@@ -2260,9 +2277,15 @@ async function settingsCategories(body) {
       onsubmit: async (e) => {
         e.preventDefault();
         const v = parseMoney(newBudget.value || "0");
-        if (!newName.value.trim() || v === null) return toast("Enter a name and amount", true);
-        try { await api("POST", "/api/categories", { name: newName.value, grp: newGrp.value, default_budget_cents: v }); toast("Added"); render(); }
-        catch (x) { toast(x.message, true); }
+        if (!newName.value.trim()) return toast("Give the new category a name", true);
+        if (v === null || v < 0) return toast("Enter a monthly budget like 250.00, or leave it empty for $0", true);
+        if (v > MAX_CENTS) return toast(`A budget can be at most ${money(MAX_CENTS)}`, true);
+        const add = async () => {
+          try { await api("POST", "/api/categories", { name: newName.value, grp: newGrp.value, default_budget_cents: v }); toast(`Added ${newName.value.trim()}`); await loadState(); render(); }
+          catch (x) { toast(x.message, true); }
+        };
+        if (v >= BIG_CENTS) return confirmBox(`Budget ${money(v)} a month for ${newName.value.trim()}?`, "That's a big monthly budget. Check the zeros and the decimal point.", "Yes, add it", add);
+        add();
       },
     }, newName, newGrp, newBudget, el("button.btn.primary", { type: "submit" }, "Add category")),
     archived.length ? [el("div.group-h", {}, el("span", {}, "Retired")), el("div.card.table-wrap", {}, el("table.t", {}, el("tbody", {}, archived.map(row))))] : null);
