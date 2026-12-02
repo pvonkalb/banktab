@@ -534,3 +534,33 @@ def test_display_key_bad_tries_are_rate_limited(client):
     for _ in range(30):
         client.get("/api/display/summary", headers={"Authorization": "Bearer wrong"})
     assert client.get("/api/display/summary", headers={"Authorization": "Bearer wrong"}).status_code == 429
+
+
+def test_misuse_gets_clear_errors_not_crashes(client):
+    """Things a person could send even though the screens don't: each gets a plain 4xx, never a 500,
+    and nothing is half-saved."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    count = lambda: len(client.get(f"/api/transactions?ym={ym}").json())
+    n = count()
+    base = {"ym": ym, "category_id": 1, "amount_cents": 1234, "kind": "spend"}
+    # amounts must be real whole cents: not text, not true/false, not fractions
+    for v in ("12", True, 12.5, 0, -1, 10**10):
+        assert client.post("/api/entries", headers=H, json={**base, "amount_cents": v}).status_code == 422, v
+    # a tracker that doesn't exist
+    r = client.post("/api/entries", headers=H, json={**base, "tag_ids": [99999]})
+    assert r.status_code == 400 and "tracker" in r.json()["detail"]
+    assert count() == n
+    # category names: blank, duplicate (any case), rename onto another
+    assert client.post("/api/categories", headers=H, json={"name": "   ", "grp": "Needs"}).status_code == 400
+    r = client.post("/api/categories", headers=H, json={"name": "food/DRINK", "grp": "Needs"})
+    assert r.status_code == 400 and "already a category" in r.json()["detail"]
+    assert client.patch("/api/categories/2", headers=H, json={"name": "Food/Drink"}).status_code == 400
+    assert client.patch("/api/categories/2", headers=H, json={"name": "  "}).status_code == 400
+    assert client.patch("/api/categories/2", headers=H, json={"name": "misc"}).status_code == 200   # its own name, new case
+    assert client.patch("/api/categories/99999", headers=H, json={"name": "x"}).status_code == 404
+    # trackers: blank and duplicate names, unknown id
+    assert client.post("/api/tags", headers=H, json={"name": "Trip"}).status_code == 200
+    assert client.post("/api/tags", headers=H, json={"name": "trip"}).status_code == 400
+    assert client.post("/api/tags", headers=H, json={"name": " "}).status_code == 400
+    assert client.put("/api/tags/99999", headers=H, json={"name": "x"}).status_code == 404

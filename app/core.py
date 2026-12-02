@@ -255,16 +255,25 @@ def ensure_months(conn, upto: str | None = None) -> None:
         )
 
 
+def ym_name(ym: str) -> str:
+    """'2026-11' -> 'November 2026' for messages (falls back to the text as given)."""
+    try:
+        return dt.date(int(ym[:4]), int(ym[5:7]), 1).strftime("%B %Y")
+    except (ValueError, TypeError):
+        return str(ym)
+
+
 def month_status(conn, ym: str) -> str:
     row = conn.execute("SELECT status FROM months WHERE ym=?", (ym,)).fetchone()
     if row is None:
-        raise BudgetError(f"Month {ym} doesn't exist")
+        raise BudgetError(f"{ym_name(ym)} isn't set up in this budget yet")
     return row["status"]
 
 
 def require_open(conn, ym: str) -> None:
-    if month_status(conn, ym) != "open":
-        raise BudgetError(f"{ym} is closed. Reopen it to make changes.")
+    status = month_status(conn, ym)
+    if status != "open":
+        raise BudgetError(f"{ym_name(ym)} is closed, so it can't be changed. Reopen it from its Month page first.")
 
 
 def open_months(conn) -> list[str]:
@@ -522,6 +531,11 @@ def _clean_intent(value: str | None) -> str | None:
 def _set_tags(conn, tx_id: int, tag_ids: list[int] | None) -> None:
     if tag_ids is None:
         return
+    if tag_ids:
+        known = {r[0] for r in conn.execute(
+            f"SELECT id FROM tags WHERE id IN ({','.join('?' * len(set(tag_ids)))})", list(set(tag_ids)))}
+        if len(known) != len(set(tag_ids)):
+            raise BudgetError("One of those trackers doesn't exist any more; refresh and try again")
     conn.execute("DELETE FROM transaction_tags WHERE transaction_id=?", (tx_id,))
     conn.executemany(
         "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?,?)",

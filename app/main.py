@@ -21,6 +21,7 @@ import datetime as dt
 import io
 import os
 import secrets
+import sqlite3
 import threading
 import time
 from collections import defaultdict
@@ -30,7 +31,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from . import accounts, core, totp
 from .accounts import check_password, hash_password, sha
@@ -285,6 +286,13 @@ async def security_headers(request: Request, call_next):
 @app.exception_handler(core.BudgetError)
 async def budget_error(_req, exc: core.BudgetError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+async def integrity_error(_req, exc: sqlite3.IntegrityError):
+    # Safety net: the database refused a write (duplicate, missing link). The transaction was rolled
+    # back; tell the person plainly instead of failing with a 500.
+    return JSONResponse({"detail": "That conflicts with something already saved. Refresh and try again."}, status_code=409)
 
 
 @app.exception_handler(accounts.AccountError)
@@ -685,7 +693,7 @@ def household(user=Depends(current_user), conn=Depends(acct)):
 class HouseholdPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=60)
     currency: str | None = Field(None, pattern=r"^[A-Z]{3}$")
-    buffer_cents: int | None = Field(None, ge=0, lt=10**10)   # 0 turns the buffer nudge off
+    buffer_cents: StrictInt | None = Field(None, ge=0, lt=10**10)   # 0 turns the buffer nudge off
 
 
 @app.patch("/api/household")
@@ -957,13 +965,13 @@ def twofa_disable(body: PasswordAndCode, user=Depends(current_user), conn=Depend
 class SetupCategory(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     grp: str | None = Field(None, max_length=40)
-    budget_cents: int = Field(0, ge=0, lt=10**10)
+    budget_cents: StrictInt = Field(0, ge=0, lt=10**10)
     is_investment: bool = False
 
 
 class SetupIn(BaseModel):
     categories: list[SetupCategory] = Field(default_factory=list, max_length=80)
-    income_cents: int = Field(0, ge=0, lt=10**10)
+    income_cents: StrictInt = Field(0, ge=0, lt=10**10)
 
 
 @app.post("/api/setup")
@@ -1067,7 +1075,7 @@ class EntryIn(BaseModel):
     kind: Literal["spend", "add"] = "spend"
     ym: str
     category_id: int
-    amount_cents: int = Field(gt=0, lt=10**10)
+    amount_cents: StrictInt = Field(gt=0, lt=10**10)
     description: str = Field("", max_length=200)
     notes: str = Field("", max_length=1000)
     date: str | None = None
@@ -1080,14 +1088,14 @@ class MoveIn(BaseModel):
     ym: str
     from_id: int
     to_id: int
-    amount_cents: int = Field(gt=0, lt=10**10)
+    amount_cents: StrictInt = Field(gt=0, lt=10**10)
     notes: str = Field("", max_length=1000)
     date: str | None = None
 
 
 class MoveSource(BaseModel):
     from_id: int
-    amount_cents: int = Field(gt=0, lt=10**10)
+    amount_cents: StrictInt = Field(gt=0, lt=10**10)
 
 
 class SplitMoveIn(BaseModel):
@@ -1099,7 +1107,7 @@ class SplitMoveIn(BaseModel):
 
 
 class RecordIn(BaseModel):
-    amount_cents: int = Field(gt=-10**10, lt=10**10)
+    amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)
     description: str = Field("", max_length=200)
     notes: str = Field("", max_length=1000)
     date: str | None = None
@@ -1111,7 +1119,7 @@ class EntryPatch(BaseModel):
     kind: Literal["spend", "add"] | None = None
     ym: str | None = None
     category_id: int | None = None
-    amount_cents: int | None = Field(None, gt=-10**10, lt=10**10)
+    amount_cents: StrictInt | None = Field(None, gt=-10**10, lt=10**10)
     description: str | None = Field(None, max_length=200)
     notes: str | None = Field(None, max_length=1000)
     date: str | None = None
@@ -1171,7 +1179,7 @@ def create_record(body: RecordIn, user=Depends(current_user), conn=Depends(db)):
 class BatchRow(BaseModel):
     ym: str = Field(max_length=7)
     category_id: int
-    amount_cents: int = Field(gt=-10**10, lt=10**10)   # + = spending, - = money added (like the sheet)
+    amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)   # + = spending, - = money added (like the sheet)
     description: str = Field("", max_length=200)
     date: str | None = Field(None, max_length=10)
 
@@ -1230,7 +1238,7 @@ def reopen(ym: str, user=Depends(current_user), conn=Depends(db)):
 
 
 class Amount(BaseModel):
-    amount_cents: int = Field(ge=0, lt=10**10)
+    amount_cents: StrictInt = Field(ge=0, lt=10**10)
 
 
 @app.put("/api/months/{ym}/budgets/{category_id}")
@@ -1242,7 +1250,7 @@ def set_budget(ym: str, category_id: int, body: Amount, user=Depends(current_use
 
 class AssignIn(BaseModel):
     category_id: int
-    amount_cents: int = Field(gt=0, lt=10**10)
+    amount_cents: StrictInt = Field(gt=0, lt=10**10)
 
 
 @app.post("/api/months/{ym}/assign")
@@ -1305,7 +1313,7 @@ def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
 class CategoryIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     grp: str | None = None
-    default_budget_cents: int = Field(0, ge=0, lt=10**10)
+    default_budget_cents: StrictInt = Field(0, ge=0, lt=10**10)
     budget_from_bills: bool = False
 
 
@@ -1313,18 +1321,30 @@ class CategoryPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=60)
     grp: str | None = None
     sort: int | None = None
-    default_budget_cents: int | None = Field(None, ge=0, lt=10**10)
+    default_budget_cents: StrictInt | None = Field(None, ge=0, lt=10**10)
     budget_from_bills: bool | None = None
     archived: bool | None = None
     is_investment: bool | None = None
     track: Literal["spending", "bill", "saving"] | None = None
     # Savings goal: send goal_cents null to remove the goal (its month goes with it).
-    goal_cents: int | None = Field(None, gt=0, lt=10**10)
+    goal_cents: StrictInt | None = Field(None, gt=0, lt=10**10)
     goal_ym: str | None = Field(None, max_length=7)
+
+
+def _category_name(conn, name: str, cid: int | None = None) -> str:
+    """A trimmed, non-blank name that no other category (retired ones included) already uses."""
+    name = name.strip()
+    if not name:
+        raise core.BudgetError("Give the category a name")
+    hit = conn.execute("SELECT name, archived FROM categories WHERE lower(name)=lower(?) AND id IS NOT ?", (name, cid)).fetchone()
+    if hit:
+        raise core.BudgetError(f"There's already a category called {hit['name']}" + (" (it's retired; you can bring it back in Settings)" if hit["archived"] else ""))
+    return name
 
 
 @app.post("/api/categories")
 def add_category(body: CategoryIn, user=Depends(current_user), conn=Depends(db)):
+    body.name = _category_name(conn, body.name)
     with core.tx(conn):
         sort = conn.execute("SELECT COALESCE(max(sort),0)+1 FROM categories WHERE archived=0").fetchone()[0]
         cid = conn.execute(
@@ -1337,7 +1357,13 @@ def add_category(body: CategoryIn, user=Depends(current_user), conn=Depends(db))
 
 @app.patch("/api/categories/{cid}")
 def edit_category(cid: int, body: CategoryPatch, user=Depends(current_user), conn=Depends(db)):
+    if not conn.execute("SELECT 1 FROM categories WHERE id=?", (cid,)).fetchone():
+        raise HTTPException(404, "No such category")
     f = body.model_dump(exclude_unset=True)
+    if f.get("name") is not None:
+        f["name"] = _category_name(conn, f["name"], cid)
+    elif "name" in f:
+        del f["name"]
     with core.tx(conn):
         for k in ("name", "grp", "sort"):
             if k in f:
@@ -1368,7 +1394,7 @@ def edit_category(cid: int, body: CategoryPatch, user=Depends(current_user), con
 
 class BillIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    amount_cents: int = Field(ge=0, lt=10**10)
+    amount_cents: StrictInt = Field(ge=0, lt=10**10)
     frequency: Literal["monthly", "quarterly", "yearly"]
     renews: str = Field("", max_length=40)
     category_id: int | None = None
@@ -1424,7 +1450,7 @@ def bills_due(ym: str, user=Depends(current_user), conn=Depends(db)):
 
 class BillLog(BaseModel):
     ym: str = Field(max_length=7)
-    amount_cents: int = Field(gt=0, lt=10**10)
+    amount_cents: StrictInt = Field(gt=0, lt=10**10)
     date: str | None = Field(None, max_length=10)
     category_id: int | None = None
 
@@ -1458,7 +1484,7 @@ def skip_bill(bid: int, body: BillSkip, user=Depends(current_user), conn=Depends
 
 class IncomeIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    amount_cents: int = Field(ge=0, lt=10**10)
+    amount_cents: StrictInt = Field(ge=0, lt=10**10)
     active: bool = True
 
 
@@ -1522,8 +1548,18 @@ def tags_with_totals(user=Depends(current_user), conn=Depends(db)):
     return list(out.values())
 
 
+def _tag_name(conn, name: str, tid: int | None = None) -> str:
+    name = name.strip()
+    if not name:
+        raise core.BudgetError("Give the tracker a name")
+    if conn.execute("SELECT 1 FROM tags WHERE lower(name)=lower(?) AND id IS NOT ?", (name, tid)).fetchone():
+        raise core.BudgetError(f"There's already a tracker called {name}")
+    return name
+
+
 @app.post("/api/tags")
 def add_tag(body: TagIn, user=Depends(current_user), conn=Depends(db)):
+    body.name = _tag_name(conn, body.name)
     with core.tx(conn):
         tid = conn.execute("INSERT INTO tags(name, kind, archived) VALUES (?,?,?)",
                            (body.name.strip(), body.kind, int(body.archived))).lastrowid
@@ -1532,6 +1568,9 @@ def add_tag(body: TagIn, user=Depends(current_user), conn=Depends(db)):
 
 @app.put("/api/tags/{tid}")
 def edit_tag(tid: int, body: TagIn, user=Depends(current_user), conn=Depends(db)):
+    if not conn.execute("SELECT 1 FROM tags WHERE id=?", (tid,)).fetchone():
+        raise HTTPException(404, "No such tracker")
+    body.name = _tag_name(conn, body.name, tid)
     with core.tx(conn):
         conn.execute("UPDATE tags SET name=?, kind=?, archived=? WHERE id=?",
                      (body.name.strip(), body.kind, int(body.archived), tid))
@@ -1632,7 +1671,7 @@ def frequent_categories(user=Depends(current_user), conn=Depends(db)):
 class ImportRow(BaseModel):
     date: str = Field(max_length=10)
     description: str = Field("", max_length=200)
-    amount_cents: int = Field(gt=-10**10, lt=10**10)   # + = spending, - = money in
+    amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)   # + = spending, - = money in
 
 
 class ImportCheck(BaseModel):

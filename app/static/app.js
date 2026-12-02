@@ -704,6 +704,7 @@ async function renderDashboard(ym) {
     el("a.btn.sm", { href: `#/month/${pending[0]}` }, "Go to month")) : null;
 
   const stats = monthStats(m);
+  const intro = howItWorks();
 
   // Retired categories only show up while they still hold money or had activity this month.
   const cats = m.categories.filter((c) => !c.archived || c.balance || c.spent);
@@ -778,7 +779,7 @@ async function renderDashboard(ym) {
   const dueWrap = el("div", {});
   $app.replaceChildren(shell("dash",
     monthHeader("#/dash", monthAction()),
-    banner, stats, dueWrap, table, phoneList, goals,
+    intro, banner, stats, dueWrap, table, phoneList, goals,
     statusLegend(m.pace),
     el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. “mo” under Bank = how many months of budget it holds.",
       withGoals.length ? null : " Saving up for something? Open a category and set a goal.")));
@@ -973,14 +974,15 @@ function monthStats(m) {
   const buffer = S.household.buffer_cents || 0, extra = m.unassigned - buffer;
   const job = m.status === "open" && m.unassigned > 0
     ? el("button.link-btn.job-btn", { type: "button", onclick: () => assignDialog(m) }, "Give it a job ›") : null;
+  const [taHead, taTip] = statHead("Left to assign");
   const toAssign = m.unassigned < 0
-    ? el("div.card.stat.stat-bad", {}, el("div.label", {}, "Left to assign"), el("div.value", {}, moneyEl(m.unassigned)),
-      el("div.small", { class: "neg" }, `Budgets add up to ${money(-m.unassigned)} more than income`))
+    ? el("div.card.stat.stat-bad", {}, taHead, el("div.value", {}, moneyEl(m.unassigned)),
+      el("div.small", { class: "neg" }, `Budgets add up to ${money(-m.unassigned)} more than income`), taTip)
     : el("div.card.stat", { class: buffer && extra > 0 ? "stat-nudge" : null },
-      el("div.label", {}, "Left to assign"), el("div.value", {}, moneyEl(m.unassigned)),
+      taHead, el("div.value", {}, moneyEl(m.unassigned)),
       el("div.small.faint", {}, buffer && extra > 0 ? `${money(extra)} more than your ${money(buffer)} buffer`
         : buffer ? `within your ${money(buffer)} buffer` : `of ${money(m.income)} income, not given to a category`),
-      job);
+      job, taTip);
   return el("div.stats", {},
     stat("Left this month", m.left),
     stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
@@ -1019,11 +1021,51 @@ function assignDialog(m) {
       el("button.btn.primary", { type: "submit" }, "Add to budget"))));
 }
 
-function stat(label, cents, sub) {
+// "How Banktab works": the method in five lines, on the Dashboard until it's dismissed; after that a
+// small link brings it back. Remembered per device.
+function howItWorks() {
+  let done = false;
+  try { done = localStorage.getItem("banktab.introDone") === "1"; } catch { /* private mode */ }
+  const wrap = el("div", {});
+  const card = () => el("div.card.pad.intro", {},
+    el("div.intro-h", {}, el("strong", {}, "How Banktab works"),
+      el("button.btn.sm", { type: "button", onclick: () => { try { localStorage.setItem("banktab.introDone", "1"); } catch { /* fine */ } draw(true); } }, "Got it")),
+    el("ol.intro-list", {},
+      el("li", {}, el("b", {}, "Give every dollar a job. "), "Each month your income is split across categories (Settings → Categories sets the amounts)."),
+      el("li", {}, el("b", {}, "Spend from a category. "), "Log purchases with ", el("b", {}, "Add"), ". Each row shows what that category has left."),
+      el("li", {}, el("b", {}, "Leftovers roll into its bank. "), "Whatever a category doesn't spend stays in its bank for later, like a trip or a repair."),
+      el("li", {}, el("b", {}, "Over? "), "Fine while its bank covers it. If not, tap ", el("b", {}, "Cover"), " to move money in from another category."),
+      el("li", {}, el("b", {}, "Close the month "), "once everything has posted. That locks its numbers so later changes can't rewrite them.")),
+    el("p.small.faint", { style: "margin:8px 0 0" }, "Tap any number's label (Spent, Bank…) to see what it means."));
+  const draw = (hidden) => wrap.replaceChildren(hidden
+    ? el("button.link-btn.intro-again", { type: "button", onclick: () => draw(false) }, "How Banktab works")
+    : card());
+  draw(done);
+  return wrap;
+}
+
+// What each of the top numbers means, in one plain sentence. Tapping a label shows it (phones have no hover).
+const STAT_HELP = {
+  "Left this month": "What all your categories still have this month: their budgets, plus money moved in or added, minus what was spent. Below $0 means more was spent than budgeted; each category's bank may still cover it.",
+  "Spent": "Purchases this month. Moving money between categories isn't spending, so it doesn't count here.",
+  "Bank": "Everything your categories have saved up over all months. Whatever a category doesn't spend rolls in here and stays for later.",
+  "Left to assign": "Income that isn't in any category yet. Keeping a small buffer for mistakes is fine; only below $0 is a problem (that means budgets add up to more than income).",
+  "Budgeted": "Everything given to categories this month.",
+};
+function statHead(label, help = STAT_HELP[label]) {
+  if (!help) return [el("div.label", {}, label), null];
+  const tip = el("div.stat-help", { hidden: true }, help);
+  const btn = el("button.label.stat-q", { type: "button", "aria-expanded": "false", title: help,
+    onclick: () => { tip.hidden = !tip.hidden; btn.setAttribute("aria-expanded", String(!tip.hidden)); } },
+    label, el("span.q", { "aria-hidden": "true" }, "?"));
+  return [btn, tip];
+}
+function stat(label, cents, sub, help) {
+  const [head, tip] = statHead(label, help);
   return el("div.card.stat", {},
-    el("div.label", {}, label),
+    head,
     el("div.value", {}, moneyEl(cents)),
-    sub ? el("div.small.faint", {}, sub) : null);
+    sub ? el("div.small.faint", {}, sub) : null, tip);
 }
 
 function txRow(t, { showCategory = false, showMonth = false } = {}) {
@@ -1080,12 +1122,12 @@ function closeMonthDialog(ym) {
 async function renderCategory(id, ym) {
   await loadState(ym);
   const c = S.summary.categories.find((x) => x.id === id);
-  if (!c) return go(`#/month/${ym}`);
+  if (!c) { toast("That category isn't in this month (it may have been retired)", true); return go(`#/month/${S.summary.ym}`); }
   const isOpen = S.summary.status === "open";
   const budgetInput = el("input.input.num", { value: centsToInput(c.budget), inputmode: "decimal", style: "max-width:140px", disabled: !isOpen, "aria-label": "Budget this month" });
   const saveBudget = async () => {
     const v = parseMoney(budgetInput.value);
-    if (v === null || v < 0) { toast("Enter a valid amount", true); return; }
+    if (v === null || v < 0) { toast("Enter an amount like 250.00", true); return; }
     if (v === c.budget) return;
     try { await api("PUT", `/api/months/${ym}/budgets/${id}`, { amount_cents: v }); toast("Budget updated for " + ymLabel(ym, true)); render(); }
     catch (x) { toast(x.message, true); }
@@ -1100,8 +1142,10 @@ async function renderCategory(id, ym) {
     el("div.stats", {},
       el("div.card.stat", {}, el("div.label", {}, "Budget this month"), isOpen ? budgetInput : el("div.value", {}, moneyEl(c.budget)),
         c.budget_from_bills ? el("div.small.faint", {}, "Set from your bills list") : null),
-      stat("Spent", c.spent), stat("Left this month", c.left, inNote(c) ? `${availSum(c)} − ${money(c.spent)} spent` : null),
-      stat("Bank", c.balance)),
+      stat("Spent", c.spent, null, `What ${c.name} bought this month. Money moved in or out isn't spending.`),
+      stat("Left this month", c.left, inNote(c) ? `${availSum(c)} − ${money(c.spent)} spent` : null,
+        `What ${c.name} still has this month: its budget, plus money moved in or added, minus what it spent.`),
+      stat("Bank", c.balance, null, `Everything ${c.name} has saved up over all months. If this month goes over, the bank covers it as long as it stays above $0.`)),
     c.goal ? el("div.card.goals", { style: "margin-bottom:12px" }, goalBlock(c, "Savings goal")) : null,
     el("div.actions", { style: "margin-bottom:14px" },
       isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
@@ -1406,7 +1450,12 @@ async function renderEntryForm(params, editId) {
   async function submit(again = false) {
     err.textContent = "";
     const cents = parseMoney(amount.value);
-    if (cents === null || cents === 0 || (cents < 0 && st.kind !== "record")) { err.textContent = "Enter an amount."; amount.focus(); return; }
+    const problem = cents === null ? (/\.\d{3,}/.test(amount.value) ? "Use at most two decimal places, like 12.34."
+        : amount.value.trim() ? "That isn't an amount. Type something like 12.50." : "Enter an amount.")
+      : cents === 0 ? "Enter an amount more than $0."
+      : cents < 0 && st.kind !== "record" ? (st.kind === "spend" ? "Amounts are positive here. For money coming in (a refund or gift), use Add money."
+        : "Amounts are positive here. To move money the other way, swap To and From.") : null;
+    if (problem) { err.textContent = problem; amount.focus(); return; }
     if (Math.abs(cents) > MAX_CENTS) { err.textContent = `Amounts can be at most ${money(MAX_CENTS)}.`; amount.focus(); return; }
     const body = { notes: notes.value, date: date.value || null };
     let method = "POST", path;
@@ -1473,6 +1522,16 @@ async function renderEntryForm(params, editId) {
       extras, err,
       el("div.actions", {}, delBtn, againBtn, saveBtn))));
   if (existing?.kind === "move" && existing.description) desc.value = existing.description;
+  // An entry in a closed month is shown read-only, with the way to change it, instead of a Save that fails.
+  if (existing?.ym && monthStatus(existing.ym) === "closed") {
+    const form = $app.querySelector("form");
+    form.querySelectorAll("input, select, textarea, .chip, .seg button").forEach((x) => { x.disabled = true; });
+    [saveBtn, againBtn, delBtn].forEach((x) => x?.remove());
+    form.prepend(el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
+      el("strong", {}, `${ymLabel(existing.ym)} is closed. `),
+      "Its entries are locked so its leftovers stay as they were. To change this one, reopen the month from its Month page, edit, then close it again."),
+      el("a.btn.sm", { href: `#/month/${existing.ym}` }, "Go to month")));
+  }
   drawSeg(); drawCats(); drawIntent(); drawTags(); layout();
   if (!existing) amount.focus();
 }
@@ -2057,9 +2116,16 @@ async function settingsCategories(body) {
   const active = cats.filter((c) => !c.archived), archived = cats.filter((c) => c.archived);
   const row = (c, i, arr) => {
     const budget = el("input.input.num", { value: centsToInput(c.default_budget_cents), inputmode: "decimal", disabled: !!c.budget_from_bills || !!c.archived, style: "width:110px", "aria-label": `${c.name} monthly budget` });
-    budget.addEventListener("change", () => { const v = parseMoney(budget.value); if (v === null || v < 0) return toast("Enter a valid amount", true); save(c.id, { default_budget_cents: v }); });
+    budget.addEventListener("change", () => {
+      const v = parseMoney(budget.value);
+      if (v === null || v < 0) { budget.value = centsToInput(c.default_budget_cents); return toast("Enter an amount like 250.00", true); }
+      save(c.id, { default_budget_cents: v });
+    });
     const name = el("input.input", { value: c.name, maxlength: 60, style: "min-width:130px", "aria-label": "Name" });
-    name.addEventListener("change", () => name.value.trim() && save(c.id, { name: name.value }));
+    name.addEventListener("change", () => {
+      if (!name.value.trim()) { name.value = c.name; return toast("A category needs a name, so it was left as it was", true); }
+      save(c.id, { name: name.value });
+    });
     const grp = el("select.input", { "aria-label": "Group", style: "min-width:120px" }, el("option", { value: "" }, "—"), GROUPS.map((g) => el("option", { value: g }, g)));
     grp.value = c.grp || "";
     grp.addEventListener("change", () => save(c.id, { grp: grp.value || null }));

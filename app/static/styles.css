@@ -594,3 +594,16 @@ a.cover:hover { text-decoration: underline; }
 /* Left to assign: above the household's buffer, a gentle accent edge (never red) */
 .stat.stat-nudge { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .job-btn { margin-top: 6px; font-weight: 600; }
+
+/* Tap-to-explain labels on the top numbers */
+.stat-q { display: inline-flex; align-items: center; gap: 5px; background: none; border: 0; padding: 0; font: inherit; font-size: 12px; color: var(--ink-2); cursor: pointer; text-align: left; }
+.stat-q .q { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line); font-size: 10px; font-weight: 700; color: var(--ink-3); }
+.stat-q:hover .q, .stat-q[aria-expanded="true"] .q { border-color: var(--accent); color: var(--accent); }
+.stat-help { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+/* How Banktab works */
+.intro { margin-bottom: 12px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.intro-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.intro-list { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; color: var(--ink-2); }
+.intro-list b { color: var(--ink); }
+.intro-again { font-size: 12px; margin: 0 0 8px; }
+.stats { align-items: start; }
