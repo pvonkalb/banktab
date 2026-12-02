@@ -661,3 +661,26 @@ def test_search_totals_count_every_match_and_trackers_list_everything(client):
     listed = client.get(f"/api/transactions?tag_id={tag}").json()
     assert len(listed) == 2005 and sum(t["amount_cents"] for t in listed) == tot["spent_cents"]
     assert client.get("/api/transactions/totals").status_code == 400
+
+
+def test_no_new_money_into_a_retired_category(client):
+    """Retired categories are hidden, so money filed there would be counted but out of sight.
+    Moving money out of one, and editing what's already in it, still work."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    cid = client.post("/api/categories", headers=H, json={"name": "Old hobby", "default_budget_cents": 5000}).json()["id"]
+    kept = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cid, "amount_cents": 300}).json()["id"]
+    other = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 400}).json()["id"]
+    assert client.patch(f"/api/categories/{cid}", headers=H, json={"archived": True}).status_code == 200
+    refused = [
+        client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cid, "amount_cents": 500}),
+        client.post("/api/moves", headers=H, json={"ym": ym, "from_id": 1, "to_id": cid, "amount_cents": 500}),
+        client.post("/api/moves/split", headers=H, json={"ym": ym, "to_id": cid, "sources": [{"from_id": 1, "amount_cents": 500}]}),
+        client.patch(f"/api/entries/{other}", headers=H, json={"category_id": cid}),
+        client.post("/api/entries/batch", headers=H, json={"rows": [{"ym": ym, "category_id": cid, "amount_cents": 500}]}),
+        client.post("/api/import/commit", headers=H, json={"rows": [{"date": f"{ym}-02", "amount_cents": 500, "category_id": cid, "ym": ym}]}),
+    ]
+    for r in refused:
+        assert r.status_code == 400 and "Old hobby is retired" in r.json()["detail"], r.text
+    assert client.post("/api/moves", headers=H, json={"ym": ym, "from_id": cid, "to_id": 1, "amount_cents": 100}).status_code == 200
+    assert client.patch(f"/api/entries/{kept}", headers=H, json={"amount_cents": 350}).status_code == 200

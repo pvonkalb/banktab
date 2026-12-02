@@ -565,9 +565,15 @@ def _set_tags(conn, tx_id: int, tag_ids: list[int] | None) -> None:
     )
 
 
-def _require_category(conn, category_id: int) -> None:
-    if conn.execute("SELECT 1 FROM categories WHERE id=?", (category_id,)).fetchone() is None:
+def _require_category(conn, category_id: int, *, active: bool = False) -> None:
+    """active=True: new money can't go into a retired category (it's hidden everywhere, so the money
+    would be counted but out of sight). Money can still be moved out of one."""
+    row = conn.execute("SELECT name, archived FROM categories WHERE id=?", (category_id,)).fetchone()
+    if row is None:
         raise BudgetError("Pick a category")
+    if active and row["archived"]:
+        raise BudgetError(f"{row['name']} is retired, so new money can't go into it. "
+                          "Pick another category, or restore it in Settings → Categories.")
 
 
 def add_entry(conn, *, ym: str, category_id: int, amount_cents: int, kind: str = "spend",
@@ -580,7 +586,7 @@ def add_entry(conn, *, ym: str, category_id: int, amount_cents: int, kind: str =
     if amount_cents <= 0:
         raise BudgetError("Amount must be more than zero")
     require_open(conn, ym)
-    _require_category(conn, category_id)
+    _require_category(conn, category_id, active=source != "sheet")
     signed = amount_cents if kind == "spend" else -amount_cents
     cur = conn.execute(
         """INSERT INTO transactions(ym, category_id, amount_cents, kind, description, notes, date,
@@ -603,7 +609,7 @@ def add_move(conn, *, ym: str, from_id: int, to_id: int, amount_cents: int, note
         raise BudgetError("Amount must be more than zero")
     require_open(conn, ym)
     _require_category(conn, from_id)
-    _require_category(conn, to_id)
+    _require_category(conn, to_id, active=True)
     move_id = uuid.uuid4().hex
     names = dict(conn.execute("SELECT id, name FROM categories WHERE id IN (?,?)", (from_id, to_id)).fetchall())
     desc = f"Move {names[from_id]} → {names[to_id]}"
@@ -705,7 +711,7 @@ def update_entry(conn, tx_id: int, **fields) -> None:
             vals["kind"] = kind
         vals["amount_cents"] = amt
     if fields.get("category_id") is not None and row["kind"] != "record":
-        _require_category(conn, fields["category_id"])
+        _require_category(conn, fields["category_id"], active=fields["category_id"] != row["category_id"])
         vals["category_id"] = fields["category_id"]
     for k in ("description", "notes"):
         if fields.get(k) is not None:
