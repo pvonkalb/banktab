@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS categories (
     goal_cents           INTEGER,           -- savings goal: target bank balance (NULL = no goal)
     goal_ym              TEXT,              -- optional target month 'YYYY-MM' for the goal
     track                TEXT NOT NULL DEFAULT 'spending'  -- how the dashboard judges it:
-                         CHECK (track IN ('spending', 'bill', 'saving'))  -- pace / paid or not / saving
+                         CHECK (track IN ('spending', 'bill', 'saving', 'payback'))  -- pace / paid or not / saving / someone else's money
 );
 
 CREATE TABLE IF NOT EXISTS months (

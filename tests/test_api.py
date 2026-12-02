@@ -301,7 +301,7 @@ def test_goal_columns_added_to_older_databases(tmp_path):
         "    goal_cents           INTEGER,           -- savings goal: target bank balance (NULL = no goal)\n"
         "    goal_ym              TEXT,              -- optional target month 'YYYY-MM' for the goal\n"
         "    track                TEXT NOT NULL DEFAULT 'spending'  -- how the dashboard judges it:\n"
-        "                         CHECK (track IN ('spending', 'bill', 'saving'))  -- pace / paid or not / saving\n",
+        "                         CHECK (track IN ('spending', 'bill', 'saving', 'payback'))  -- pace / paid or not / saving / someone else's money\n",
         "    is_investment        INTEGER NOT NULL DEFAULT 0\n")
     assert "goal_cents" not in old and "DEFAULT 'spending'" not in old
     conn.executescript(old)
@@ -714,3 +714,18 @@ def test_a_retried_save_is_not_added_twice(client):
     mv = {"ym": ym, "from_id": 1, "to_id": 2, "amount_cents": 100}
     km = {**H, "Idempotency-Key": "move-1:a"}
     assert client.post("/api/moves", headers=km, json=mv).json() == client.post("/api/moves", headers=km, json=mv).json()
+
+
+def test_paid_back_track_owed_is_not_over(client):
+    """Someone else's money passing through: below $0 means they owe you, not an overspend."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    cid = client.post("/api/categories", headers=H, json={"name": "Partner card", "default_budget_cents": 0}).json()["id"]
+    assert client.patch(f"/api/categories/{cid}", headers=H, json={"track": "payback"}).status_code == 200
+    status = lambda: next(c for c in client.get("/api/state").json()["summary"]["categories"] if c["id"] == cid)
+    assert status()["status"] == "settled"
+    client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cid, "amount_cents": 80279, "description": "printer"})
+    c = status(); assert c["status"] == "owed" and c["balance"] == -80279     # numbers unchanged, just judged differently
+    client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cid, "amount_cents": 90000, "kind": "add", "description": "paid back"})
+    c = status(); assert c["status"] == "holding" and c["balance"] == 9721
+    assert client.patch(f"/api/categories/{cid}", headers=H, json={"track": "nope"}).status_code == 422

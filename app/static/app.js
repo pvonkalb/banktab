@@ -529,6 +529,11 @@ async function renderSetup() {
 
 // Over this month's budget: amber if the category's savings (bank) still cover it, red if the bank is negative too.
 function leftClass(left, bank) { return left >= 0 ? null : bank < 0 ? "neg" : "warn-text"; }
+// A "Paid back" category holds someone else's money, so below $0 means they owe you: never red.
+const payback = (c) => c.track === "payback";
+const catLeftClass = (c) => payback(c) ? null : leftClass(c.left, c.balance);
+const bankClass = (c) => !payback(c) && c.balance < 0 ? "neg" : null;
+const owedNote = (c) => !payback(c) ? null : c.balance < 0 ? `owed to you` : c.balance > 0 ? "theirs, not yours" : "settled";
 const leftTitle = (left, bank) => left < 0 && bank >= 0 ? "Over this month's budget, covered by money saved in this category" : null;
 
 // ------------------------------------------------------------------ bucket status (dashboard icons)
@@ -544,8 +549,11 @@ const STATUS = {
   part:      ["◐", "Partly paid", "s-muted"],
   due:       ["○", "Not paid yet", "s-muted"],
   saving:    ["↑", "Saving", "s-good"],
+  owed:      ["←", "Owed to you", "s-muted"],
+  holding:   ["→", "Holding their money", "s-muted"],
+  settled:   ["=", "Paid back, settled", "s-muted"],
 };
-const TRACKS = [["spending", "Spending"], ["bill", "Bill"], ["saving", "Saving"]];
+const TRACKS = [["spending", "Spending"], ["bill", "Bill"], ["saving", "Saving"], ["payback", "Paid back"]];
 function statusLabel(st, pace) {
   if (pace >= 1 && st === "slow") return "Under budget";   // a finished month has no "pace"
   if (pace >= 1 && st === "on") return "On budget";
@@ -564,6 +572,9 @@ const STATUS_SVG = {
   paid:      [["M5 12.5l4.5 4.5L19 7.5", false]],
   part:      [["M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15z", false], ["M12 4.5v15a7.5 7.5 0 0 0 0-15z", true]],
   due:       [["M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15z", false]],
+  owed:      [["M19 12H5M10.5 6.5 5 12l5.5 5.5", false]],
+  holding:   [["M5 12h14M13.5 6.5 19 12l-5.5 5.5", false]],
+  settled:   [["M6 9.5h12M6 14.5h12", false]],
 };
 function statusGlyph(key) {
   const s = document.createElementNS(SVG_NS, "svg");
@@ -603,7 +614,7 @@ function availSum(c) {
 }
 // "Cover" link for a category that's over this month: opens Move money with the shortfall filled in.
 function coverLink(c, ym) {
-  if (c.left >= 0 || monthStatus(ym) !== "open") return null;
+  if (c.left >= 0 || payback(c) || monthStatus(ym) !== "open") return null;
   return el("a.cover", { href: `#/add?kind=move&to=${c.id}&ym=${ym}&amount=${-c.left}&cover=1`,
     onclick: (e) => e.stopPropagation(), title: `Move money into ${c.name} to cover it` }, "Cover ›");
 }
@@ -644,7 +655,7 @@ function paceBar(c, pace, showToday, ym) {
     today ? el("b", { style: `left:${(pace * 100).toFixed(1)}%` }) : null);
 }
 function statusLegend(pace) {
-  const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving"];
+  const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving", "owed"];
   return el("div.status-legend", { "aria-label": "What the icons mean" },
     keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, statusGlyph(k)), statusLabel(k, pace))),
   );
@@ -795,7 +806,7 @@ async function renderDashboard(ym) {
   // Bank, with "2.8 mo" under it: how many months of this category's budget its bank holds.
   const bankCell = (c) => {
     const mo = c.budget > 0 && c.balance > 0 ? c.balance / c.budget : null;
-    return el("td.r.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance),
+    return el("td.r.num", { class: bankClass(c) }, money(c.balance), owedNote(c) ? el("div.cell-note", {}, owedNote(c)) : null,
       mo !== null ? el("div.cell-note", { title: `The bank holds about ${mo.toFixed(1)} months of ${c.name}'s ${money(c.budget)} budget` }, `${mo.toFixed(1)} mo`) : null);
   };
 
@@ -810,7 +821,7 @@ async function renderDashboard(ym) {
         el("td", {}, statusIcon(c, m.pace), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name)),
         el("td.r.num.opt", {}, money(c.budget)),
         cell(c.spent, false),
-        el("td.r.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left),
+        el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left),
           note ? el("div.cell-note", {}, note) : null, coverLink(c, m.ym) ? el("div", {}, coverLink(c, m.ym)) : null),
         bankCell(c)));
     }
@@ -828,9 +839,9 @@ async function renderDashboard(ym) {
     const note = inNote(c), cover = coverLink(c, m.ym);
     return el("a.dl-row", { href: `#/cat/${c.id}/${m.ym}`, "data-cat": c.id },
       el("div.dl-name", {}, statusIcon(c, m.pace), el("span", {}, c.name)),
-      el("div.dl-left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
+      el("div.dl-left.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
       el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(c.spent)), " · Bank ",
-        el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))),
+        el("span.num", { class: bankClass(c) }, money(c.balance)), owedNote(c) ? ` (${owedNote(c)})` : null),
       el("div.dl-sub.r", {}, note ? el("span", {}, note) : null, note && cover ? " · " : null, cover));
   };
   const phoneList = el("div.card.dash-list", {},
@@ -1019,11 +1030,11 @@ async function renderMonth(ym) {
     const avail = c.budget + c.moved + c.added, note = inNote(c);
     return el("a.cat", { href: `#/cat/${c.id}/${m.ym}` },
       el("div.name", {}, statusIcon(c, m.pace), c.name),
-      el("div.left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
+      el("div.left.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
       paceBar(c, m.pace, true, m.ym),
       el("div.sub", {}, `${money(c.spent)} spent of ${money(avail)}`, note ? ` (${availSum(c)})` : "",
         STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace) + saveHint(c)) : null),
-      el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
+      el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: bankClass(c) }, money(c.balance)), owedNote(c) ? ` (${owedNote(c)})` : null));
   }
 
   // Entries for the month.
@@ -2352,7 +2363,8 @@ async function settingsCategories(body) {
     assignSummary(),
     el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
     el("p.muted", {}, "Track sets how the dashboard judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
-      el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan."),
+      el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan. ",
+      el("strong", {}, "Paid back"), " is for someone else's money that passes through (a partner's card, a fund a parent sends): spend from it, log their money coming in with Add money, and below $0 just means they owe you, so it's never flagged as over."),
     el("div.card.table-wrap", {}, el("table.t.cat-settings", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th", {}, "Track"), el("th.r", {}, "Monthly"), el("th", { title: "Reports also show it as invested; it still counts as spent" }, "Reports"), el("th", {}))),
       el("tbody", {}, active.map(row)))),

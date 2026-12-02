@@ -1398,7 +1398,7 @@ class CategoryPatch(BaseModel):
     budget_from_bills: bool | None = None
     archived: bool | None = None
     is_investment: bool | None = None
-    track: Literal["spending", "bill", "saving"] | None = None
+    track: Literal["spending", "bill", "saving", "payback"] | None = None
     # Savings goal: send goal_cents null to remove the goal (its month goes with it).
     goal_cents: StrictInt | None = Field(None, gt=0, lt=10**10)
     goal_ym: str | None = Field(None, max_length=7)

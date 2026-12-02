@@ -33,6 +33,33 @@ def connect(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _allow_payback_track(conn: sqlite3.Connection) -> None:
+    """Databases made before the 'payback' track have CHECK (track IN ('spending', 'bill', 'saving')).
+    SQLite can't alter a CHECK, but loosening one is safe to do in the stored schema text (every
+    existing row still passes; nothing on disk changes). This is SQLite's documented procedure:
+    edit sqlite_master with writable_schema, bump schema_version, then integrity_check."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='categories'").fetchone()
+    old = "'spending', 'bill', 'saving')"
+    if not row or "'payback'" in row[0] or old not in row[0]:
+        return
+    version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("PRAGMA writable_schema=ON")
+        conn.execute("UPDATE sqlite_master SET sql=replace(sql, ?, ?) WHERE type='table' AND name='categories'",
+                     (old, "'spending', 'bill', 'saving', 'payback')"))
+        conn.execute(f"PRAGMA schema_version={version + 1}")
+        conn.execute("PRAGMA writable_schema=OFF")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        conn.execute("PRAGMA writable_schema=OFF")
+        raise
+    ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    if ok != "ok":
+        raise RuntimeError(f"integrity check after allowing the payback track: {ok}")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
     # Small forward-only migrations for databases created by older versions.
@@ -49,7 +76,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE categories ADD COLUMN goal_ym TEXT")
     if "track" not in cols:
         conn.execute("ALTER TABLE categories ADD COLUMN track TEXT NOT NULL DEFAULT 'spending' "
-                     "CHECK (track IN ('spending', 'bill', 'saving'))")
+                     "CHECK (track IN ('spending', 'bill', 'saving', 'payback'))")
         # Starting guess, changeable in Settings -> Categories: anything paid from the bills list
         # or invested is a bill; anything with a savings goal is a saving bucket.
         conn.execute("""UPDATE categories SET track='bill' WHERE budget_from_bills=1 OR is_investment=1
@@ -68,6 +95,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             month, day = parse_renews(b["renews"])
             if month or day:
                 conn.execute("UPDATE bills SET due_month=?, due_day=? WHERE id=?", (month, day, b["id"]))
+    _allow_payback_track(conn)
 
 
 MONTH_ABBR = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
@@ -412,6 +440,10 @@ def category_status(*, track: str, available: int, spent: int, left: int, balanc
     due this month has been logged or skipped (bills_done), so a bill that came in low still counts.
     none = nothing budgeted and nothing spent.
     """
+    if track == "payback":
+        # Someone else's money passing through (a partner's card, a parent's fund): a negative bank
+        # means they owe you, not that anything went wrong.
+        return "owed" if balance < 0 else "holding" if balance > 0 else "settled"
     if left < 0:
         return "over" if balance >= 0 else "over_bank"
     if track == "saving":
