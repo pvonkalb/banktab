@@ -559,9 +559,20 @@ function paceBar(c, pace, showToday) {
   const pct = avail > 0 ? Math.min(100, Math.max(0, (c.spent / avail) * 100)) : (c.spent > 0 ? 100 : 0);
   // Gold is the normal fill (paid bills too: the ✓ icon already says paid); only trouble changes the color.
   const cls = { fast: "warn", over: "warn", over_bank: "over", saving: "save" }[c.status] || null;
-  return el("div.bar", { class: cls },
+  const today = showToday && c.track === "spending" && pace > 0 && pace < 1;
+  // Hovering anywhere on the bar explains it (the today line itself is too thin to hover).
+  const shownPct = avail > 0 ? Math.round((c.spent / avail) * 100) : null;
+  let tip = `Bar: spent ${money(c.spent)} of ${money(avail)}` + (shownPct !== null ? ` (${shownPct}%)` : "") + ".";
+  if (today) {
+    const d = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    tip += `\nLine: today, ${d}, ${Math.round(pace * 100)}% of the way through the month.` +
+      `\nFilled past the line means spending faster than the month is going.`;
+  } else if (showToday && c.track === "spending" && pace >= 1) {
+    tip += "\nNo today line: this month's days are over (it can still be open for late entries).";
+  }
+  return el("div.bar", { class: cls, title: tip },
     el("i", { style: `width:${pct.toFixed(1)}%` }),
-    showToday && c.track === "spending" && pace > 0 && pace < 1 ? el("b", { style: `left:${(pace * 100).toFixed(1)}%`, title: "Today" }) : null);
+    today ? el("b", { style: `left:${(pace * 100).toFixed(1)}%` }) : null);
 }
 function statusLegend(pace) {
   const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving"];
