@@ -620,3 +620,13 @@ def test_statement_check_lists_logged_entries_not_on_the_statement(client):
     assert typo in ids and on_card not in ids and outside not in ids
     assert client.post("/api/import/unmatched", headers=H, json={"start": "2026-13-01", "end": f"{ym}-20"}).status_code == 400
     assert client.post("/api/import/unmatched", headers=H, json={"start": f"{ym}-20", "end": f"{ym}-01"}).status_code == 400
+
+
+def test_import_adds_as_many_rows_as_it_checks(client):
+    """A big statement that passed review can be added in one go (the check and the add share a limit)."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    rows = [{"date": f"{ym}-02", "description": f"item {i}", "amount_cents": 100 + i, "category_id": 1, "ym": ym} for i in range(2500)]
+    r = client.post("/api/import/commit", headers=H, json={"rows": rows})
+    assert r.status_code == 200 and r.json()["added"] == 2500
+    assert client.post("/api/import/commit", headers=H, json={"rows": rows * 3}).status_code == 422

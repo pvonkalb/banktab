@@ -1773,7 +1773,7 @@ class ImportCommitRow(ImportRow):
 
 
 class ImportCommit(BaseModel):
-    rows: list[ImportCommitRow] = Field(max_length=2000)
+    rows: list[ImportCommitRow] = Field(max_length=5000)   # same as a check, so anything reviewed can be added
 
 
 @app.post("/api/import/commit")

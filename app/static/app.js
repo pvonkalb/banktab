@@ -2599,9 +2599,12 @@ function twofaConfirmDialog(what) {
 // Everything up to "Add" happens in the browser: the file is read and matched here and only the
 // rows you tick are sent to the server.
 
+// Most banks use commas; some exports (European ones especially) use semicolons or tabs instead.
 function parseCSV(text) {
   const rows = []; let row = [], cell = "", q = false;
   text = text.replace(/^﻿/, "");
+  const first = text.split(/\r?\n/, 1)[0];
+  const sep = first.includes(",") ? "," : first.includes(";") ? ";" : first.includes("\t") ? "\t" : ",";
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) {
@@ -2609,7 +2612,7 @@ function parseCSV(text) {
       else if (ch === '"') q = false;
       else cell += ch;
     } else if (ch === '"') q = true;
-    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === sep) { row.push(cell); cell = ""; }
     else if (ch === "\n" || ch === "\r") {
       if (ch === "\r" && text[i + 1] === "\n") i++;
       row.push(cell); cell = "";
@@ -2635,9 +2638,12 @@ function parseDateLoose(s) {
   return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
+// "1,234.56", "-12.00", "(12.00)", "12.00-". Also a decimal comma ("4,50", "1.234,56"), so a European
+// "4,50" is $4.50 and never $450. A comma before exactly three digits stays a thousands separator.
 function moneyLoose(s) {
   s = (s || "").trim();
   if (!s) return null;
+  if (/\d,\d{1,2}\D*$/.test(s) && !/\.\d+\D*$/.test(s)) s = s.replace(/\./g, "").replace(/,(\d{1,2}\D*)$/, ".$1");
   const neg = /^\(.*\)$/.test(s) || s.includes("-");
   const n = parseFloat(s.replace(/[^0-9.]/g, ""));
   return isNaN(n) ? null : Math.round(n * 100) * (neg ? -1 : 1);
@@ -2677,14 +2683,16 @@ function rowsFromCsv(rows, m) {
       const a = moneyLoose(r[m.amt]);
       cents = a === null ? null : m.mode === "neg" ? -a : a;
     }
-    if (!date || !cents) {
-      skipped.push(`${(r[m.desc] || "").trim() || "(no description)"}: ${!date ? `date “${(r[m.date] || "").trim() || "blank"}” isn't a real date` : "no amount"}`);
+    if (!date || !cents || Math.abs(cents) > MAX_CENTS) {
+      skipped.push(`${(r[m.desc] || "").trim() || "(no description)"}: ${!date ? `date “${(r[m.date] || "").trim() || "blank"}” isn't a real date` : !cents ? "no amount" : "amount is far too large to be real"}`);
       continue;
     }
     out.push({ date, description: (r[m.desc] || "").trim().slice(0, 200), amount_cents: cents });
   }
   return { out, skipped };
 }
+const MAX_IMPORT = 5000;
+const tooManyRows = (n) => n > MAX_IMPORT && (toast(`That file has ${n.toLocaleString()} transactions. Banktab checks up to ${MAX_IMPORT.toLocaleString()} at a time, so download a shorter date range.`, true), true);
 async function startStatement(area, file) {
   const f = file.files[0];
   if (!f) return;
@@ -2695,6 +2703,7 @@ async function startStatement(area, file) {
   if (saved) {
     const { out, skipped } = rowsFromCsv(rows, saved);
     if (out.length) {
+      if (tooManyRows(out.length)) return;
       try { return await importReview(area, out, skipped, { remap: () => importMapping(area, rows) }); } catch (x) { return toast(x.message, true); }
     }
   }
@@ -2733,6 +2742,7 @@ function importMapping(area, rows) {
         const m = { date: +dateCol.value, desc: +descCol.value, mode: mode.value, amt: +amtCol.value, debit: +debitCol.value, credit: +creditCol.value };
         const { out, skipped } = rowsFromCsv(rows, m);
         if (!out.length) return toast("No rows with a date and amount. Check the columns.", true);
+        if (tooManyRows(out.length)) return;
         saveCsvMap(rows[0], m);
         try { await importReview(area, out, skipped, { remap: () => importMapping(area, rows) }); } catch (x) { toast(x.message, true); }
       },
