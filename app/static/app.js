@@ -2584,13 +2584,17 @@ function parseCSV(text) {
   return rows;
 }
 
+// "2026-12-05", "12/05/2026", "12/5/26", each optionally followed by a time ("12/05/2026 10:15").
+// Only real calendar dates count: "13/45/2026" or "02/30/2026" give null, and the row is reported as skipped.
 function parseDateLoose(s) {
   s = (s || "").trim();
-  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-  m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
-  if (m) { const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`; }
-  return null;
+  let y, mo, d, m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/);
+  if (m) [y, mo, d] = [+m[1], +m[2], +m[3]];
+  else if ((m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})(?:[ T].*)?$/))) [mo, d, y] = [+m[1], +m[2], m[3].length === 2 ? 2000 + +m[3] : +m[3]];
+  else return null;
+  const real = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 2000 || y > 2100 || real.getUTCMonth() !== mo - 1 || real.getUTCDate() !== d) return null;
+  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
 function moneyLoose(s) {
@@ -2647,7 +2651,7 @@ function importMapping(area, rows) {
     el("div.field", {}, el("label", {}, "Amounts"), mode), amtField, splitFields,
     el("div.actions", {}, el("button.btn.primary", {
       onclick: async () => {
-        const out = [];
+        const out = [], skipped = [];
         for (const r of rows.slice(1)) {
           const date = parseDateLoose(r[+dateCol.value]);
           let cents;
@@ -2658,16 +2662,19 @@ function importMapping(area, rows) {
             const a = moneyLoose(r[+amtCol.value]);
             cents = a === null ? null : mode.value === "neg" ? -a : a;
           }
-          if (!date || !cents) continue;
+          if (!date || !cents) {
+            skipped.push(`${(r[+descCol.value] || "").trim() || "(no description)"}: ${!date ? `date “${(r[+dateCol.value] || "").trim() || "blank"}” isn't a real date` : "no amount"}`);
+            continue;
+          }
           out.push({ date, description: (r[+descCol.value] || "").trim().slice(0, 200), amount_cents: cents });
         }
         if (!out.length) return toast("No rows with a date and amount. Check the columns.", true);
-        try { await importReview(area, out); } catch (x) { toast(x.message, true); }
+        try { await importReview(area, out, skipped); } catch (x) { toast(x.message, true); }
       },
     }, "Next: review rows"))));
 }
 
-async function importReview(area, rows) {
+async function importReview(area, rows, skipped = []) {
   rows.sort((a, b) => b.date.localeCompare(a.date));
   const [checks, sugg] = await Promise.all([api("POST", "/api/import/check", { rows }), getSuggestions()]);
   const opens = openMonths();
@@ -2681,21 +2688,25 @@ async function importReview(area, rows) {
   };
   // Card payments and transfers move money you've already budgeted; adding them would double-count.
   const PAYMENT = /\b(autopay|payment|pymt|thank you|transfer|xfer|online pmt|epay)\b/i;
+  // Paychecks are already counted as income (Settings → Income); adding one to a category would count it twice.
+  const PAY = /\b(payroll|direct dep(osit)?|dir dep|salary|paycheck)\b/i;
   const items = rows.map((r, i) => {
     const dup = checks[i].duplicate_of;
-    const payment = PAYMENT.test(r.description);
+    const pay = r.amount_cents < 0 && PAY.test(r.description);
+    const payment = !pay && PAYMENT.test(r.description);
     const ym = opens.includes(r.date.slice(0, 7)) ? r.date.slice(0, 7) : latestOpen();
-    const on = el("input", { type: "checkbox", checked: !dup && !payment, "aria-label": "Add this row" });
+    const on = el("input", { type: "checkbox", checked: !dup && !payment && !pay, "aria-label": "Add this row" });
     const desc = el("input.input", { value: r.description, maxlength: 200, "aria-label": "Description" });
     const cat = el("select.input", { "aria-label": "Category" }, el("option", { value: "" }, "Pick…"), cats.map((c) => el("option", { value: c.id }, c.name)));
     cat.value = String(guess(r.description));
     const month = el("select.input", { "aria-label": "Counts toward" }, opens.map((m) => el("option", { value: m }, ymLabel(m, true))));
     month.value = ym;
-    const row = el("div.imp-row", { class: dup || payment ? "dup" : null }, on,
+    const row = el("div.imp-row", { class: dup || payment || pay ? "dup" : null }, on,
       el("div.imp-main", {}, desc,
         el("div.small.faint", {}, dateLabel(r.date),
           dup ? el("span.warn-text", {}, ` · looks already logged: “${dup.description || "(no description)"}”${dup.category ? " in " + dup.category : ""}`) : null,
           payment && !dup ? el("span.warn-text", {}, " · looks like a card payment or transfer") : null,
+          pay && !dup ? el("span.warn-text", {}, " · looks like your pay, which is already counted as income") : null,
           ym !== r.date.slice(0, 7) ? el("span", {}, ` · ${ymLabel(r.date.slice(0, 7), true)} is closed`) : null)),
       el("div.imp-amt.num", { class: r.amount_cents < 0 ? "pos" : null }, (r.amount_cents < 0 ? "+" : "") + money(Math.abs(r.amount_cents))),
       cat, month);
@@ -2706,6 +2717,9 @@ async function importReview(area, rows) {
   area.replaceChildren(
     el("div.section-h", {}, el("h2", {}, "Review"), el("span.muted", {}, count, " rows will be added")),
     el("p.small.faint", { style: "margin-top:0" }, "Amounts with + are money coming in (refunds, deposits). Untick anything you don't want, like credit card payments or transfers."),
+    skipped.length ? el("details.card.pad.imp-skipped", { style: "margin-bottom:10px" },
+      el("summary", {}, `${skipped.length} row${skipped.length > 1 ? "s" : ""} from the file won't be imported (no real date or no amount, like a totals line)`),
+      el("ul.small", { style: "margin:8px 0 0" }, skipped.map((t) => el("li", {}, t)))) : null,
     el("div.card.imp-list", { onchange: upd }, items.map((x) => x.row)),
     el("div.actions", { style: "margin:14px 0 30px" }, el("button.btn.primary", {
       onclick: async (e) => {

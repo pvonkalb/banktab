@@ -1682,7 +1682,9 @@ class ImportCheck(BaseModel):
 def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)):
     """For each row: is something with the same amount, going the same way (spent vs. money in),
     already logged within 4 days of it? (Card purchases often post a day or two after you log them.)"""
-    out = []
+    # Each logged entry can only account for one row: two $5.00 coffees on the same day in the file,
+    # with one already logged, give one "already logged" and one new row, not two duplicates.
+    out, used = [], []
     for r in body.rows:
         try:
             d = dt.date.fromisoformat(r.date)
@@ -1690,13 +1692,16 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
             out.append({"duplicate_of": None}); continue
         lo, hi = (d - dt.timedelta(days=4)).isoformat(), (d + dt.timedelta(days=4)).isoformat()
         m = conn.execute(
-            """SELECT t.id, t.description, t.date, t.ym, c.name AS category FROM transactions t
+            f"""SELECT t.id, t.description, t.date, t.ym, c.name AS category FROM transactions t
                LEFT JOIN categories c ON c.id = t.category_id
                WHERE t.kind IN ('spend','add') AND t.amount_cents = ?
                  AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
                       OR (t.date IS NULL AND t.ym = ?))
-               ORDER BY t.id DESC LIMIT 1""",
-            (r.amount_cents, lo, hi, r.date[:7])).fetchone()
+                 {f"AND t.id NOT IN ({','.join('?' * len(used))})" if used else ""}
+               ORDER BY abs(julianday(COALESCE(t.posted_date, t.date, t.ym || '-15')) - julianday(?)), t.id DESC LIMIT 1""",
+            (r.amount_cents, lo, hi, r.date[:7], *used, r.date)).fetchone()
+        if m:
+            used.append(m["id"])
         out.append({"duplicate_of": dict(m) if m else None})
     return out
 

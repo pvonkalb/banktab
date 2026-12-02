@@ -564,3 +564,28 @@ def test_misuse_gets_clear_errors_not_crashes(client):
     assert client.post("/api/tags", headers=H, json={"name": "trip"}).status_code == 400
     assert client.post("/api/tags", headers=H, json={"name": " "}).status_code == 400
     assert client.put("/api/tags/99999", headers=H, json={"name": "x"}).status_code == 404
+
+
+def test_import_duplicate_check_matches_each_logged_entry_once(client):
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    day = f"{ym}-10"
+    # one $5.00 coffee already logged; the bank file has two that day
+    client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 500, "description": "coffee", "date": day})
+    rows = [{"date": day, "description": "COFFEE SHOP", "amount_cents": 500},
+            {"date": day, "description": "COFFEE SHOP", "amount_cents": 500},
+            {"date": day, "description": "REFUND", "amount_cents": -500},        # money in: not the same thing
+            {"date": "not-a-date", "description": "junk", "amount_cents": 500}]
+    out = client.post("/api/import/check", headers=H, json={"rows": rows}).json()
+    assert [bool(o["duplicate_of"]) for o in out] == [True, False, False, False]
+    # committing is all or nothing: one bad row (unknown category) saves none
+    n = len(client.get(f"/api/transactions?ym={ym}").json())
+    bad = [{"date": day, "description": "a", "amount_cents": 700, "category_id": 1, "ym": ym},
+           {"date": day, "description": "b", "amount_cents": 800, "category_id": 99999, "ym": ym}]
+    assert client.post("/api/import/commit", headers=H, json={"rows": bad}).status_code == 400
+    assert len(client.get(f"/api/transactions?ym={ym}").json()) == n
+    good = [{"date": day, "description": "a", "amount_cents": 700, "category_id": 1, "ym": ym},
+            {"date": day, "description": "refund", "amount_cents": -300, "category_id": 1, "ym": ym}]
+    assert client.post("/api/import/commit", headers=H, json={"rows": good}).json() == {"added": 2}
+    kinds = {t["description"]: (t["kind"], t["amount_cents"]) for t in client.get(f"/api/transactions?ym={ym}").json()}
+    assert kinds["a"] == ("spend", 700) and kinds["refund"] == ("add", -300)

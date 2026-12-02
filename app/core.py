@@ -281,15 +281,16 @@ def open_months(conn) -> list[str]:
 
 
 def close_month(conn, ym: str, user_id: int | None) -> None:
-    require_open(conn, ym)
+    if month_status(conn, ym) == "closed":
+        raise BudgetError(f"{ym_name(ym)} is already closed")
     earlier = conn.execute(
         "SELECT min(ym) FROM months WHERE status='open' AND ym < ?", (ym,)
     ).fetchone()[0]
     if earlier:
-        raise BudgetError(f"Close {earlier} first. Months close in order.")
+        raise BudgetError(f"Close {ym_name(earlier)} first. Months close in order, oldest first.")
     current = ym_of(dt.date.today())
     if ym > current:
-        raise BudgetError("That month hasn't started yet.")
+        raise BudgetError(f"{ym_name(ym)} hasn't started yet, so it can't be closed.")
     conn.execute(
         "UPDATE months SET status='closed', closed_at=datetime('now'), closed_by=? WHERE ym=?",
         (user_id, ym),
@@ -302,12 +303,12 @@ def close_month(conn, ym: str, user_id: int | None) -> None:
 
 def reopen_month(conn, ym: str) -> None:
     if month_status(conn, ym) != "closed":
-        raise BudgetError(f"{ym} is already open")
+        raise BudgetError(f"{ym_name(ym)} is already open")
     later = conn.execute(
         "SELECT max(ym) FROM months WHERE status='closed' AND ym > ?", (ym,)
     ).fetchone()[0]
     if later:
-        raise BudgetError(f"Reopen {later} first. Only the latest closed month can be reopened.")
+        raise BudgetError(f"Reopen {ym_name(later)} first. Only the most recently closed month can be reopened.")
     conn.execute("UPDATE months SET status='open', closed_at=NULL, closed_by=NULL WHERE ym=?", (ym,))
 
 
