@@ -1282,7 +1282,7 @@ async function renderCategory(id, ym) {
     el("div.hist", { role: "img", "aria-label": "Spending vs money available (budget plus moved in or added), last 12 months" },
       last.map((h) => el("div.col", { title: `${ymLabel(h.ym)}: spent ${money(h.spent)} of ${money(h.budget + h.money_in)}${h.money_in ? ` (budget ${money(h.budget)}, ${money(h.money_in)} moved in or added)` : ""}` },
         el("b", { style: `bottom:${(avail(h) / max) * 100}%` }),
-        el("i", { class: h.spent > h.budget + h.money_in ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
+        el("i", { class: h.spent > h.budget + h.money_in && !(c && payback(c)) ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
     el("div.hist-x", {}, last.map((h) => el("span", {}, ymLabel(h.ym, true).split(" ")[0]))),
     el("div.table-wrap", { style: "margin-top:10px" }, el("table.t.hist-table", {},
       // The "Moved in" column only when some month had money moved in or added (it's usually empty).
@@ -2180,14 +2180,14 @@ async function renderReports(params) {
   const monthPace = kind === "month" && p === thisMonth && S.summary.ym === p ? S.summary.pace : null;   // today marker, this month only
   const barsView = () => el("div.plan", {}, planRows.map((t) => {
     const used = t.money > 0 ? t.spent / t.money : (t.spent > 0 ? 2 : 0);
-    const c = cat[t.id], hot = used > 1 || (monthPace !== null && c?.track === "spending" && used > monthPace + 0.1);
+    const c = cat[t.id], back = c?.track === "payback", hot = !back && (used > 1 || (monthPace !== null && c?.track === "spending" && used > monthPace + 0.1));
     return el("a.plan-row", { href: `#/cat/${t.id}/${lastDone}`, title: `${c?.name}: spent ${money(t.spent)} of ${money(t.money)}` },
       el("span.plan-name", {}, c?.name || "?"),
       el("span.plan-track", {},
-        el("i", { class: used > 1 ? "over" : hot ? "warn" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }),
+        el("i", { class: used > 1 && !back ? "over" : hot ? "warn" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }),
         monthPace !== null && c?.track === "spending" ? el("b", { style: `left:${(monthPace * 100).toFixed(1)}%` }) : null),
       el("span.plan-amt.num", {}, money(t.spent), el("span.faint", {}, ` of ${money(t.money)}`)),
-      el("span.plan-pct.num", { class: used > 1 ? "neg" : null }, t.money > 0 ? `${Math.round(used * 100)}%` : "–"));
+      el("span.plan-pct.num", { class: used > 1 && !back ? "neg" : null }, t.money > 0 ? `${Math.round(used * 100)}%` : "–"));
   }));
   // Share: spending by group as a donut, with each group's categories listed under it.
   const groups = {};
