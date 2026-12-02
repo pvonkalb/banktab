@@ -645,11 +645,7 @@ async function renderDashboard(ym) {
       el("span.muted", {}, "Close it once everything has posted.")),
     el("a.btn.sm", { href: `#/month/${pending[0]}` }, "Go to month")) : null;
 
-  const stats = el("div.stats", {},
-    stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
-    stat("Left in budget", m.left),
-    stat("The bank", m.bank_total),
-    m.status === "open" ? stat("Left to assign", m.unassigned) : stat("Budgeted", m.budgeted));
+  const stats = monthStats(m);
 
   // Retired categories only show up while they still hold money or had activity this month.
   const cats = m.categories.filter((c) => !c.archived || c.balance || c.spent);
@@ -792,11 +788,7 @@ async function renderMonth(ym) {
       el("button.btn.sm", { onclick: () => closeMonthDialog(first) }, `Review & close ${ymLabel(first, true)}`));
   }
 
-  const stats = el("div.stats", {},
-    stat("Left this month", m.left),
-    stat("In the bank", m.bank_total),
-    stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
-    isOpen ? stat("Left to assign", m.unassigned, "of " + money(m.income) + " income") : stat("Budgeted", m.budgeted));
+  const stats = monthStats(m);
 
   // Category list grouped like the sheet.
   const groups = {};
@@ -836,6 +828,22 @@ async function renderMonth(ym) {
   txWrap.replaceChildren(...(txs.length ? txs.map((t) => txRow(t, { showCategory: true })) : [el("div.empty", {}, "Nothing logged yet this month.")]));
 }
 
+// The month's four numbers, the same words and order on Dashboard and Month:
+// Left this month · Spent · Bank · Left to assign (or Budgeted, once the month is closed).
+// Left to assign is income minus budgets. A small positive amount is a deliberate buffer, so it stays
+// neutral; only a negative amount (budgets add up to more than income) is flagged.
+function monthStats(m) {
+  const toAssign = m.unassigned >= 0
+    ? stat("Left to assign", m.unassigned, `of ${money(m.income)} income, not given to a category`)
+    : el("div.card.stat.stat-bad", {}, el("div.label", {}, "Left to assign"), el("div.value", {}, moneyEl(m.unassigned)),
+      el("div.small", { class: "neg" }, `Budgets add up to ${money(-m.unassigned)} more than income`));
+  return el("div.stats", {},
+    stat("Left this month", m.left),
+    stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
+    stat("Bank", m.bank_total, "saved up in all categories"),
+    m.status === "open" ? toAssign : stat("Budgeted", m.budgeted));
+}
+
 function stat(label, cents, sub) {
   return el("div.card.stat", {},
     el("div.label", {}, label),
@@ -872,6 +880,8 @@ function closeMonthDialog(ym) {
     const body = el("div.form", {},
       early ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {}, el("strong", {}, `${ymLabel(ym)} isn't over yet. `),
         `Closing now opens ${ymLabel(ymAdd(ym, 1))}, and anything you add from now on counts toward it. Late charges for ${ymLabel(ym, true)} can still go in if you reopen it.`)) : null,
+      s.left > 0 ? el("p.close-sum.good-text", {}, el("strong", {}, `${money(s.left)} left over`), ` in ${ymLabel(ym)}, kept in your categories' banks.`)
+        : s.left < 0 ? el("p.close-sum.warn-text", {}, el("strong", {}, `${money(-s.left)} over budget`), ` in ${ymLabel(ym)}, taken from your categories' banks.`) : null,
       el("p.muted", { style: "margin:0" }, `Closing locks ${ymLabel(ym)}: its entries and budgets can't be changed (you can reopen it if needed). These leftovers are already counted in each envelope's bank balance.`),
       el("div.table-wrap", {}, el("table.t", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Leftover"), el("th.r", {}, "Bank after"))),
@@ -915,7 +925,7 @@ async function renderCategory(id, ym) {
     el("div.stats", {},
       el("div.card.stat", {}, el("div.label", {}, "Budget this month"), isOpen ? budgetInput : el("div.value", {}, moneyEl(c.budget)),
         c.budget_from_bills ? el("div.small.faint", {}, "Set from your bills list") : null),
-      stat("Spent", c.spent, inNote(c) || null), stat("Left this month", c.left), stat("In the bank", c.balance)),
+      stat("Spent", c.spent, inNote(c) || null), stat("Left this month", c.left), stat("Bank", c.balance)),
     c.goal ? el("div.card.goals", { style: "margin-bottom:12px" }, goalBlock(c, "Savings goal")) : null,
     el("div.actions", { style: "margin-bottom:14px" },
       isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
