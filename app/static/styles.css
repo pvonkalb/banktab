@@ -623,3 +623,17 @@ a.cover:hover { text-decoration: underline; }
   .hist-table th, .hist-table td { padding: 7px 5px; }
   .hist-table th:first-child, .hist-table td:first-child { padding-left: 10px; }
 }
+
+/* Settings → Categories on a phone: each category is a small labeled card instead of a wide table */
+@media (max-width: 640px) {
+  .cat-settings thead { display: none; }
+  .cat-settings, .cat-settings tbody { display: block; }
+  .cat-settings tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 10px; padding: 12px; border-bottom: 1px solid var(--line); }
+  .cat-settings td { display: block; padding: 0; border: 0; text-align: left; }
+  .cat-settings td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 3px; }
+  .cat-settings td.cs-name, .cat-settings td.cs-acts { grid-column: 1 / -1; }
+  .cat-settings td .input { width: 100% !important; min-width: 0 !important; }
+  .cat-settings td.cs-acts .actions { justify-content: flex-end; }
+}
+.assign-eq > span.assign-result { display: flex; align-items: flex-end; gap: 14px; }
+@media (max-width: 640px) { table.cat-settings td { border: 0; } }

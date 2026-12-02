@@ -1908,7 +1908,9 @@ async function renderReports(params) {
   // "Uncategorized" holds old sheet rows that never counted toward any envelope (e.g. travel paid with points).
   data.rows = data.rows.filter((r) => cat[r.category_id]?.name !== "Uncategorized");
   const isSaved = (id) => !!cat[id]?.is_investment;
-  const spendOnly = (id) => !isSaved(id);
+  // Spent includes investment categories, the same as the Dashboard and Month pages (money sent to a
+  // Roth IRA left the month's pool to do its job). "Invested" below is the part of it that was invested.
+  const spendOnly = () => true;
   const tot = (a, b, key, pred = () => true) =>
     data.rows.reduce((acc, r) => acc + (r.ym >= a && r.ym <= b && pred(r.category_id) ? r[key] : 0), 0);
   // Compare the same stretch of months, one period (or one year) earlier.
@@ -1941,16 +1943,22 @@ async function renderReports(params) {
     return el("div.small", {}, el("span", { class: up ? "neg" : "pos-text" }, `${up ? "▲" : "▼"} ${Math.abs(c * 100).toFixed(0)}%`),
       el("span.faint", {}, ` ${label} (${money(before)})`));
   };
-  const tile = (label, cents, ...subs) => el("div.card.stat", {}, el("div.label", {}, label), el("div.value", {}, moneyEl(cents)), ...subs);
+  const tile = (label, cents, help, ...subs) => {
+    const [head, tip] = statHead(label, help);
+    return el("div.card.stat", {}, head, el("div.value", {}, moneyEl(cents)), ...subs, tip);
+  };
   const prevName = kind === "year" ? "vs last year" : kind === "quarter" ? "vs last quarter" : "vs last month";
   const stats = el("div.stats", {},
-    tile("Spent", spent, change(spent, prevSpent, prevName), kind !== "year" ? change(spent, lySpent, "vs a year ago") : null),
+    tile("Spent", spent, "Every purchase in this period, investments included (the same Spent as the Dashboard). Arrows compare it with the period before and the same period a year ago: ▲ means more was spent.",
+      change(spent, prevSpent, prevName), kind !== "year" ? change(spent, lySpent, "vs a year ago") : null),
     // Budget alone understates what was available: added money (bonuses, paybacks, gifts) gets spent too.
-    tile("Budgeted", budget, el("div.small.faint", {}, `+ ${money(added)} added (gifts, bonuses, paybacks)`)),
-    tile("Invested", saved, el("div.small.faint", {}, S.categories.filter((c) => c.is_investment).map((c) => c.name).join(", ") || "none marked in Settings")),
-    n > 1 ? tile("Avg per month", Math.round(spent / n), el("div.small.faint", {}, `spent, over ${n} months`))
+    tile("Budgeted", budget, "What the categories were given in this period. Money added on top (gifts, bonuses, paybacks) is shown under it, since that got spent too.",
+      el("div.small.faint", {}, `+ ${money(added)} added (gifts, bonuses, paybacks)`)),
+    tile("Invested", saved, "The part of Spent that went to categories marked as investments (Settings → Categories → Reports). It's counted in Spent too; this just shows how much of it was investing.",
+      el("div.small.faint", {}, (S.categories.filter((c) => c.is_investment).map((c) => c.name).join(", ") || "none marked in Settings") + " · part of Spent")),
+    n > 1 ? tile("Avg per month", Math.round(spent / n), "Spent divided by the number of finished months in this period.", el("div.small.faint", {}, `spent, over ${n} months`))
       : (() => { const top = list.filter((t) => !isSaved(t.id)).sort((a, b) => b.spent - a.spent)[0];
-          return tile(top ? `Most spent: ${cat[top.id]?.name}` : "Most spent", top ? top.spent : 0, el("div.small.faint", {}, "biggest category this month")); })());
+          return tile(top ? `Most spent: ${cat[top.id]?.name}` : "Most spent", top ? top.spent : 0, "The category that spent the most this month (investments not counted here).", el("div.small.faint", {}, "biggest category this month")); })());
 
   // Monthly bars: the 12 months ending with this period, months inside the period highlighted.
   const months = Array.from({ length: 12 }, (_, i) => ymAdd(chartStart, i));
@@ -2157,13 +2165,13 @@ async function settingsCategories(body) {
       render();
     };
     return el("tr", {},
-      el("td", {}, name),
-      el("td", {}, grp),
-      el("td", {}, track),
-      el("td.r", {}, budget, c.budget_from_bills ? el("div.small.faint", {}, "from bills") : null),
-      el("td", {}, el("label.check", { title: "Reports count money in this category as invested, not spent" },
+      el("td.cs-name", { "data-l": "Name" }, name),
+      el("td", { "data-l": "Group" }, grp),
+      el("td", { "data-l": "Track" }, track),
+      el("td.r", { "data-l": "Monthly" }, budget, c.budget_from_bills ? el("div.small.faint", {}, "from bills") : null),
+      el("td", { "data-l": "Reports" }, el("label.check", { title: "Reports also show this category's spending as invested (it still counts as spent)" },
         el("input", { type: "checkbox", checked: !!c.is_investment, onchange: (e) => save(c.id, { is_investment: e.target.checked }) }), "Investment")),
-      el("td", {}, el("div.actions", { style: "flex-wrap:nowrap;gap:4px" },
+      el("td.cs-acts", {}, el("div.actions", { style: "flex-wrap:nowrap;gap:4px" },
         c.archived ? null : el("button.icon-btn", { "aria-label": "Move up", disabled: i === 0, onclick: swap(i - 1) }, "↑"),
         c.archived ? null : el("button.icon-btn", { "aria-label": "Move down", disabled: i === arr.length - 1, onclick: swap(i + 1) }, "↓"),
         el("button.btn.sm", { onclick: () => c.archived ? save(c.id, { archived: false }) : confirmBox(`Retire ${c.name}?`, "It stops getting a budget in open and future months. Its history and bank balance stay. You can bring it back later.", "Retire", () => save(c.id, { archived: true })) }, c.archived ? "Restore" : "Retire"))));
@@ -2173,11 +2181,11 @@ async function settingsCategories(body) {
   const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal" });
   body.append(
     assignSummary(),
-    el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports count them as invested instead of spent."),
+    el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
     el("p.muted", {}, "Track sets how the dashboard judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
       el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan."),
-    el("div.card.table-wrap", {}, el("table.t", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th", {}, "Track"), el("th.r", {}, "Monthly"), el("th", { title: "Reports count it as invested, not spent" }, "Reports"), el("th", {}))),
+    el("div.card.table-wrap", {}, el("table.t.cat-settings", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th", {}, "Track"), el("th.r", {}, "Monthly"), el("th", { title: "Reports also show it as invested; it still counts as spent" }, "Reports"), el("th", {}))),
       el("tbody", {}, active.map(row)))),
     el("form.card.pad.actions", {
       style: "margin-top:12px;align-items:flex-end",
