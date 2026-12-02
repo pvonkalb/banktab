@@ -1921,7 +1921,7 @@ const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) 
 async function renderReports(params) {
   await loadState();
   const thisMonth = todayISO().slice(0, 7);
-  const kind = ["month", "quarter", "year"].includes(params.get("by")) ? params.get("by") : "year";
+  const kind = ["month", "quarter", "year"].includes(params.get("by")) ? params.get("by") : "month";  // opens on this month; Quarter and Year are a tap away
   let p = params.get("p") || periodOf(kind, thisMonth);
   if (!/^\d{4}(-Q[1-4]|-\d{2})?$/.test(p)) p = periodOf(kind, thisMonth);
   const [start, end] = periodRange(kind, p);
