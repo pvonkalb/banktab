@@ -1830,19 +1830,39 @@ async function renderBatch(params) {
     }, 450);
   }
 
+  let bigOk = "";
   async function save(btn) {
     const ready = [], problems = [];
     rows.forEach((r, i) => {
       r.tr.classList.remove("bad");
       if (!filled(r)) return;
       const cents = parseMoney(r.amount.value);
-      if (!cents || cents > MAX_CENTS || !r.cat.value) { problems.push(r); r.tr.classList.add("bad"); return; }
+      const why = !r.amount.value.trim() ? "needs an amount"
+        : cents === null ? `“${r.amount.value.trim()}” isn't an amount (like 12.50)`
+        : cents === 0 ? "needs an amount more than $0"
+        : Math.abs(cents) > MAX_CENTS ? `can be at most ${money(MAX_CENTS)}`
+        : !r.cat.value ? "needs a category" : null;
+      if (why) { problems.push({ r, i, why }); r.tr.classList.add("bad"); return; }
       const d = r.date.value || null;
       const ym = d && opens.includes(d.slice(0, 7)) ? d.slice(0, 7) : month.value;
       ready.push({ r, row: { ym, category_id: +r.cat.value, amount_cents: cents, description: r.desc.value.trim(), date: d } });
     });
-    if (problems.length) { (parseMoney(problems[0].amount.value) ? problems[0].cat : problems[0].amount).focus(); return toast(`${problems.length} row${problems.length > 1 ? "s need" : " needs"} an amount and a category`, true); }
+    if (problems.length) {
+      const p = problems[0];
+      (p.why === "needs a category" ? p.r.cat : p.r.amount).focus();
+      return toast(`Row ${p.i + 1} ${p.why}` + (problems.length > 1 ? ` (and ${problems.length - 1} more row${problems.length > 2 ? "s" : ""} marked in red)` : ""), true);
+    }
     if (!ready.length) return toast("Nothing to add yet", true);
+    // Same "are you sure?" as adding one entry: an extra zero is the easiest typo to make in a grid.
+    const big = ready.filter((x) => Math.abs(x.row.amount_cents) >= BIG_CENTS);
+    const bigKey = big.map((x) => x.row.amount_cents).join(",");
+    if (big.length && bigOk !== bigKey) {
+      big.forEach((x) => x.r.tr.classList.add("bad"));
+      confirmBox(`Save ${big.length === 1 ? money(Math.abs(big[0].row.amount_cents)) : big.length + " big amounts"}?`,
+        `${big.map((x) => `${x.row.description || "Row " + (rows.indexOf(x.r) + 1)}: ${money(Math.abs(x.row.amount_cents))}`).join(" · ")}. That's a lot for one entry. Check the zeros and the decimal point before saving.`,
+        big.length === 1 ? "Yes, save it" : "Yes, save them", () => { bigOk = bigKey; save(btn); });
+      return;
+    }
     btn.disabled = true;
     try {
       await api("POST", "/api/entries/batch", { rows: ready.map((x) => x.row) });
