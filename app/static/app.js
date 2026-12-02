@@ -1307,6 +1307,9 @@ async function renderEntryForm(params, editId) {
   // Everything is saved together (/api/moves/split), so a move can't end up half done.
   st.sources = [{ from: st.from, cents: null }];
   const coverCat = params.get("cover") && st.to ? S.summary.categories.find((c) => c.id === st.to) : null;
+  // The Cover link carries the shortfall from the screen it was tapped on, which may be stale (the other
+  // person may have logged or covered something since). Use the amount as it is now.
+  if (coverCat && !existing) amount.value = coverCat.left < 0 ? centsToInput(-coverCat.left) : "";
   // Order for picking a source: everyday spending first, bills next, saving buckets last (so covering an
   // overspend doesn't quietly raid savings), and within each, most money left this month first.
   const trackRank = { spending: 0, bill: 1, saving: 2 };
@@ -1408,7 +1411,11 @@ async function renderEntryForm(params, editId) {
         : `Its bank is ${money(coverCat.balance)} too, so moving money in brings it back.`),
       coverCat.balance >= 0 ? el("button.btn.sm", { type: "button", style: "margin-left:auto",
         onclick: () => (history.length > 1 ? history.back() : go("#/dash")) }, "Leave it, the bank covers it") : null) : null;
-    return [banner,
+    const covered = coverCat && coverCat.left >= 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
+      el("strong", {}, `${coverCat.name} isn't over anymore. `),
+      `It has ${money(coverCat.left)} left this month, so it may already have been covered (maybe from another device). Nothing needs moving.`),
+      el("button.btn.sm", { type: "button", style: "margin-left:auto", onclick: () => (history.length > 1 ? history.back() : go("#/dash")) }, "Go back")) : null;
+    return [banner, covered,
       el("div.field", {}, el("label", {}, "To"), catSelect(st.to, usable, (id) => { st.to = id; drawCats(); }, "Move money to")),
       el("div.field", {}, el("span.label-row", {}, "From"), ...rows, more, moveCheck)];
   }
@@ -1520,6 +1527,15 @@ async function renderEntryForm(params, editId) {
         confirmBox(`Save ${money(cents)}?`, "That's a big amount. Check the zeros and the decimal point before saving.",
           "Yes, save it", () => { st.bigOk = cents; submit(again); });
         return;
+      }
+      // Covering an overspend: check it's still over right before moving, in case someone else covered it meanwhile.
+      if (coverCat && !existing && st.kind === "move" && st.to === coverCat.id && st.coverOk !== cents) {
+        const now = (await api("GET", `/api/state?ym=${month.value}`)).summary.categories.find((c) => c.id === coverCat.id);
+        if (now && now.left >= 0) {
+          confirmBox(`${coverCat.name} is already covered`, `It has ${money(now.left)} left this month now, so someone may have covered it from another device. Move ${money(cents)} into it anyway?`,
+            "Yes, move it anyway", () => { st.coverOk = cents; submit(again); });
+          return;
+        }
       }
       saveBtn.disabled = true;
       await api(method, path, body);
@@ -2897,6 +2913,17 @@ async function render() {
 }
 
 window.addEventListener("hashchange", render);
+
+// Coming back to the app (a phone unlocked, a tab switched back to) after a while: redraw screens that
+// only show numbers, so they include what anyone else in the household logged meanwhile. Screens you
+// type into (Add, a statement review, Settings) are left alone so nothing half-typed is lost.
+let hiddenAt = 0;
+const REFRESHABLE = ["dash", "month", "cat", "reports", "trackers", "tracker", "search"];
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const route = (location.hash.replace(/^#\/?/, "") || "dash").split(/[/?]/)[0];
+  if (S && hiddenAt && Date.now() - hiddenAt > 30_000 && REFRESHABLE.includes(route) && !document.querySelector(".modal-bg")) render();
+});
 render();
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
