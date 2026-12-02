@@ -1169,7 +1169,7 @@ function txRow(t, { showCategory = false, showMonth = false } = {}) {
     class: locked ? "locked" : null,
     role: "button", tabindex: "0",
     onclick: () => locked ? toast(`${ymLabel(t.ym)} is closed`) : go(`#/edit/${t.id}`),
-    onkeydown: (e) => { if (e.key === "Enter") e.currentTarget.click(); },
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } },
   },
     el("div.d", {}, desc, t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
     el("div.a.num", { class: t.kind === "record" ? null : amt > 0 ? "pos" : null }, (amt > 0 && t.kind !== "record" ? "+" : "") + money(amt)),
@@ -1313,7 +1313,7 @@ async function renderEntryForm(params, editId) {
   });
   const desc = el("input.input", { list: "desc-list", placeholder: "e.g. costco", value: existing?.description || "", autocomplete: "off", maxlength: 200 });
   const notes = el("textarea.input", { placeholder: "Optional", maxlength: 1000 }, existing?.notes || "");
-  const date = el("input.input", { type: "date", value: existing ? (existing.date || "") : todayISO() });
+  const date = el("input.input", { type: "date", value: existing ? (existing.date || "") : todayISO(), "aria-label": "Date" });
   const defaultYm = () => {
     const want = (date.value || todayISO()).slice(0, 7);
     return opens.includes(want) ? want : (opens.includes(params.get("ym")) ? params.get("ym") : opens[opens.length - 1]);
@@ -1354,6 +1354,7 @@ async function renderEntryForm(params, editId) {
   function catChips(selected, onPick) {
     const chip = (c) => el("button.chip", {
       type: "button", class: selected === c.id ? "on" : null, "aria-pressed": selected === c.id,
+      "aria-label": balances[c.id] !== undefined ? `${c.name}, ${money(balances[c.id])} left` : c.name,
       onclick: () => onPick(c.id),
     }, c.name, balances[c.id] !== undefined ? el("span.bal.num", {}, money(balances[c.id])) : null);
     const top = existing ? [] : (frequent[st.kind] || []).map((id) => activeCats.find((c) => c.id === id)).filter(Boolean);
@@ -2329,9 +2330,9 @@ async function settingsCategories(body) {
         c.archived ? null : el("button.icon-btn", { "aria-label": "Move down", disabled: i === arr.length - 1, onclick: swap(i + 1) }, "↓"),
         el("button.btn.sm", { onclick: () => c.archived ? save(c.id, { archived: false }) : confirmBox(`Retire ${c.name}?`, "It stops getting a budget in open and future months. Its history and bank balance stay. You can bring it back later.", "Retire", () => save(c.id, { archived: true })) }, c.archived ? "Restore" : "Retire"))));
   };
-  const newName = el("input.input", { placeholder: "New category", maxlength: 60 });
-  const newGrp = el("select.input", {}, GROUPS.map((g) => el("option", { value: g }, g)));
-  const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal" });
+  const newName = el("input.input", { placeholder: "New category", maxlength: 60, "aria-label": "New category name" });
+  const newGrp = el("select.input", { "aria-label": "New category's group" }, GROUPS.map((g) => el("option", { value: g }, g)));
+  const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal", "aria-label": "New category's monthly budget" });
   body.append(
     assignSummary(),
     el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
