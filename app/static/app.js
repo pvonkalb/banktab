@@ -173,7 +173,10 @@ async function api(method, path, body, { once } = {}) {
   }
   if (r.status === 401 && !path.startsWith("/api/login")) {  // a wrong password or code is just an error message
     S = null;
-    if (!isPublicRoute()) renderLogin();
+    // The login ended mid-form (expired, or signed out from another device): keep what was typed so it's
+    // back on the form after logging in. Only in this browser tab (sessionStorage), and only for a day.
+    const kept = method !== "GET" && keepDraft();
+    if (!isPublicRoute()) renderLogin().then(() => kept && toast("Your login ended, so that wasn't saved. Log in again and what you typed will be back on the form."));
     throw new Error("Please log in");
   }
   const data = r.headers.get("content-type")?.includes("json") ? await r.json() : null;
@@ -302,6 +305,25 @@ function afterLogin() {
   if (!h || h === "#/" || /^#\/(login|signup|verify|forgot|reset|join)/.test(h)) location.hash = "#/dash";
   else render();
 }
+
+// Drafts: a form registers draftSaver while it's on screen; render() clears it on every page change.
+let draftSaver = null;
+const DRAFT = "banktab.draft";
+function keepDraft() {
+  if (!draftSaver) return false;
+  try { sessionStorage.setItem(DRAFT, JSON.stringify({ ...draftSaver(), hash: location.hash, at: Date.now() })); return true; }
+  catch { return false; }
+}
+function takeDraft() {  // the draft for this page, if there is one (used once)
+  try {
+    const d = JSON.parse(sessionStorage.getItem(DRAFT) || "null");
+    if (!d || d.hash !== location.hash || Date.now() - d.at > 86_400_000) return null;
+    sessionStorage.removeItem(DRAFT);
+    return d;
+  } catch { return null; }
+}
+const draftBanner = () => el("div.banner.info", { style: "margin:0 0 12px" }, el("div.grow", {},
+  el("strong", {}, "Your login ended before this was saved. "), "Here's what you typed: check it, then save."));
 
 async function renderLogin() {
   S = null;
@@ -1275,6 +1297,8 @@ async function renderEntryForm(params, editId) {
     tags: new Set(existing?.tag_ids || (params.get("tag") ? [+params.get("tag")] : [])),
     monthTouched: !!params.get("ym") || !!existing,
   };
+  const draft = takeDraft();
+  if (draft) Object.assign(st, { kind: draft.kind, cat: draft.cat, from: draft.from, to: draft.to, intent: draft.intent, tags: new Set(draft.tags || []) });
   if (existing?.kind === "move") {
     const other = await fetchMoveOther(existing);
     if (existing.amount_cents > 0) { st.from = existing.category_id; st.to = other?.category_id; }
@@ -1622,6 +1646,14 @@ async function renderEntryForm(params, editId) {
   }
   drawSeg(); drawCats(); drawIntent(); drawTags(); layout();
   if (!existing) amount.focus();
+  if (draft) {
+    amount.value = draft.amount ?? amount.value; desc.value = draft.desc ?? desc.value; notes.value = draft.notes ?? notes.value;
+    date.value = draft.date ?? date.value;
+    if (draft.ym && [...month.options].some((o) => o.value === draft.ym)) month.value = draft.ym;
+    $app.querySelector("form")?.before(draftBanner());
+  }
+  draftSaver = () => ({ kind: st.kind, cat: st.cat, from: st.sources?.[0]?.from ?? st.from, to: st.to, intent: st.intent, tags: [...st.tags],
+    amount: amount.value, desc: desc.value, notes: notes.value, date: date.value, ym: month.value });
 }
 
 async function fetchTx(id) {
@@ -1932,6 +1964,18 @@ async function renderBatch(params) {
       el("thead", {}, el("tr", {}, el("th", {}, "Description"), el("th", {}, "Amount"), el("th", {}, "Category"), el("th.opt", {}, "Date (optional)"), el("th", {}))),
       body)),
     el("div.actions.batch-foot", {}, el("span", {}, status, total), saveBtn)));
+  const draft = takeDraft();
+  if (draft?.rows?.length) {
+    if (opens.includes(draft.ym)) month.value = draft.ym;
+    draft.rows.forEach((d, i) => {
+      while (rows.length <= i) makeRow();
+      Object.assign(rows[i].desc, { value: d.desc }); rows[i].amount.value = d.amount; rows[i].cat.value = d.cat; rows[i].date.value = d.date;
+      rows[i].catAuto = false;
+    });
+    grow();
+    $app.querySelector("table.batch")?.closest(".card").before(draftBanner());
+  }
+  draftSaver = () => ({ ym: month.value, rows: rows.filter(filled).map((r) => ({ desc: r.desc.value, amount: r.amount.value, cat: r.cat.value, date: r.date.value })) });
   updateTotal();
   rows[0].desc.focus();
 }
@@ -2964,6 +3008,7 @@ async function renderStatement() {
 // ------------------------------------------------------------------ router
 
 async function render() {
+  draftSaver = null;
   const raw = location.hash.replace(/^#/, "") || "/dash";
   const [path, query = ""] = raw.split("?");
   const params = new URLSearchParams(query);
