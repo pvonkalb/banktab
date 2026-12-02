@@ -491,11 +491,40 @@ function statusLabel(st, pace) {
   if (pace >= 1 && st === "on") return "On budget";
   return STATUS[st]?.[1] || "";
 }
+// Drawn as small SVGs (24-unit grid) so they stay crisp and centered at any size.
+// Each entry: [path, filled?]. A zero-length path with a round cap draws a dot.
+const STATUS_SVG = {
+  on:        [["M12 12h0", false, 11]],
+  slow:      [["M12 5v14M6.5 13.5 12 19l5.5-5.5", false]],
+  saving:    [["M12 19V5M6.5 10.5 12 5l5.5 5.5", false]],
+  fast:      [["M12 4.5 20.5 19h-17z", true]],
+  over:      [["M12 5v8.5", false], ["M12 18.5h0", false, 4]],
+  over_bank: [["M6.5 6.5l11 11M17.5 6.5l-11 11", false]],
+  paid:      [["M5 12.5l4.5 4.5L19 7.5", false]],
+  part:      [["M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15z", false], ["M12 4.5v15a7.5 7.5 0 0 0 0-15z", true]],
+  due:       [["M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15z", false]],
+};
+function statusGlyph(key) {
+  const s = document.createElementNS(SVG_NS, "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("aria-hidden", "true");
+  for (const [d, filled, width] of STATUS_SVG[key]) {
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("fill", filled ? "currentColor" : "none");
+    p.setAttribute("stroke", "currentColor");
+    p.setAttribute("stroke-width", String(width || 2.8));
+    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-linejoin", "round");
+    s.append(p);
+  }
+  return s;
+}
 function statusIcon(c, pace) {
   const s = STATUS[c.status];
   if (!s) return el("span.st.s-none", { "aria-hidden": "true" });
   const label = statusLabel(c.status, pace);
-  return el("span.st." + s[2], { title: label, role: "img", "aria-label": label }, s[0]);
+  return el("span.st." + s[2], { title: label, role: "img", "aria-label": label }, statusGlyph(c.status));
 }
 // Money moved in/out or added this month, as a short note: "+$50.00 moved in".
 function inNote(c) {
@@ -516,7 +545,7 @@ function paceBar(c, pace, showToday) {
 function statusLegend(pace) {
   const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving"];
   return el("div.status-legend", { "aria-label": "What the icons mean" },
-    keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, STATUS[k][0]), statusLabel(k, pace))),
+    keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, statusGlyph(k)), statusLabel(k, pace))),
     pace > 0 && pace < 1 ? el("span", {}, el("span.today-key", { "aria-hidden": "true" }), "Today, on the Month bars") : null);
 }
 
