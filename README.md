@@ -30,12 +30,13 @@ a car repair.
 ```
 
 - **Left to assign** is income minus what you've given to categories. It doesn't have to be $0:
-  keeping a small buffer for mistakes is fine, and only a negative number is a problem. Set your
-  usual buffer and the app points out anything above it, with one tap to give the extra a job.
+  keeping a small buffer for mistakes is fine, and only a negative number is a problem. It's shown in
+  **Settings → Categories**, right where budgets are set, as *Income − Budgets = Left to assign*. Set your
+  usual buffer and anything above it is pointed out, with one tap to give the extra a job.
 - **Over in one category?** That's fine while its bank covers it. If the bank goes negative too,
   move money in from another category (Cover does it in two taps).
 - **Investing counts as spending.** A Roth IRA or brokerage contribution left the month's pool to
-  do its job, so it's spent, like the mortgage. Reports can still show it separately as invested.
+  do its job, so it's spent, like the mortgage, on every page. Reports also shows how much of it was invested.
 - **Closing a month** locks its entries and what each category had left, so changing next month's
   budget never rewrites history.
 
@@ -80,9 +81,13 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 - **Dashboard** with every envelope's budget, spending and balance in one table, and an icon for how each
   one stands: on pace, under pace, spending fast or over for everyday spending; paid or not yet for bills;
   saving for money you're putting aside. Spent always means purchases; moved or added money is shown separately.
-  On a phone it becomes a compact list: name and what's left, with spent and bank underneath.
+  A line at the top names anything over budget or spending fast and jumps to it. On a phone the table becomes
+  a compact list: name and what's left, with spent and bank underneath.
+- **Every number explains itself:** tap a label like Spent or Bank for one plain sentence on what it means,
+  and a short "How Banktab works" card walks a new household through the method.
 - **Month view** with a bar per category: a ▼ marks what it spent last month (something to beat), and a
-  line marks today, so a fill past it means spending faster than the month is going.
+  line marks today, so a fill past it means spending faster than the month is going. Bank tabs along the
+  top (∞ All, Needs, Fun…) show one group at a time, with a dot on any tab that needs a look.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
   and the monthly amount needed to get there on time.
 - **Reports** by month, quarter or year: each category's spending against what it had (budget plus
