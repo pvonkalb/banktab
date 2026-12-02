@@ -714,13 +714,18 @@ async function renderDashboard(ym) {
   // Red only where negative means trouble (left / bank); negative "spent" just means money was added.
   const cell = (cents, red = true) => el("td.r.num", { class: red && cents < 0 ? "neg" : null }, money(cents));
   // "Months saved" = bank ÷ monthly budget (the sheet's last column).
-  const monthsSaved = (c) => el("td.r.num.opt", {}, c.budget > 0 ? (c.balance / c.budget).toFixed(1) : "");
+  // Bank, with "2.8 mo" under it: how many months of this category's budget its bank holds.
+  const bankCell = (c) => {
+    const mo = c.budget > 0 && c.balance > 0 ? c.balance / c.budget : null;
+    return el("td.r.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance),
+      mo !== null ? el("div.cell-note", { title: `The bank holds about ${mo.toFixed(1)} months of ${c.name}'s ${money(c.budget)} budget` }, `${mo.toFixed(1)} mo`) : null);
+  };
 
   const body = [];
   for (const g of order) {
     const gc = groups[g];
     body.push(el("tr.grp", {}, el("td", {}, g), el("td.r.num.opt", {}, money(sum(gc, "budget"))),
-      cell(sum(gc, "spent"), false), el("td.r.num", { class: leftClass(sum(gc, "left"), sum(gc, "balance")) }, money(sum(gc, "left"))), cell(sum(gc, "balance")), el("td.opt", {})));
+      cell(sum(gc, "spent"), false), el("td.r.num", { class: leftClass(sum(gc, "left"), sum(gc, "balance")) }, money(sum(gc, "left"))), cell(sum(gc, "balance"))));
     for (const c of gc) {
       const note = inNote(c);
       body.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`) },
@@ -729,15 +734,15 @@ async function renderDashboard(ym) {
         cell(c.spent, false),
         el("td.r.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left),
           note ? el("div.cell-note", {}, note) : null, coverLink(c, m.ym) ? el("div", {}, coverLink(c, m.ym)) : null),
-        cell(c.balance), monthsSaved(c)));
+        bankCell(c)));
     }
   }
   const table = el("div.card.table-wrap.dash-table", {}, el("table.t.dash", {},
     el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r.opt", {}, "Budget"), el("th.r", {}, "Spent"),
-      el("th.r", {}, "Left"), el("th.r", {}, "Bank"), el("th.r.opt", { title: "Bank ÷ monthly budget" }, "Months"))),
+      el("th.r", {}, "Left"), el("th.r", { title: "Saved up in each category; “mo” = how many months of its budget that is" }, "Bank"))),
     el("tbody", {}, body),
     el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num.opt", {}, money(sum(cats, "budget"))),
-      cell(sum(cats, "spent"), false), el("td.r.num", { class: leftClass(sum(cats, "left"), sum(cats, "balance")) }, money(sum(cats, "left"))), cell(sum(cats, "balance")), el("td.opt", {})))));
+      cell(sum(cats, "spent"), false), el("td.r.num", { class: leftClass(sum(cats, "left"), sum(cats, "balance")) }, money(sum(cats, "left"))), cell(sum(cats, "balance"))))));
 
   // Phones get the same numbers as a compact list instead of a 4-column table (which needed
   // headers that scrolled away and wrapped every name): name + Left on top, Spent · Bank labeled below.
@@ -775,7 +780,7 @@ async function renderDashboard(ym) {
     monthHeader("#/dash", monthAction()),
     banner, stats, dueWrap, table, phoneList, goals,
     statusLegend(m.pace),
-    el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. Months = how many months of budget the bank holds.",
+    el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. “mo” under Bank = how many months of budget it holds.",
       withGoals.length ? null : " Saving up for something? Open a category and set a goal.")));
   if (m.status === "open") fillDueCard(dueWrap, m.ym).catch(() => {});
 }
@@ -915,6 +920,14 @@ async function renderMonth(ym) {
     drawTx();
   }
 
+  // Under pace mid-month: if spending keeps its current rate, about this much rolls into the bank.
+  // Only from a quarter of the way in, when the rate means something; rounded, since it's a projection.
+  function saveHint(c) {
+    if (c.status !== "slow" || c.track !== "spending" || m.pace < 0.25 || m.pace >= 1) return "";
+    const avail = c.budget + c.moved + c.added, keep = avail - c.spent / m.pace;
+    return keep >= 1000 ? ` · on track to save about ${money(Math.round(keep / 100) * 100)}` : "";
+  }
+
   function catRow(c) {
     const avail = c.budget + c.moved + c.added, note = inNote(c);
     return el("a.cat", { href: `#/cat/${c.id}/${m.ym}` },
@@ -922,7 +935,7 @@ async function renderMonth(ym) {
       el("div.left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
       paceBar(c, m.pace, true, m.ym),
       el("div.sub", {}, `${money(c.spent)} spent of ${money(avail)}`, note ? ` (${availSum(c)})` : "",
-        STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace)) : null),
+        STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace) + saveHint(c)) : null),
       el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
   }
 

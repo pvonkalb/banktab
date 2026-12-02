@@ -15,15 +15,40 @@
 
 <p align="center"><img src="docs/screenshots/dashboard.png" alt="Dashboard: every category's budget, spending, what's left this month and its running balance" width="900"></p>
 
+## The method
+
+Every month, your income is split across categories (envelopes). Spending comes out of them, and
+whatever a category doesn't spend stays in its **bank** for later: next month's groceries, a trip,
+a car repair.
+
+```
+  income ──▶  categories  ──▶  spent
+  $8,370      Groceries $760     $622.92
+              Gas       $220     $201.92      what's left in each one
+              Travel    $300       $0.00  ──▶ rolls into its bank, month after month
+              ...
+```
+
+- **Left to assign** is income minus what you've given to categories. It doesn't have to be $0:
+  keeping a small buffer for mistakes is fine, and only a negative number is a problem. Set your
+  usual buffer and the app points out anything above it, with one tap to give the extra a job.
+- **Over in one category?** That's fine while its bank covers it. If the bank goes negative too,
+  move money in from another category (Cover does it in two taps).
+- **Investing counts as spending.** A Roth IRA or brokerage contribution left the month's pool to
+  do its job, so it's spent, like the mortgage. Reports can still show it separately as invested.
+- **Closing a month** locks its entries and what each category had left, so changing next month's
+  budget never rewrites history.
+
+## Why it exists
+
 I built this to replace the Google Sheet my wife and I had budgeted with for four years. The
 sheet worked, but closing a month meant copying formulas and pasting values by hand, it was
 clumsy on a phone, and it couldn't answer simple questions like "what did we spend on food
-this quarter?". Banktab keeps the same method (zero-based envelopes with rollover) and makes
-the tedious parts one click. One server can host several households, each completely separate,
-so friends and family can have their own.
+this quarter?". Banktab keeps the same method and makes the tedious parts one click. One server
+can host several households, each completely separate, so friends and family can have their own.
 
-Each category is a *tab* in your household's *bank*: money goes into the tabs at the start of
-the month, and whatever's left in a tab stays there for later.
+Each category is a *tab* in your household's *bank*, like the tabs in a bank in an old fantasy
+MMO: money goes into the tabs at the start of the month, and whatever's left in a tab stays there.
 
 *Every screenshot here uses a made-up demo household. You can generate the same one with
 `python tools/demo.py`.*
@@ -133,7 +158,7 @@ Browser (plain JS, no build step)  ──HTTPS──▶  FastAPI  ──▶  dat
   envelope balance is the sum of (budget + moved in + added − spent) over all months up to now.
 - **Each month keeps its own copy of every budget**, copied from the defaults when the month opens.
   Changing a default updates open and future months only, which is what makes closing a month safe.
-- **The front end** is ~2,000 lines of plain JavaScript that builds the DOM with `textContent`
+- **The front end** is about 2,700 lines of plain JavaScript that builds the DOM with `textContent`
   only (never `innerHTML`), so nothing a user types can become markup.
 
 ## Security
@@ -155,7 +180,7 @@ Built to be exposed to the internet by someone who isn't a security expert:
   scripts, fonts, analytics or trackers.
 - CSV exports are **safe to open in Excel** (formula injection neutralized).
 - The Docker image runs as a **non-root user on a read-only filesystem** with no Linux capabilities.
-- CI runs the test suite (40+ tests, including cross-household isolation), `pip-audit` and a Docker build.
+- CI runs the test suite (70+ tests, including cross-household isolation), `pip-audit` and a Docker build.
 
 Found a problem? See [SECURITY.md](SECURITY.md).
 
