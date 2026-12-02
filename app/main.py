@@ -1065,9 +1065,7 @@ def _tx_out(rows):
     return out
 
 
-@app.get("/api/transactions")
-def transactions(ym: str | None = None, category_id: int | None = None, q: str | None = None,
-                 tag_id: int | None = None, user=Depends(current_user), conn=Depends(db)):
+def _tx_where(ym, category_id, q, tag_id):
     where, args = [], []
     if ym:
         where.append("t.ym = ?"); args.append(core.valid_ym(ym))
@@ -1079,8 +1077,29 @@ def transactions(ym: str | None = None, category_id: int | None = None, q: str |
         where.append("(t.description LIKE ? OR t.notes LIKE ?)"); args += [f"%{q}%", f"%{q}%"]
     if not where:
         raise HTTPException(400, "Pick a month, category, tag or search")
-    sql = TX_SELECT + " WHERE " + " AND ".join(where) + " ORDER BY t.ym DESC, t.sort DESC, t.id DESC LIMIT 2000"
+    return " AND ".join(where), args
+
+
+@app.get("/api/transactions")
+def transactions(ym: str | None = None, category_id: int | None = None, q: str | None = None,
+                 tag_id: int | None = None, user=Depends(current_user), conn=Depends(db)):
+    """The newest 2,000 matching entries. A tracker's list is never cut short: its page totals
+    every entry. For a search's true totals, see /api/transactions/totals."""
+    where, args = _tx_where(ym, category_id, q, tag_id)
+    limit = "" if tag_id and not q else " LIMIT 2000"
+    sql = TX_SELECT + " WHERE " + where + " ORDER BY t.ym DESC, t.sort DESC, t.id DESC" + limit
     return _tx_out(conn.execute(sql, args))
+
+
+@app.get("/api/transactions/totals")
+def transaction_totals(ym: str | None = None, category_id: int | None = None, q: str | None = None,
+                       tag_id: int | None = None, user=Depends(current_user), conn=Depends(db)):
+    """Count and spending over every match, however many there are (the list stops at 2,000)."""
+    where, args = _tx_where(ym, category_id, q, tag_id)
+    n, spent = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN t.kind='spend' THEN t.amount_cents END), 0) FROM transactions t WHERE " + where,
+        args).fetchone()
+    return {"count": n, "spent_cents": spent}
 
 
 class EntryIn(BaseModel):

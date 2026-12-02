@@ -642,3 +642,22 @@ def test_tracking_record_needs_a_tracker(client):
     assert client.patch(f"/api/entries/{rid}", headers=H, json={"amount_cents": 700}).status_code == 200
     r = client.post("/api/tags", headers=H, json={"name": "  trip "})
     assert r.status_code == 400 and "called Trip" in r.json()["detail"]
+
+
+def test_search_totals_count_every_match_and_trackers_list_everything(client):
+    """The list stops at 2,000 entries; the totals and a tracker's list don't."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    rows = [{"date": f"{ym}-03", "description": f"zzshop {i}", "amount_cents": 100 + i, "category_id": 1, "ym": ym} for i in range(2005)]
+    assert client.post("/api/import/commit", headers=H, json={"rows": rows}).status_code == 200
+    assert len(client.get("/api/transactions?q=zzshop").json()) == 2000
+    tot = client.get("/api/transactions/totals?q=zzshop").json()
+    assert tot == {"count": 2005, "spent_cents": sum(r["amount_cents"] for r in rows)}
+    tag = client.post("/api/tags", headers=H, json={"name": "Big"}).json()["id"]
+    first = client.get("/api/transactions?q=zzshop").json()
+    ids = {t["id"] for t in first} | {min(t["id"] for t in first) - k for k in range(1, 6)}
+    for i in ids:
+        assert client.patch(f"/api/entries/{i}", headers=H, json={"tag_ids": [tag]}).status_code == 200
+    listed = client.get(f"/api/transactions?tag_id={tag}").json()
+    assert len(listed) == 2005 and sum(t["amount_cents"] for t in listed) == tot["spent_cents"]
+    assert client.get("/api/transactions/totals").status_code == 400

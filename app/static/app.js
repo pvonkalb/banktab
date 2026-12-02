@@ -1618,9 +1618,11 @@ async function renderSearch(q) {
   const input = el("input.input", { type: "search", value: q, "aria-label": "Search", style: "flex:1" });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && input.value.trim()) go(`#/search/${encodeURIComponent(input.value.trim())}`); });
   $app.replaceChildren(shell("month", topBar("Search", `#/month`), el("div.actions", { style: "margin-bottom:12px" }, input), wrap));
-  const rows = await api("GET", `/api/transactions?q=${encodeURIComponent(q)}`);
-  const total = rows.filter((t) => t.kind === "spend").reduce((a, t) => a + t.amount_cents, 0);
-  wrap.before(el("p.muted.small", {}, `${rows.length}${rows.length === 2000 ? "+" : ""} entries · ${money(total)} spent`));
+  const qs = `q=${encodeURIComponent(q)}`;
+  // Totals come from the server over every match; the list itself shows the newest 2,000.
+  const [rows, tot] = await Promise.all([api("GET", `/api/transactions?${qs}`), api("GET", `/api/transactions/totals?${qs}`)]);
+  wrap.before(el("p.muted.small", {}, `${tot.count.toLocaleString()} entries · ${money(tot.spent_cents)} spent`,
+    tot.count > rows.length ? ` · showing the newest ${rows.length.toLocaleString()}` : ""));
   wrap.replaceChildren(...(rows.length ? rows.map((t) => txRow(t, { showCategory: true, showMonth: true })) : [el("div.empty", {}, "No matches.")]));
 }
 
