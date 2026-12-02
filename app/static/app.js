@@ -759,14 +759,29 @@ async function renderDashboard(ym) {
   // "Needs a look": over budgets and fast spenders, named, so they're seen before any scrolling.
   const overCats = m.categories.filter((c) => !c.archived && (c.status === "over" || c.status === "over_bank"));
   const fastCats = m.categories.filter((c) => !c.archived && c.status === "fast");
-  const jump = () => document.querySelector(matchMedia("(max-width: 639px)").matches ? ".dash-list" : ".dash-table")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  // "See ›" goes straight to the category that needs a look (red before amber, then spending fast) and
+  // flashes it; with several, each tap goes to the next one.
+  const flagged = [...overCats.filter((c) => c.status === "over_bank"), ...overCats.filter((c) => c.status === "over"), ...fastCats];
+  let jumpAt = 0;
+  const seeLabel = el("span.faint", {}, "See ›");
+  const jump = () => {
+    if (!flagged.length) return;
+    const c = flagged[jumpAt % flagged.length]; jumpAt++;
+    if (flagged.length > 1) seeLabel.textContent = `Next › (${(jumpAt - 1) % flagged.length + 1} of ${flagged.length})`;
+    const list = matchMedia("(max-width: 639px)").matches ? ".dash-list" : ".dash-table";
+    const row = document.querySelector(`${list} [data-cat="${c.id}"]`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    document.querySelectorAll(".flash").forEach((x) => x.classList.remove("flash"));
+    void row.offsetWidth; row.classList.add("flash");
+  };
   const attention = m.status === "open" && (overCats.length || fastCats.length) ? el("button.attention", { type: "button", onclick: jump },
     el("span.st." + (overCats.some((c) => c.status === "over_bank") ? "s-bad" : "s-warn"), { "aria-hidden": "true" }, statusGlyph(overCats.some((c) => c.status === "over_bank") ? "over_bank" : overCats.length ? "over" : "fast")),
     el("span.grow", {},
       overCats.length ? el("b", {}, `Over: ${overCats.map((c) => c.name).join(", ")}`) : null,
       overCats.length && fastCats.length ? " · " : null,
       fastCats.length ? `${fastCats.length} spending fast` : null),
-    el("span.faint", {}, "See ›")) : null;
+    seeLabel) : null;
 
   // Retired categories only show up while they still hold money or had activity this month.
   const cats = m.categories.filter((c) => !c.archived || c.balance || c.spent);
@@ -791,7 +806,7 @@ async function renderDashboard(ym) {
       cell(sum(gc, "spent"), false), el("td.r.num", { class: leftClass(sum(gc, "left"), sum(gc, "balance")) }, money(sum(gc, "left"))), cell(sum(gc, "balance"))));
     for (const c of gc) {
       const note = inNote(c);
-      body.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`) },
+      body.push(el("tr.click", { "data-cat": c.id, onclick: () => go(`#/cat/${c.id}/${m.ym}`) },
         el("td", {}, statusIcon(c, m.pace), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name)),
         el("td.r.num.opt", {}, money(c.budget)),
         cell(c.spent, false),
@@ -811,7 +826,7 @@ async function renderDashboard(ym) {
   // headers that scrolled away and wrapped every name): name + Left on top, Spent · Bank labeled below.
   const phoneRow = (c) => {
     const note = inNote(c), cover = coverLink(c, m.ym);
-    return el("a.dl-row", { href: `#/cat/${c.id}/${m.ym}` },
+    return el("a.dl-row", { href: `#/cat/${c.id}/${m.ym}`, "data-cat": c.id },
       el("div.dl-name", {}, statusIcon(c, m.pace), el("span", {}, c.name)),
       el("div.dl-left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
       el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(c.spent)), " · Bank ",
