@@ -468,6 +468,10 @@ ol.codes code { user-select: all; }
 .today-key { display: inline-block; width: 2px; height: 12px; background: var(--ink); opacity: .7; margin-right: 6px; vertical-align: -2px; border-radius: 1px; }
 /* progress bar: colors by status, plus a marker for today on spending buckets */
 .bar { position: relative; overflow: visible; }
+/* Last month's spending: a small ▼ sitting on top of the bar */
+.bar > u { position: absolute; top: -7px; width: 0; height: 0; margin-left: -4.5px; border-left: 4.5px solid transparent; border-right: 4.5px solid transparent; border-top: 6px solid var(--ink-2); }
+.bar > u.past { margin-left: -9px; }  /* last month spent more than this month has: pinned at the end */
+.last-key { display: inline-block; width: 0; height: 0; margin-right: 6px; vertical-align: middle; border-left: 4.5px solid transparent; border-right: 4.5px solid transparent; border-top: 6px solid var(--ink-2); }
 .bar::before { content: ""; position: absolute; inset: -7px 0; }  /* bigger hover target for the bar's explanation */
 .bar > b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .7; border-radius: 1px; }
 .bar.warn > i { background: color-mix(in srgb, var(--warn) 45%, var(--bad)); }  /* distinct from the gold accent */

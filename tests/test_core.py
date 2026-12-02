@@ -197,3 +197,14 @@ def test_validation(conn):
         core.add_move(conn, ym="2026-01", from_id=1, to_id=1, amount_cents=5)
     with pytest.raises(core.BudgetError):
         core.add_entry(conn, ym="2026-01", category_id=99, amount_cents=5)
+
+
+def test_prev_spent_is_last_months_purchases_only(conn):
+    core.ensure_months(conn, "2026-01")
+    core.ensure_months(conn, "2026-02")
+    core.add_entry(conn, ym="2026-01", category_id=2, amount_cents=4200)
+    core.add_entry(conn, ym="2026-01", category_id=2, amount_cents=1000, kind="add")   # not spending
+    core.add_move(conn, ym="2026-01", from_id=2, to_id=1, amount_cents=500)            # not spending
+    assert bal(conn, "2026-02", "Misc")["prev_spent"] == 4200
+    assert bal(conn, "2026-02", "Food")["prev_spent"] == 0
+    assert bal(conn, "2026-01", "Misc")["prev_spent"] is None   # December wasn't set up

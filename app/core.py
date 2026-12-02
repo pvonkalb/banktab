@@ -388,6 +388,8 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
     spent is purchases only ('spend' entries). Money moved between envelopes ('move') and money
     added ('add': gifts, refunds) are reported separately as moved / added, both positive = money in.
     left = budget + moved + added - spent, and balance sums that over every month up to `ym`.
+    prev_spent is the same category's purchases the month before (None if it wasn't in that month),
+    for the "last month" marker on the Month bars. Display only: it doesn't feed any total.
     """
     rows = conn.execute(
         """
@@ -409,12 +411,14 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
                COALESCE(cur.net, 0)    AS net,
                (SELECT COALESCE(sum(p.budget - p.net), 0) FROM per p
                  WHERE p.category_id = c.id AND p.ym <= :ym) AS balance,
-               cur.category_id IS NOT NULL AS in_month
+               cur.category_id IS NOT NULL AS in_month,
+               prv.spent AS prev_spent
         FROM categories c
         LEFT JOIN per cur ON cur.category_id = c.id AND cur.ym = :ym
+        LEFT JOIN per prv ON prv.category_id = c.id AND prv.ym = :prev
         ORDER BY c.archived, c.sort, c.name
         """,
-        {"ym": ym},
+        {"ym": ym, "prev": add_months(ym, -1)},
     ).fetchall()
     pace = month_pace(ym, today)
     # Categories whose bills due this month are all logged or skipped.

@@ -561,7 +561,14 @@ function coverLink(c, ym) {
     onclick: (e) => e.stopPropagation(), title: `Move money into ${c.name} to cover it` }, "Cover ›");
 }
 // Progress bar: share of this month's money (budget + moved/added) spent, with today's marker on spending buckets.
-function paceBar(c, pace, showToday) {
+function prevYm(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+}
+// Month bar: fill = spent of what the category had. Two markers:
+//   ▼ above the bar = what it spent last month (on this month's scale), to try to beat;
+//   | through the bar = today, on the current month's spending categories.
+function paceBar(c, pace, showToday, ym) {
   const avail = c.budget + c.moved + c.added;
   const pct = avail > 0 ? Math.min(100, Math.max(0, (c.spent / avail) * 100)) : (c.spent > 0 ? 100 : 0);
   // Gold is the normal fill (paid bills too: the ✓ icon already says paid); only trouble changes the color.
@@ -577,15 +584,30 @@ function paceBar(c, pace, showToday) {
   } else if (showToday && c.track === "spending" && pace >= 1) {
     tip += "\nNo today line: this month's days are over (it can still be open for late entries).";
   }
+  const prev = c.prev_spent, showPrev = ym && prev > 0 && avail > 0;
+  if (ym && prev !== null && prev !== undefined) {
+    const label = ymLabel(prevYm(ym)), diff = c.spent - prev, done = pace >= 1;
+    tip += `\n▼ Last month (${label}): spent ${money(prev)}` + (prev > avail ? `, more than this month's ${money(avail)}.` : ".");
+    tip += "\n" + (diff === 0 ? "Same as last month." : diff < 0
+      ? `${money(-diff)} less than last month${done ? "" : " so far"}.` : `${money(diff)} more than last month.`);
+  }
   return el("div.bar", { class: cls, title: tip },
     el("i", { style: `width:${pct.toFixed(1)}%` }),
+    showPrev ? el("u", { class: prev > avail ? "past" : null, style: `left:${Math.min(100, (prev / avail) * 100).toFixed(1)}%` }) : null,
     today ? el("b", { style: `left:${(pace * 100).toFixed(1)}%` }) : null);
 }
 function statusLegend(pace) {
   const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving"];
   return el("div.status-legend", { "aria-label": "What the icons mean" },
     keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, statusGlyph(k)), statusLabel(k, pace))),
-    pace > 0 && pace < 1 ? el("span", {}, el("span.today-key", { "aria-hidden": "true" }), "Today, on the Month bars") : null);
+  );
+}
+// Key for the Month page bars' two markers (the Dashboard has no bars, so it lives here).
+function barKey(pace) {
+  return el("div.status-legend.bar-key", {},
+    el("span", {}, el("span.last-key", { "aria-hidden": "true" }), "Last month's spending"),
+    pace > 0 && pace < 1 ? el("span", {}, el("span.today-key", { "aria-hidden": "true" }), "Today") : null,
+    matchMedia("(hover: hover)").matches ? el("span.faint", {}, "Hover a bar for details") : null);
 }
 
 // ------------------------------------------------------------------ savings goals
@@ -841,7 +863,7 @@ async function renderMonth(ym) {
     return el("a.cat", { href: `#/cat/${c.id}/${m.ym}` },
       el("div.name", {}, statusIcon(c, m.pace), c.name),
       el("div.left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
-      paceBar(c, m.pace, true),
+      paceBar(c, m.pace, true, m.ym),
       el("div.sub", {}, `${money(c.spent)} spent of ${money(avail)}`, note ? ` (${availSum(c)})` : "",
         STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace)) : null),
       el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
@@ -853,7 +875,7 @@ async function renderMonth(ym) {
   search.addEventListener("keydown", (e) => { if (e.key === "Enter" && search.value.trim()) go(`#/search/${encodeURIComponent(search.value.trim())}`); });
 
   $app.replaceChildren(shell("month",
-    header, banner, stats, ...lists,
+    header, banner, stats, barKey(m.pace), ...lists,
     el("div.section-h", {}, el("h2", {}, "Entries"), el("div.actions", {}, search, isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null)),
     txWrap));
 
