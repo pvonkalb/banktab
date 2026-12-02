@@ -642,6 +642,8 @@ def add_record(conn, *, amount_cents: int, description: str = "", notes: str = "
     """A tracking-only record (not part of any envelope), e.g. trip costs paid with points."""
     if amount_cents == 0:
         raise BudgetError("Amount can't be zero")
+    if source == "app" and not tag_ids:
+        raise BudgetError("Pick at least one tracker. A tracking-only record counts toward its trackers, so without one it would count toward nothing")
     date = _clean_date(date)
     if not date and year is None and source == "app":
         year = dt.date.today().year
@@ -668,6 +670,8 @@ def update_entry(conn, tx_id: int, **fields) -> None:
     row = get_tx(conn, tx_id)
     if row["ym"]:
         require_open(conn, row["ym"])
+    if row["kind"] == "record" and "tag_ids" in fields and not fields["tag_ids"]:
+        raise BudgetError("Pick at least one tracker. A tracking-only record counts toward its trackers, so without one it would count toward nothing")
     new_ym = fields.get("ym")
     if new_ym and new_ym != row["ym"]:
         if row["kind"] == "record":

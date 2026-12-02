@@ -630,3 +630,15 @@ def test_import_adds_as_many_rows_as_it_checks(client):
     r = client.post("/api/import/commit", headers=H, json={"rows": rows})
     assert r.status_code == 200 and r.json()["added"] == 2500
     assert client.post("/api/import/commit", headers=H, json={"rows": rows * 3}).status_code == 422
+
+
+def test_tracking_record_needs_a_tracker(client):
+    """A tracking-only record counts toward its trackers; with none it would count toward nothing."""
+    login(client)
+    assert client.post("/api/records", headers=H, json={"amount_cents": 500, "description": "orphan"}).status_code == 400
+    tag = client.post("/api/tags", headers=H, json={"name": "Trip"}).json()["id"]
+    rid = client.post("/api/records", headers=H, json={"amount_cents": 500, "tag_ids": [tag, tag]}).json()["id"]
+    assert client.patch(f"/api/entries/{rid}", headers=H, json={"tag_ids": []}).status_code == 400
+    assert client.patch(f"/api/entries/{rid}", headers=H, json={"amount_cents": 700}).status_code == 200
+    r = client.post("/api/tags", headers=H, json={"name": "  trip "})
+    assert r.status_code == 400 and "called Trip" in r.json()["detail"]

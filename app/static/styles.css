@@ -228,6 +228,8 @@ details.more[open] summary { margin-bottom: 12px; }
 .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
 .err { color: var(--bad); font-size: 14px; }
+.entry-actions .err { flex-basis: 100%; margin: 0; }
+.entry-actions .err:empty { display: none; }
 
 /* ---------- tables */
 .table-wrap { overflow-x: auto; }

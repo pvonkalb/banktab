@@ -1265,7 +1265,7 @@ async function renderEntryForm(params, editId) {
   month.addEventListener("change", () => (st.monthTouched = true));
   date.addEventListener("change", () => { if (!st.monthTouched) month.value = defaultYm(); });
   const reimbursed = el("input", { type: "checkbox", checked: existing?.reimbursed });
-  const err = el("p.err", {});
+  const err = el("p.err", { role: "alert" });
 
   const datalist = el("datalist", { id: "desc-list" });
   // Pick the category this description was last used with, unless the user already chose one.
@@ -1513,6 +1513,7 @@ async function renderEntryForm(params, editId) {
           path = "/api/moves/split"; Object.assign(body, { ym: month.value, to_id: st.to, sources: srcs });
         }
       } else if (st.kind === "record") {
+        if (!st.tags.size) { err.textContent = "Pick at least one tracker above. A tracking-only record counts toward its trackers, so without one it would count toward nothing."; extras.open = true; return; }
         Object.assign(body, { amount_cents: cents, description: desc.value, tag_ids: [...st.tags], reimbursed: reimbursed.checked });
         if (existing) { method = "PATCH"; path = `/api/entries/${existing.id}`; } else path = "/api/records";
       } else {
@@ -1567,8 +1568,9 @@ async function renderEntryForm(params, editId) {
       descField, datalist, catArea,
       el("div.row2", {}, el("div.field", {}, el("label", {}, "Date"), date), monthField),
       isRecord ? el("p.small.muted", { style: "margin:0" }, "Tracking-only records count toward trackers but not toward any envelope (e.g. something paid with points).") : null,
-      extras, err,
-      el("div.actions.entry-actions", {}, delBtn, againBtn, saveBtn))));
+      extras,
+      // The message sits inside the Save bar, which stays on screen on phones, so a refused Save always says why.
+      el("div.actions.entry-actions", {}, err, delBtn, againBtn, saveBtn))));
   if (existing?.kind === "move" && existing.description) desc.value = existing.description;
   // An entry in a closed month is shown read-only, with the way to change it, instead of a Save that fails.
   if (existing?.ym && monthStatus(existing.ym) === "closed") {

@@ -1585,8 +1585,9 @@ def _tag_name(conn, name: str, tid: int | None = None) -> str:
     name = name.strip()
     if not name:
         raise core.BudgetError("Give the tracker a name")
-    if conn.execute("SELECT 1 FROM tags WHERE lower(name)=lower(?) AND id IS NOT ?", (name, tid)).fetchone():
-        raise core.BudgetError(f"There's already a tracker called {name}")
+    same = conn.execute("SELECT name FROM tags WHERE lower(name)=lower(?) AND id IS NOT ?", (name, tid)).fetchone()
+    if same:
+        raise core.BudgetError(f"There's already a tracker called {same[0]}")
     return name
 
 
