@@ -853,26 +853,35 @@ async function skipBill(b, ym, skip) {
 
 function logBillDialog(b, ym) {
   const amount = el("input.input.num", { value: centsToInput(b.amount_cents), inputmode: "decimal", required: true });
-  const date = el("input.input", { type: "date", value: b.due_date, min: `${ym}-01`, max: `${ym}-31` });
+  const lastDay = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate();  // 30 for November, 28/29 for February
+  const date = el("input.input", { type: "date", value: b.due_date, min: `${ym}-01`, max: `${ym}-${lastDay}` });
   const cat = el("select.input", { required: true }, el("option", { value: "" }, "Pick a category"),
     S.categories.filter((c) => !c.archived).map((c) => el("option", { value: c.id }, c.name)));
   cat.value = b.category_id ?? "";
+  const btn = el("button.btn.primary", { type: "submit" }, "Log it");
   const close = modal(`Log ${b.name}`, el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
       const v = parseMoney(amount.value);
       if (v === null || v <= 0) return toast("Enter the amount you paid", true);
+      if (v > MAX_CENTS) return toast(`Amounts can be at most ${money(MAX_CENTS)}`, true);
       if (!cat.value) return toast("Pick a category", true);
-      try {
-        await api("POST", `/api/bills/${b.id}/log`, { ym, amount_cents: v, date: date.value || null, category_id: +cat.value });
-        close(); toast(`${b.name} logged`); render();
-      } catch (x) { toast(x.message, true); }
+      if (date.value && date.value.slice(0, 7) !== ym) return toast(`Pick a date in ${ymLabel(ym)}`, true);
+      const send = async () => {
+        btn.disabled = true;
+        try {
+          await api("POST", `/api/bills/${b.id}/log`, { ym, amount_cents: v, date: date.value || null, category_id: +cat.value });
+          close(); toast(`${b.name} logged`); render();
+        } catch (x) { toast(x.message, true); btn.disabled = false; }
+      };
+      if (v >= BIG_CENTS && v !== b.amount_cents) return confirmBox(`Log ${money(v)}?`, `That's a lot more than usual for ${b.name}. Check the zeros and the decimal point.`, "Yes, log it", send);
+      send();
     },
   },
     el("p.muted", { style: "margin:0" }, "Adds it as spending in ", el("strong", {}, ymLabel(ym)), ". Change the amount if this month's bill was different."),
     el("div.row2", {}, el("div.field", {}, el("label", {}, "Amount"), amount), el("div.field", {}, el("label", {}, "Date"), date)),
     el("div.field", {}, el("label", {}, "Category"), cat),
-    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), el("button.btn.primary", { type: "submit" }, "Log it"))));
+    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), btn)));
   amount.select();
 }
 
@@ -2314,12 +2323,18 @@ function billDialog(b) {
       if (!name.value.trim() || v === null || v < 0) return toast("Enter a name and amount", true);
       const day = dueDay.value ? +dueDay.value : null;
       if (day !== null && !(day >= 1 && day <= 31)) return toast("Due day is 1 to 31", true);
+      if (v > MAX_CENTS) return toast(`Amounts can be at most ${money(MAX_CENTS)}`, true);
       const payload = { name: name.value, amount_cents: v, frequency: freq.value, renews: renews.value, category_id: cat.value ? +cat.value : null, notes: notes.value, active: active.checked,
         due_day: day, due_month: freq.value !== "monthly" && dueMonth.value ? +dueMonth.value : null };
-      try {
-        if (b) await api("PUT", `/api/bills/${b.id}`, payload); else await api("POST", "/api/bills", payload);
-        close(); toast("Saved"); render();
-      } catch (x) { toast(x.message, true); }
+      const send = async () => {
+        try {
+          if (b) await api("PUT", `/api/bills/${b.id}`, payload); else await api("POST", "/api/bills", payload);
+          close(); toast("Saved"); render();
+        } catch (x) { toast(x.message, true); }
+      };
+      // A bill's amount can set its category's budget, so an extra zero here changes the budget too.
+      if (v >= BIG_CENTS && v !== b?.amount_cents) return confirmBox(`Save ${money(v)} ${freq.value}?`, "That's a big bill. Check the zeros and the decimal point; it can set this category's budget.", "Yes, save it", send);
+      send();
     },
   },
     el("div.field", {}, el("label", {}, "Name"), name),
