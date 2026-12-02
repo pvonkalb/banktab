@@ -4,6 +4,9 @@
 const $app = document.getElementById("app");
 const $toast = document.getElementById("toast");
 const GROUPS = ["Needs", "Fun", "Investing - Long", "Investing - Short"];
+// Month page bank tabs: a symbol and a short name per group.
+const GROUP_GLYPH = { All: "∞", Needs: "⌂", Fun: "★", "Investing - Long": "▲", "Investing - Short": "◆", Other: "■", Retired: "○" };
+const GROUP_SHORT = { "Investing - Long": "Long", "Investing - Short": "Short" };
 const INTENTS = [["want", "Want"], ["need", "Need"], ["necessity", "Necessity"], ["impulse", "Impulse"]];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -872,14 +875,42 @@ async function renderMonth(ym) {
   const groups = {};
   for (const c of m.categories) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
   const order = [...GROUPS, "Other", "Retired"].filter((g) => groups[g]);
+  const blocks = {};
   const lists = order.map((g) => {
     const cats = groups[g];
     const left = cats.reduce((a, c) => a + c.left, 0);
-    return [
+    return (blocks[g] = el("div.grp-block", {},
       el("div.group-h", {}, el("span", {}, g), el("span.num", {}, money(left) + " left")),
-      el("div.card.cat-list", {}, cats.map(catRow)),
-    ];
+      el("div.card.cat-list", {}, cats.map(catRow))));
   });
+
+  // Bank tabs: one per group plus ∞ All, like the tabs along the top of a bank. A tab only hides
+  // other groups (and their entries) from view; no total changes. Each device remembers the last tab.
+  let tab = "All";
+  try { tab = localStorage.getItem("banktab.monthTab") || "All"; } catch { /* private mode etc. */ }
+  if (tab !== "All" && !groups[tab]) tab = "All";
+  const tabBtns = {};
+  const attention = (cats) => cats.some((c) => c.status === "over_bank") ? "bad" : cats.some((c) => c.status === "over" || c.status === "fast") ? "warn" : null;
+  const tabDef = (name, cats) => {
+    const left = cats.reduce((a, c) => a + c.left, 0), dot = attention(cats);
+    const b = el("button.btab", { type: "button", role: "tab", title: `${name}: ${money(left)} left` + (dot ? (dot === "bad" ? " · something is over with a negative bank" : " · something is spending fast or over") : ""),
+      onclick: () => pickTab(name) },
+      el("span.btab-ic", { "aria-hidden": "true" }, GROUP_GLYPH[name] || "■"),
+      el("span.btab-nm", {}, GROUP_SHORT[name] || name),
+      el("span.btab-lf.num", { class: left < 0 ? "neg" : null }, money(left)),
+      dot ? el("span.btab-dot", { class: dot }) : null);
+    return (tabBtns[name] = b);
+  };
+  const tabBar = order.length > 1 ? el("div.btabs", { role: "tablist", "aria-label": "Category groups" },
+    tabDef("All", order.flatMap((g) => groups[g])), order.map((g) => tabDef(g, groups[g]))) : null;
+  function pickTab(name) {
+    tab = name;
+    try { localStorage.setItem("banktab.monthTab", name); } catch { /* fine */ }
+    for (const [g, b] of Object.entries(blocks)) b.hidden = name !== "All" && g !== name;
+    for (const [n, b] of Object.entries(tabBtns)) { b.classList.toggle("on", n === name); b.setAttribute("aria-selected", n === name); }
+    entriesH.replaceChildren("Entries", name === "All" ? "" : el("span.entries-tab", {}, ` · ${name}`));
+    drawTx();
+  }
 
   function catRow(c) {
     const avail = c.budget + c.moved + c.added, note = inNote(c);
@@ -894,16 +925,26 @@ async function renderMonth(ym) {
 
   // Entries for the month.
   const txWrap = el("div.card.tx-list", {}, el("div.empty", {}, "Loading…"));
+  const entriesH = el("h2", {}, "Entries");
   const search = el("input.input", { type: "search", placeholder: "Search all entries", "aria-label": "Search all entries", style: "max-width:260px" });
   search.addEventListener("keydown", (e) => { if (e.key === "Enter" && search.value.trim()) go(`#/search/${encodeURIComponent(search.value.trim())}`); });
 
   $app.replaceChildren(shell("month",
-    header, banner, stats, barKey(m.pace), ...lists,
-    el("div.section-h", {}, el("h2", {}, "Entries"), el("div.actions", {}, search, isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null)),
+    header, banner, stats, barKey(m.pace), tabBar, ...lists,
+    el("div.section-h", {}, entriesH, el("div.actions", {}, search, isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null)),
     txWrap));
 
-  const txs = await api("GET", `/api/transactions?ym=${m.ym}`);
-  txWrap.replaceChildren(...(txs.length ? txs.map((t) => txRow(t, { showCategory: true })) : [el("div.empty", {}, "Nothing logged yet this month.")]));
+  let txs = null;
+  function drawTx() {
+    if (!txs) return;
+    const ids = tab === "All" ? null : new Set(groups[tab].map((c) => c.id));
+    const shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
+    txWrap.replaceChildren(...(shown.length ? shown.map((t) => txRow(t, { showCategory: true }))
+      : [el("div.empty", {}, ids ? `Nothing logged in ${tab} yet this month.` : "Nothing logged yet this month.")]));
+  }
+  pickTab(tab);
+  txs = await api("GET", `/api/transactions?ym=${m.ym}`);
+  drawTx();
 }
 
 // The month's four numbers, the same words and order on Dashboard and Month:
