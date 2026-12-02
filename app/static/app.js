@@ -969,25 +969,40 @@ async function renderMonth(ym) {
 // Left to assign is income minus budgets. A small positive amount is a deliberate buffer, so it stays
 // neutral; only a negative amount (budgets add up to more than income) is flagged.
 function monthStats(m) {
-  // Left to assign is a deliberate buffer. With a buffer set (Settings → Household), anything above it
-  // gets a gentle nudge; "Give it a job" adds some of it to one category's budget for this month.
-  const buffer = S.household.buffer_cents || 0, extra = m.unassigned - buffer;
-  const job = m.status === "open" && m.unassigned > 0
-    ? el("button.link-btn.job-btn", { type: "button", onclick: () => assignDialog(m) }, "Give it a job ›") : null;
-  const [taHead, taTip] = statHead("Left to assign");
-  const toAssign = m.unassigned < 0
-    ? el("div.card.stat.stat-bad", {}, taHead, el("div.value", {}, moneyEl(m.unassigned)),
-      el("div.small", { class: "neg" }, `Budgets add up to ${money(-m.unassigned)} more than income`), taTip)
-    : el("div.card.stat", { class: buffer && extra > 0 ? "stat-nudge" : null },
-      taHead, el("div.value", {}, moneyEl(m.unassigned)),
-      el("div.small.faint", {}, buffer && extra > 0 ? `${money(extra)} more than your ${money(buffer)} buffer`
-        : buffer ? `within your ${money(buffer)} buffer` : `of ${money(m.income)} income, not given to a category`),
-      job, taTip);
-  return el("div.stats", {},
+  const over = m.status === "open" && m.unassigned < 0
+    ? el("div.banner.warn", {}, el("div.grow", {},
+        el("strong", {}, `Budgets add up to ${money(-m.unassigned)} more than income. `),
+        "Lower a category's monthly budget, or add the income, so every dollar you budget is one you have."),
+        el("a.btn.sm", { href: "#/settings?tab=categories" }, "Fix in Settings")) : null;
+  return el("div", {}, over, el("div.stats", {},
     stat("Left this month", m.left),
     stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
     stat("Bank", m.bank_total, "saved up in all categories"),
-    m.status === "open" ? toAssign : stat("Budgeted", m.budgeted));
+    stat("Budgeted", m.budgeted, "given to categories this month")));
+}
+
+// Settings → Categories: income minus what the categories get = Left to assign, right where the
+// budgets are set. A small buffer is fine; above the household's buffer it's pointed out, and
+// "Give it a job" adds some of it to one category for this month only.
+function assignSummary() {
+  const m = S.summary, buffer = S.household.buffer_cents || 0, extra = m.unassigned - buffer;
+  const defaults = S.categories.filter((c) => !c.archived).reduce((a, c) => a + c.default_budget_cents, 0);
+  const tone = m.unassigned < 0 ? "neg" : null;
+  return el("div.card.pad.assign-sum", { class: m.unassigned >= 0 && buffer && extra > 0 ? "stat-nudge" : null },
+    el("div.assign-eq", {},
+      el("span", {}, el("span.small.faint", {}, "Income"), el("b.num", {}, money(m.income))),
+      el("span.op", {}, "−"),
+      el("span", {}, el("span.small.faint", {}, `Budgets (${ymLabel(m.ym)})`), el("b.num", {}, money(m.budgeted))),
+      el("span.op", {}, "="),
+      el("span", {}, el("span.small.faint", {}, "Left to assign"), el("b.num.big", { class: tone }, money(m.unassigned)))),
+    el("p.small", { class: tone || "faint", style: "margin:8px 0 0" },
+      m.unassigned < 0 ? `Budgets add up to ${money(-m.unassigned)} more than income. Lower a budget below, or add income in Settings → Income.`
+        : buffer && extra > 0 ? `${money(extra)} more than your ${money(buffer)} buffer. Raise a category's budget below, or give it a job for this month only.`
+        : buffer ? `Within your ${money(buffer)} buffer. A little unassigned money covers mistakes; only below $0 is a problem.`
+        : "Income not given to a category yet. A small buffer for mistakes is fine; only below $0 is a problem. Set your usual buffer in Settings → Household."),
+    defaults !== m.budgeted ? el("p.small.faint", { style: "margin:4px 0 0" },
+      `The monthly budgets below add up to ${money(defaults)}; ${ymLabel(m.ym)} has ${money(m.budgeted)} because some categories were changed for that month only.`) : null,
+    m.status === "open" && m.unassigned > 0 ? el("button.link-btn.job-btn", { type: "button", onclick: () => assignDialog(m) }, "Give it a job (this month only) ›") : null);
 }
 
 // "Give it a job": raise one category's budget for this month out of Left to assign.
@@ -1050,7 +1065,7 @@ const STAT_HELP = {
   "Spent": "Purchases this month. Moving money between categories isn't spending, so it doesn't count here.",
   "Bank": "Everything your categories have saved up over all months. Whatever a category doesn't spend rolls in here and stays for later.",
   "Left to assign": "Income that isn't in any category yet. Keeping a small buffer for mistakes is fine; only below $0 is a problem (that means budgets add up to more than income).",
-  "Budgeted": "Everything given to categories this month.",
+  "Budgeted": "Everything given to categories this month. What's left of your income after that (Left to assign) is shown in Settings → Categories, where budgets are set.",
 };
 function statHead(label, help = STAT_HELP[label]) {
   if (!help) return [el("div.label", {}, label), null];
@@ -2155,7 +2170,8 @@ async function settingsCategories(body) {
   const newGrp = el("select.input", {}, GROUPS.map((g) => el("option", { value: g }, g)));
   const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal" });
   body.append(
-    el("p.muted", { style: "margin-top:0" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports count them as invested instead of spent."),
+    assignSummary(),
+    el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports count them as invested instead of spent."),
     el("p.muted", {}, "Track sets how the dashboard judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
       el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan."),
     el("div.card.table-wrap", {}, el("table.t", {},

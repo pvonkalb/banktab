@@ -607,3 +607,9 @@ a.cover:hover { text-decoration: underline; }
 .intro-list b { color: var(--ink); }
 .intro-again { font-size: 12px; margin: 0 0 8px; }
 .stats { align-items: start; }
+/* Settings → Categories: Income − Budgets = Left to assign */
+.assign-eq { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 14px; }
+.assign-eq > span:not(.op) { display: grid; gap: 2px; }
+.assign-eq b { font-size: 17px; }
+.assign-eq b.big { font-size: 22px; }
+.assign-eq .op { font-size: 18px; color: var(--ink-3); padding-bottom: 2px; }
