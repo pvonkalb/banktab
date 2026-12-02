@@ -353,7 +353,8 @@ def category_status(*, track: str, available: int, spent: int, left: int, balanc
 
     available = budget + money moved in or added; left = available - spent.
     over / over_bank (its bank is negative too) apply to every bucket. Then by track:
-    spending -> fast / on / slow against the month's pace; bill -> paid / part / due; saving -> saving.
+    spending -> fast / on / slow against the month's pace; bill -> paid / part / due (part becomes slow,
+    "under budget", once the month is over); saving -> saving.
     A bill bucket is paid once 90% of its money is used, or when every bill on the bills list that is
     due this month has been logged or skipped (bills_done), so a bill that came in low still counts.
     none = nothing budgeted and nothing spent.
@@ -366,7 +367,13 @@ def category_status(*, track: str, available: int, spent: int, left: int, balanc
         return "none"
     used = spent / available
     if track == "bill":
-        return "paid" if used >= BILL_PAID or bills_done else "part" if spent > 0 else "due"
+        if used >= BILL_PAID or bills_done:
+            return "paid"
+        if spent > 0:
+            # "Partly paid" only means something while the month is running; once it's over,
+            # a bill bucket that used less than its budget simply came in under budget.
+            return "slow" if pace >= 1 else "part"
+        return "due"
     if used > pace + PACE_SLACK:
         return "fast"
     if used < pace - PACE_SLACK:

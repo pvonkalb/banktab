@@ -502,6 +502,7 @@ const TRACKS = [["spending", "Spending"], ["bill", "Bill"], ["saving", "Saving"]
 function statusLabel(st, pace) {
   if (pace >= 1 && st === "slow") return "Under budget";   // a finished month has no "pace"
   if (pace >= 1 && st === "on") return "On budget";
+  if (pace >= 1 && st === "due") return "Not paid";
   return STATUS[st]?.[1] || "";
 }
 // Drawn as small SVGs (24-unit grid) so they stay crisp and centered at any size.
@@ -556,7 +557,8 @@ function coverLink(c, ym) {
 function paceBar(c, pace, showToday) {
   const avail = c.budget + c.moved + c.added;
   const pct = avail > 0 ? Math.min(100, Math.max(0, (c.spent / avail) * 100)) : (c.spent > 0 ? 100 : 0);
-  const cls = { fast: "warn", over: "warn", over_bank: "over", paid: "done-quiet", saving: "save" }[c.status] || null;
+  // Gold is the normal fill (paid bills too: the ✓ icon already says paid); only trouble changes the color.
+  const cls = { fast: "warn", over: "warn", over_bank: "over", saving: "save" }[c.status] || null;
   return el("div.bar", { class: cls },
     el("i", { style: `width:${pct.toFixed(1)}%` }),
     showToday && c.track === "spending" && pace > 0 && pace < 1 ? el("b", { style: `left:${(pace * 100).toFixed(1)}%`, title: "Today" }) : null);

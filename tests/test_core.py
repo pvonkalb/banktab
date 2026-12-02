@@ -94,6 +94,7 @@ def test_month_pace():
     ("spending", 0, 0, 0, 0.5, "none"),
     ("bill", 26500, 26200, 100, 0.7, "paid"),           # bills vary: 90% or more counts as paid
     ("bill", 24000, 21252, 100, 0.7, "part"),
+    ("bill", 24000, 21252, 100, 1.0, "slow"),           # month over: under budget, not "partly paid"
     ("bill", 24000, 0, 100, 0.7, "due"),
     ("bill", 24000, 25000, -1000, 0.7, "over_bank"),
     ("saving", 30000, 0, 150000, 0.7, "saving"),
