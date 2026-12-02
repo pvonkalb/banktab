@@ -1070,34 +1070,47 @@ async function renderEntryForm(params, editId) {
     return sel;
   }
   const sourcesTotal = () => st.sources.reduce((a, x) => a + (x.cents || 0), 0);
-  // Live check under the From rows. It names the actual problem (missing category, too big, doesn't add up)
-  // and says when a source will drop below zero this month, which is allowed but worth knowing.
+  // Live check under the From rows. Each line has a color and icon that say what it means:
+  //   red ✕  = can't save yet, fix this (and the field at fault gets a red outline)
+  //   amber ! = it will save, but heads-up (a category drops below zero this month)
+  //   green ✓ = the amounts add up
   function drawCheck() {
+    for (const x of st.sources) { x.sel?.classList.remove("is-bad", "is-warn"); x.amt?.classList.remove("is-bad"); }
+    amount.classList.remove("is-bad");
     if (st.kind !== "move" || existing) { moveCheck.replaceChildren(); return; }
     const total = parseMoney(amount.value) || 0, many = st.sources.length > 1;
-    const lines = [], warn = [];
-    const unpicked = st.sources.filter((x) => !x.from).length;
-    if (total > MAX_CENTS || (many && st.sources.some((x) => (x.cents || 0) > MAX_CENTS)))
-      warn.push(`Amounts can be at most ${money(MAX_CENTS)}.`);
-    if (unpicked) warn.push(unpicked === 1 && !many ? "Pick a category to take the money from."
-      : `${unpicked} row${unpicked > 1 ? "s" : ""} still need${unpicked > 1 ? "" : "s"} a category.`);
-    let ok = total > 0 && !warn.length;
-    if (many) {
-      const diff = total - sourcesTotal();
-      if (diff !== 0 || total <= 0) ok = false;
-      lines.push(`${money(sourcesTotal())} of ${money(total)} covered · ` +
-        (diff === 0 && total > 0 ? "adds up" : diff > 0 ? `${money(diff)} still to pick` : `${money(-diff)} too much`));
+    const bad = [], warn = [], good = [];
+    const flag = (node, cls = "is-bad") => node?.classList.add(cls);
+    const tooBig = st.sources.filter((x) => many && (x.cents || 0) > MAX_CENTS);
+    if (total > MAX_CENTS || tooBig.length) {
+      bad.push(`Too big: amounts can be at most ${money(MAX_CENTS)}.`);
+      if (total > MAX_CENTS) flag(amount);
+      tooBig.forEach((x) => flag(x.amt));
     }
-    const notes = [];
+    const unpicked = st.sources.filter((x) => !x.from);
+    if (unpicked.length && (total > 0 || many)) {  // a blank form shouldn't open already in red
+      bad.push(unpicked.length === 1 && !many ? "Pick a category to take the money from."
+        : `${unpicked.length} row${unpicked.length > 1 ? "s" : ""} still need${unpicked.length > 1 ? "" : "s"} a category.`);
+      unpicked.forEach((x) => flag(x.sel));
+    }
+    if (many) {
+      const diff = total - sourcesTotal(), head = `${money(sourcesTotal())} of ${money(total)} covered · `;
+      if (diff === 0 && total > 0) good.push(head + "adds up");
+      else if (diff > 0) { bad.push(head + `${money(diff)} still to pick`); st.sources.filter((x) => !x.cents).forEach((x) => flag(x.amt)); }
+      else { bad.push(head + `${money(-diff)} too much`); st.sources.forEach((x) => flag(x.amt)); }
+    }
     if (total > 0 && total <= MAX_CENTS) for (const x of st.sources) {
       const amt = many ? x.cents || 0 : total, left = balances[x.from];
-      if (x.from && amt > 0 && amt <= MAX_CENTS && left !== undefined && amt > left)
-        notes.push(`${catById(x.from)?.name} goes to ${money(left - amt)} left this month.`);
+      if (x.from && amt > 0 && amt <= MAX_CENTS && left !== undefined && amt > left) {
+        warn.push(`${catById(x.from)?.name} goes to ${money(left - amt)} left this month.`);
+        if (!x.sel?.classList.contains("is-bad")) flag(x.sel, "is-warn");
+      }
     }
-    if (ok) err.textContent = "";
-    moveCheck.className = "move-check " + (ok ? (many ? "good-text" : "") : "warn-text");
-    moveCheck.replaceChildren(...[...lines, ...warn].map((t) => el("div", {}, t)),
-      ...notes.map((t) => el("div.muted", {}, t)));
+    if (!bad.length) err.textContent = "";
+    const line = (cls, icon, t) => el(`div.chk.chk-${cls}`, {}, el(`span.st.s-${cls}`, {}, statusGlyph(icon)), el("span", {}, t));
+    moveCheck.className = "move-check";
+    moveCheck.replaceChildren(...bad.map((t) => line("bad", "over_bank", t)),
+      ...good.map((t) => line("good", "paid", t)), ...warn.map((t) => line("warn", "over", t)));
   }
   amount.addEventListener("input", drawCheck);
   tidyMoneyInput(amount);
@@ -1113,8 +1126,8 @@ async function renderEntryForm(params, editId) {
       amt.addEventListener("input", () => { src.cents = parseMoney(amt.value); drawCheck(); });
       tidyMoneyInput(amt);
       return el("div.move-src", { class: many ? "many" : null },
-        catSelect(src.from, spare(src.from), (id) => { src.from = id; drawCats(); }, many ? `Take money from, source ${i + 1}` : "Take money from"),
-        many ? amt : null,
+        (src.sel = catSelect(src.from, spare(src.from), (id) => { src.from = id; drawCats(); }, many ? `Take money from, source ${i + 1}` : "Take money from")),
+        many ? (src.amt = amt) : (src.amt = null),
         many ? el("button.icon-btn", { type: "button", "aria-label": "Remove this category", title: "Remove",
           onclick: () => { st.sources.splice(i, 1); drawCats(); } }, "✕") : null);
     });
