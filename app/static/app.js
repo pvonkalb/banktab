@@ -541,11 +541,18 @@ function statusIcon(c, pace) {
   return el("span.st." + s[2], { title: label, role: "img", "aria-label": label }, statusGlyph(c.status));
 }
 // Money moved in/out or added this month, as a short note: "+$50.00 moved in".
+// Money moved in/out or added this month, written as the rest of a sum that starts with the budget:
+// "+ $450.00 moved in + $100.00 added", so "$190.00 budget + $450.00 moved in + $100.00 added" = what it had.
 function inNote(c) {
   const bits = [];
-  if (c.moved) bits.push(`${c.moved > 0 ? "+" : "−"}${money(Math.abs(c.moved))} moved ${c.moved > 0 ? "in" : "out"}`);
-  if (c.added) bits.push(`${c.added > 0 ? "+" : "−"}${money(Math.abs(c.added))} added`);
-  return bits.join(" · ");
+  if (c.moved) bits.push(`${c.moved > 0 ? "+" : "−"} ${money(Math.abs(c.moved))} moved ${c.moved > 0 ? "in" : "out"}`);
+  if (c.added) bits.push(`${c.added > 0 ? "+" : "−"} ${money(Math.abs(c.added))} ${c.added > 0 ? "added" : "taken out"}`);
+  return bits.join(" ");
+}
+// "$190.00 budget + $450.00 moved in + $100.00 added" (or just "" when nothing was moved or added).
+function availSum(c) {
+  const note = inNote(c);
+  return note ? `${money(c.budget)} budget ${note}` : "";
 }
 // "Cover" link for a category that's over this month: opens Move money with the shortfall filled in.
 function coverLink(c, ym) {
@@ -835,7 +842,7 @@ async function renderMonth(ym) {
       el("div.name", {}, statusIcon(c, m.pace), c.name),
       el("div.left.num", { class: leftClass(c.left, c.balance), title: leftTitle(c.left, c.balance) }, money(c.left)),
       paceBar(c, m.pace, true),
-      el("div.sub", {}, `${money(c.spent)} of ${money(avail)}`, note ? ` (${note})` : "",
+      el("div.sub", {}, `${money(c.spent)} spent of ${money(avail)}`, note ? ` (${availSum(c)})` : "",
         STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace)) : null),
       el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: c.balance < 0 ? "neg" : null }, money(c.balance))));
   }
@@ -951,7 +958,8 @@ async function renderCategory(id, ym) {
     el("div.stats", {},
       el("div.card.stat", {}, el("div.label", {}, "Budget this month"), isOpen ? budgetInput : el("div.value", {}, moneyEl(c.budget)),
         c.budget_from_bills ? el("div.small.faint", {}, "Set from your bills list") : null),
-      stat("Spent", c.spent, inNote(c) || null), stat("Left this month", c.left), stat("Bank", c.balance)),
+      stat("Spent", c.spent), stat("Left this month", c.left, inNote(c) ? `${availSum(c)} − ${money(c.spent)} spent` : null),
+      stat("Bank", c.balance)),
     c.goal ? el("div.card.goals", { style: "margin-bottom:12px" }, goalBlock(c, "Savings goal")) : null,
     el("div.actions", { style: "margin-bottom:14px" },
       isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
