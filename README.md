@@ -37,13 +37,15 @@ the month, and whatever's left in a tab stays there for later.
   month's budget never rewrites history. Leave a month open until everything posts, or close it early.
 - **Move money between envelopes** when one runs short: tap **Cover** on an overspent category and the
   shortfall is filled in. Take it from one category or split it across several ($7.40 from one, $5 from
-  another); it's saved all at once or not at all. **Add money** for gifts and refunds.
+  another); it's saved all at once or not at all. A live check shows the sum, flags anything that doesn't
+  add up (with a one-tap fix), and warns when a category will drop below zero. **Add money** for gifts and refunds.
 - **Bills drive budgets:** monthly, quarterly and yearly subscriptions roll up into a monthly amount.
 - **Due this month:** bills show up on the dashboard when they're due; one tap logs them (amount
   editable for bills that vary), or skip a month.
 
 **Entering spending**
-- **Quick add** with autocomplete: type "costco" and the category fills itself in.
+- **Quick add** with autocomplete: type "costco" and the category fills itself in. The categories you've
+  used most lately come first, and amounts of $10,000 or more ask before saving (extra zeros happen).
 - **Add several**: a spreadsheet-style grid for catching up on a week of card statements.
   <kbd>Enter</kbd> moves down a column, so you can type all the places, then all the prices.
 - **Bank CSV import** (US Bank, Capital One and most banks): review every row first;
@@ -53,6 +55,9 @@ the month, and whatever's left in a tab stays there for later.
 - **Dashboard** with every envelope's budget, spending and balance in one table, and an icon for how each
   one stands: on pace, under pace, spending fast or over for everyday spending; paid or not yet for bills;
   saving for money you're putting aside. Spent always means purchases; moved or added money is shown separately.
+  On a phone it becomes a compact list: name and what's left, with spent and bank underneath.
+- **Month view** with a bar per category: a ▼ marks what it spent last month (something to beat), and a
+  line marks today, so a fill past it means spending faster than the month is going.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
   and the monthly amount needed to get there on time.
 - **Reports** by month, quarter or year: each category's spending against what it had (budget plus
