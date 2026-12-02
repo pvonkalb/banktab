@@ -109,6 +109,17 @@ function parseMoney(s) {
   return Math.round(parseFloat(clean) * 100);
 }
 function centsToInput(c) { return (c / 100).toFixed(2); }
+// The server refuses amounts of $100,000,000 or more; anything from $10,000 up asks "are you sure?" first,
+// since an extra zero or two is the easiest typo to make and the hardest to spot later.
+const MAX_CENTS = 10 ** 10 - 1, BIG_CENTS = 10 ** 6;
+// Tidy a typed amount when the field loses focus ("9999" -> "9,999.00") without changing its value.
+function tidyMoneyInput(input) {
+  input.addEventListener("blur", () => {
+    const c = parseMoney(input.value);
+    if (c !== null && Math.abs(c) <= MAX_CENTS) input.value = (c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  });
+  return input;
+}
 
 function ymLabel(ym, short = false) {
   const [y, m] = ym.split("-").map(Number);
@@ -1059,16 +1070,37 @@ async function renderEntryForm(params, editId) {
     return sel;
   }
   const sourcesTotal = () => st.sources.reduce((a, x) => a + (x.cents || 0), 0);
+  // Live check under the From rows. It names the actual problem (missing category, too big, doesn't add up)
+  // and says when a source will drop below zero this month, which is allowed but worth knowing.
   function drawCheck() {
-    if (st.kind !== "move" || st.sources.length < 2) { moveCheck.replaceChildren(); return; }
-    const total = parseMoney(amount.value) || 0, diff = total - sourcesTotal();
-    const ok = diff === 0 && total > 0;
+    if (st.kind !== "move" || existing) { moveCheck.replaceChildren(); return; }
+    const total = parseMoney(amount.value) || 0, many = st.sources.length > 1;
+    const lines = [], warn = [];
+    const unpicked = st.sources.filter((x) => !x.from).length;
+    if (total > MAX_CENTS || (many && st.sources.some((x) => (x.cents || 0) > MAX_CENTS)))
+      warn.push(`Amounts can be at most ${money(MAX_CENTS)}.`);
+    if (unpicked) warn.push(unpicked === 1 && !many ? "Pick a category to take the money from."
+      : `${unpicked} row${unpicked > 1 ? "s" : ""} still need${unpicked > 1 ? "" : "s"} a category.`);
+    let ok = total > 0 && !warn.length;
+    if (many) {
+      const diff = total - sourcesTotal();
+      if (diff !== 0 || total <= 0) ok = false;
+      lines.push(`${money(sourcesTotal())} of ${money(total)} covered · ` +
+        (diff === 0 && total > 0 ? "adds up" : diff > 0 ? `${money(diff)} still to pick` : `${money(-diff)} too much`));
+    }
+    const notes = [];
+    if (total > 0 && total <= MAX_CENTS) for (const x of st.sources) {
+      const amt = many ? x.cents || 0 : total, left = balances[x.from];
+      if (x.from && amt > 0 && amt <= MAX_CENTS && left !== undefined && amt > left)
+        notes.push(`${catById(x.from)?.name} goes to ${money(left - amt)} left this month.`);
+    }
     if (ok) err.textContent = "";
-    moveCheck.className = "move-check " + (ok ? "good-text" : "warn-text");
-    moveCheck.replaceChildren(`${money(sourcesTotal())} of ${money(total)} covered · `,
-      ok ? "adds up" : diff > 0 ? `${money(diff)} still to pick` : `${money(-diff)} too much`);
+    moveCheck.className = "move-check " + (ok ? (many ? "good-text" : "") : "warn-text");
+    moveCheck.replaceChildren(...[...lines, ...warn].map((t) => el("div", {}, t)),
+      ...notes.map((t) => el("div.muted", {}, t)));
   }
   amount.addEventListener("input", drawCheck);
+  tidyMoneyInput(amount);
   function moveArea() {
     const usable = activeCats.filter((c) => !c.archived || c.id === st.to || st.sources.some((x) => x.from === c.id));
     // Sources: most money left this month first, without the "To" category or ones already used in another row.
@@ -1079,6 +1111,7 @@ async function renderEntryForm(params, editId) {
       const amt = el("input.input.num", { inputmode: "decimal", placeholder: "0.00", autocomplete: "off",
         value: src.cents ? centsToInput(src.cents) : "", "aria-label": `Amount from ${catById(src.from)?.name || "this category"}` });
       amt.addEventListener("input", () => { src.cents = parseMoney(amt.value); drawCheck(); });
+      tidyMoneyInput(amt);
       return el("div.move-src", { class: many ? "many" : null },
         catSelect(src.from, spare(src.from), (id) => { src.from = id; drawCats(); }, many ? `Take money from, source ${i + 1}` : "Take money from"),
         many ? amt : null,
@@ -1168,6 +1201,7 @@ async function renderEntryForm(params, editId) {
     err.textContent = "";
     const cents = parseMoney(amount.value);
     if (cents === null || cents === 0 || (cents < 0 && st.kind !== "record")) { err.textContent = "Enter an amount."; amount.focus(); return; }
+    if (Math.abs(cents) > MAX_CENTS) { err.textContent = `Amounts can be at most ${money(MAX_CENTS)}.`; amount.focus(); return; }
     const body = { notes: notes.value, date: date.value || null };
     let method = "POST", path;
     try {
@@ -1180,6 +1214,7 @@ async function renderEntryForm(params, editId) {
             : st.sources.map((x) => ({ from_id: x.from, amount_cents: x.cents }));
           if (srcs.some((x) => !x.from_id)) { err.textContent = "Pick a category to take the money from."; return; }
           if (srcs.some((x) => !(x.amount_cents > 0))) { err.textContent = "Enter an amount for each category."; return; }
+          if (srcs.some((x) => x.amount_cents > MAX_CENTS)) { err.textContent = `Amounts can be at most ${money(MAX_CENTS)}.`; return; }
           if (srcs.reduce((a, x) => a + x.amount_cents, 0) !== cents) { err.textContent = `The amounts have to add up to ${money(cents)}.`; return; }
           path = "/api/moves/split"; Object.assign(body, { ym: month.value, to_id: st.to, sources: srcs });
         }
@@ -1193,6 +1228,11 @@ async function renderEntryForm(params, editId) {
           intent: st.kind === "spend" ? st.intent : null, tag_ids: [...st.tags], reimbursed: reimbursed.checked,
         });
         if (existing) { method = "PATCH"; path = `/api/entries/${existing.id}`; } else path = "/api/entries";
+      }
+      if (Math.abs(cents) >= BIG_CENTS && st.bigOk !== cents && !(existing && Math.abs(existing.amount_cents) === Math.abs(cents))) {
+        confirmBox(`Save ${money(cents)}?`, "That's a big amount. Check the zeros and the decimal point before saving.",
+          "Yes, save it", () => { st.bigOk = cents; submit(again); });
+        return;
       }
       saveBtn.disabled = true;
       await api(method, path, body);
@@ -1483,7 +1523,7 @@ async function renderBatch(params) {
       r.tr.classList.remove("bad");
       if (!filled(r)) return;
       const cents = parseMoney(r.amount.value);
-      if (!cents || !r.cat.value) { problems.push(r); r.tr.classList.add("bad"); return; }
+      if (!cents || cents > MAX_CENTS || !r.cat.value) { problems.push(r); r.tr.classList.add("bad"); return; }
       const d = r.date.value || null;
       const ym = d && opens.includes(d.slice(0, 7)) ? d.slice(0, 7) : month.value;
       ready.push({ r, row: { ym, category_id: +r.cat.value, amount_cents: cents, description: r.desc.value.trim(), date: d } });
