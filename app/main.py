@@ -1737,13 +1737,18 @@ def export_all(user=Depends(current_user), conn=Depends(db)):
 def suggestions(user=Depends(current_user), conn=Depends(db)):
     """Recent descriptions with the category they were last used with (for autocomplete)."""
     rows = conn.execute(
-        """WITH recent AS (
-               SELECT lower(trim(description)) AS k, trim(description) AS description, category_id,
-                      count(*) OVER (PARTITION BY lower(trim(description))) AS n,
-                      row_number() OVER (PARTITION BY lower(trim(description)) ORDER BY ym DESC, sort DESC, id DESC) AS rn
-               FROM transactions
-               WHERE kind IN ('spend','add') AND description != '' AND ym >= ?)
-           SELECT description, category_id, n FROM recent WHERE rn = 1 ORDER BY n DESC LIMIT 400""",
+        """WITH base AS (
+               SELECT lower(trim(description)) AS k, trim(description) AS description, category_id, ym, sort, id
+               FROM transactions WHERE kind IN ('spend','add') AND description != '' AND ym >= ?),
+           recent AS (
+               SELECT k, description, category_id, count(*) OVER (PARTITION BY k) AS n,
+                      row_number() OVER (PARTITION BY k ORDER BY ym DESC, sort DESC, id DESC) AS rn FROM base),
+           usual AS (   -- the category used most often with it (the Add form uses the latest; a statement uses this)
+               SELECT k, category_id, row_number() OVER (PARTITION BY k ORDER BY count(*) DESC, max(ym) DESC) AS urn
+               FROM base GROUP BY k, category_id)
+           SELECT r.description, r.category_id, r.n, u.category_id AS usual_category_id
+           FROM recent r JOIN usual u ON u.k = r.k AND u.urn = 1
+           WHERE r.rn = 1 ORDER BY r.n DESC LIMIT 1500""",
         (f"{dt.date.today().year - 2}-01",)).fetchall()
     return [dict(r) for r in rows]
 

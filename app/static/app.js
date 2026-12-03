@@ -2939,10 +2939,16 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
   const cats = S.categories.filter((c) => !c.archived);
   // Guess a category: an earlier entry whose description appears in the bank's text (e.g. "costco" in "COSTCO WHSE #0123").
   const guesses = sugg.filter((s) => s.description.length >= 3).map((s) => ({ ...s, k: s.description.toLowerCase() }));
-  const guess = (desc) => {
+  // The most specific name wins: "COSTCO GAS #1030" is your "costco gas" (Gas), not "costco" (Food).
+  // From the start of a word, so "gas" doesn't match "VEGAS" but your "mc liq" matches "MC LIQUOR";
+  // also without spaces, so "circle k" matches "CIRCLEK #2740".
+  const startsWord = (text, k) => { for (let i = text.indexOf(k); i >= 0; i = text.indexOf(k, i + 1))
+    if (i === 0 || !/[a-z0-9]/.test(text[i - 1])) return true; return false; };
+  const wordIn = (text, k) => startsWord(text, k) || (k.includes(" ") && startsWord(text, k.replace(/ /g, "")));
+  const known = (desc) => {
     const d = desc.toLowerCase();
-    const hit = guesses.find((s) => s.k === d) || guesses.find((s) => d.includes(s.k));
-    return hit ? hit.category_id : "";
+    return guesses.find((s) => s.k === d) ||
+      guesses.filter((s) => wordIn(d, s.k)).reduce((best, s) => (!best || s.k.length > best.k.length ? s : best), null);
   };
   // Card payments and transfers move money you've already budgeted; adding them would double-count.
   const PAYMENT = /\b(autopay|payment|pymt|thank you|transfer|xfer|online pmt|epay)\b/i;
@@ -2954,14 +2960,16 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
     const payment = !pay && PAYMENT.test(r.description);
     const ym = opens.includes(r.date.slice(0, 7)) ? r.date.slice(0, 7) : latestOpen();
     const on = el("input", { type: "checkbox", checked: !dup && !payment && !pay && !near, "aria-label": "Add this row" });
-    const desc = el("input.input", { value: r.description, maxlength: 200, "aria-label": "Description" });
+    // Saved under your own name for the store ("costco"), like the rest of your entries; the bank's text shows under it.
+    const hit = known(r.description);
+    const desc = el("input.input", { value: hit ? hit.description : r.description, maxlength: 200, "aria-label": "Description" });
     const cat = el("select.input", { "aria-label": "Category" }, el("option", { value: "" }, "Pick…"), cats.map((c) => el("option", { value: c.id }, c.name)));
-    cat.value = String(guess(r.description));
+    cat.value = hit ? String(hit.usual_category_id ?? hit.category_id) : "";
     const month = el("select.input", { "aria-label": "Counts toward" }, opens.map((m) => el("option", { value: m }, ymLabel(m, true))));
     month.value = ym;
     const row = el("div.imp-row", { class: dup || payment || pay ? "dup" : null }, on,
       el("div.imp-main", {}, desc,
-        el("div.small.faint", {}, dateLabel(r.date),
+        el("div.small.faint", {}, dateLabel(r.date), hit && hit.description !== r.description ? ` · bank: ${r.description}` : null,
           dup ? el("span.warn-text", {}, ` · looks already logged: “${dup.description || "(no description)"}”${dup.category ? " in " + dup.category : ""}` +
             (dup.split_count ? `, one of ${dup.split_count} charges that add up to ${money(dup.split_total)}` : "") +
             (dup.ym !== r.date.slice(0, 7) ? ` (counted in ${ymLabel(dup.ym, true)})` : "")) : null,
@@ -2971,7 +2979,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
             `${money(Math.abs(twin.amount_cents))} “${twin.description || "(no description)"}”. Bought it twice? Then add this one.`) : null,
           payment && !dup ? el("span.warn-text", {}, " · looks like a card payment or transfer") : null,
           pay && !dup ? el("span.warn-text", {}, " · looks like your pay, which is already counted as income") : null,
-          ym !== r.date.slice(0, 7) ? el("span", {}, ` · ${ymLabel(r.date.slice(0, 7), true)} is closed`) : null)),
+          ym !== r.date.slice(0, 7) ? el("span", {}, ` · ${ymLabel(r.date.slice(0, 7), true)} is closed, so it goes in the month picked here`) : null)),
       el("div.imp-amt.num", { class: r.amount_cents < 0 ? "pos" : null }, (r.amount_cents < 0 ? "+" : "") + money(Math.abs(r.amount_cents))),
       cat, month);
     return { r, on, desc, cat, month, row, group: dup ? "dup" : payment || pay ? "skip" : "new" };

@@ -672,6 +672,16 @@ def test_statement_check_explains_a_second_identical_charge(client):
     assert "twin" not in out[2]
 
 
+def test_suggestions_give_latest_and_usual_category(client):
+    """'amazon' mostly in Misc (2), once lately in Food (1): the Add form fills the latest, a statement the usual."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    for cat in (2, 2, 2, 1):
+        client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cat, "amount_cents": 100, "description": "amazon"})
+    s = next(x for x in client.get("/api/suggestions").json() if x["description"] == "amazon")
+    assert s["category_id"] == 1 and s["usual_category_id"] == 2 and s["n"] == 4
+
+
 def test_statement_check_many_split_orders(client):
     """A long statement (he reconciles about once a year): every split order links, not just the first few, quickly."""
     import random, time
