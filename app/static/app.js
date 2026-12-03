@@ -529,10 +529,11 @@ async function renderSetup() {
 
 // Over this month's budget: amber if the category's savings (bank) still cover it, red if the bank is negative too.
 function leftClass(left, bank) { return left >= 0 ? null : bank < 0 ? "neg" : "warn-text"; }
-// A "Paid back" category holds someone else's money, so below $0 means they owe you: never red.
+// A "Paid back" category holds someone else's money: below $0 they owe you, above $0 it's theirs. Never "over".
 const payback = (c) => c.track === "payback";
+// Paid back: the Bank figure says it all (red = they owe you, gold = you're holding their money), so Left stays plain.
 const catLeftClass = (c) => payback(c) ? null : leftClass(c.left, c.balance);
-const bankClass = (c) => !payback(c) && c.balance < 0 ? "neg" : null;
+const bankClass = (c) => c.balance < 0 ? "neg" : payback(c) && c.balance > 0 ? "gold" : null;
 const owedNote = (c) => !payback(c) ? null : c.balance < 0 ? `owed to you` : c.balance > 0 ? "theirs, not yours" : "settled";
 const leftTitle = (left, bank) => left < 0 && bank >= 0 ? "Over this month's budget, covered by money saved in this category" : null;
 
@@ -549,8 +550,8 @@ const STATUS = {
   part:      ["◐", "Partly paid", "s-muted"],
   due:       ["○", "Not paid yet", "s-muted"],
   saving:    ["↑", "Saving", "s-good"],
-  owed:      ["←", "Owed to you", "s-muted"],
-  holding:   ["→", "Holding their money", "s-muted"],
+  owed:      ["←", "Owed to you", "s-bad"],
+  holding:   ["→", "Holding their money", "s-gold"],
   settled:   ["=", "Paid back, settled", "s-muted"],
 };
 const TRACKS = [["spending", "Spending"], ["bill", "Bill"], ["saving", "Saving"], ["payback", "Paid back"]];
@@ -655,7 +656,7 @@ function paceBar(c, pace, showToday, ym) {
     today ? el("b", { style: `left:${(pace * 100).toFixed(1)}%` }) : null);
 }
 function statusLegend(pace) {
-  const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving", "owed"];
+  const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving", "owed", "holding"];
   return el("div.status-legend", { "aria-label": "What the icons mean" },
     keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, statusGlyph(k)), statusLabel(k, pace))),
   );
@@ -1282,7 +1283,7 @@ async function renderCategory(id, ym) {
     el("div.hist", { role: "img", "aria-label": "Spending vs money available (budget plus moved in or added), last 12 months" },
       last.map((h) => el("div.col", { title: `${ymLabel(h.ym)}: spent ${money(h.spent)} of ${money(h.budget + h.money_in)}${h.money_in ? ` (budget ${money(h.budget)}, ${money(h.money_in)} moved in or added)` : ""}` },
         el("b", { style: `bottom:${(avail(h) / max) * 100}%` }),
-        el("i", { class: h.spent > h.budget + h.money_in && !(c && payback(c)) ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
+        el("i", { class: h.spent > h.budget + h.money_in ? "over" : null, style: `height:${(Math.max(0, h.spent) / max) * 100}%` })))),
     el("div.hist-x", {}, last.map((h) => el("span", {}, ymLabel(h.ym, true).split(" ")[0]))),
     el("div.table-wrap", { style: "margin-top:10px" }, el("table.t.hist-table", {},
       // The "Moved in" column only when some month had money moved in or added (it's usually empty).
@@ -2180,14 +2181,14 @@ async function renderReports(params) {
   const monthPace = kind === "month" && p === thisMonth && S.summary.ym === p ? S.summary.pace : null;   // today marker, this month only
   const barsView = () => el("div.plan", {}, planRows.map((t) => {
     const used = t.money > 0 ? t.spent / t.money : (t.spent > 0 ? 2 : 0);
-    const c = cat[t.id], back = c?.track === "payback", hot = !back && (used > 1 || (monthPace !== null && c?.track === "spending" && used > monthPace + 0.1));
+    const c = cat[t.id], hot = used > 1 || (monthPace !== null && c?.track === "spending" && used > monthPace + 0.1);
     return el("a.plan-row", { href: `#/cat/${t.id}/${lastDone}`, title: `${c?.name}: spent ${money(t.spent)} of ${money(t.money)}` },
       el("span.plan-name", {}, c?.name || "?"),
       el("span.plan-track", {},
-        el("i", { class: used > 1 && !back ? "over" : hot ? "warn" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }),
+        el("i", { class: used > 1 ? "over" : hot ? "warn" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }),
         monthPace !== null && c?.track === "spending" ? el("b", { style: `left:${(monthPace * 100).toFixed(1)}%` }) : null),
       el("span.plan-amt.num", {}, money(t.spent), el("span.faint", {}, ` of ${money(t.money)}`)),
-      el("span.plan-pct.num", { class: used > 1 && !back ? "neg" : null }, t.money > 0 ? `${Math.round(used * 100)}%` : "–"));
+      el("span.plan-pct.num", { class: used > 1 ? "neg" : null }, t.money > 0 ? `${Math.round(used * 100)}%` : "–"));
   }));
   // Share: spending by group as a donut, with each group's categories listed under it.
   const groups = {};
@@ -2364,7 +2365,7 @@ async function settingsCategories(body) {
     el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
     el("p.muted", {}, "Track sets how the dashboard judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
       el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan. ",
-      el("strong", {}, "Paid back"), " is for someone else's money that passes through (a partner's card, a fund a parent sends): spend from it, log their money coming in with Add money, and below $0 just means they owe you, so it's never flagged as over."),
+      el("strong", {}, "Paid back"), " is for someone else's money that passes through (a partner's card, a fund a parent sends): spend from it, log their money coming in with Add money, Its Bank turns red while they owe you and gold when they've sent more than you've spent (say, a few months of a phone bill up front). It's never flagged as over or offered a Cover, since they settle it, not your budget."),
     el("div.card.table-wrap", {}, el("table.t.cat-settings", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th", {}, "Track"), el("th.r", {}, "Monthly"), el("th", { title: "Reports also show it as invested; it still counts as spent" }, "Reports"), el("th", {}))),
       el("tbody", {}, active.map(row)))),
