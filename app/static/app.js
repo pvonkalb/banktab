@@ -2962,7 +2962,9 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
     const row = el("div.imp-row", { class: dup || payment || pay ? "dup" : null }, on,
       el("div.imp-main", {}, desc,
         el("div.small.faint", {}, dateLabel(r.date),
-          dup ? el("span.warn-text", {}, ` · looks already logged: “${dup.description || "(no description)"}”${dup.category ? " in " + dup.category : ""}`) : null,
+          dup ? el("span.warn-text", {}, ` · looks already logged: “${dup.description || "(no description)"}”${dup.category ? " in " + dup.category : ""}` +
+            (dup.split_count ? `, one of ${dup.split_count} charges that add up to ${money(dup.split_total)}` : "") +
+            (dup.ym !== r.date.slice(0, 7) ? ` (counted in ${ymLabel(dup.ym, true)})` : "")) : null,
           payment && !dup ? el("span.warn-text", {}, " · looks like a card payment or transfer") : null,
           pay && !dup ? el("span.warn-text", {}, " · looks like your pay, which is already counted as income") : null,
           ym !== r.date.slice(0, 7) ? el("span", {}, ` · ${ymLabel(r.date.slice(0, 7), true)} is closed`) : null)),
@@ -3008,7 +3010,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
         } catch (x) { toast(x.message, true); e.target.disabled = false; }
       },
     }, "Add ticked rows")),
-    fold(`Already logged (${dups.length})`, dups, "Matched to an entry with the same amount within 4 days. Tick one only if it really is a second purchase."),
+    fold(`Already logged (${dups.length})`, dups, "Matched to an entry with the same amount within 4 days (or, for entries with only a month, that month or the next/previous one when the purchase was near the edge). Stores that split one order into several charges, like Amazon, match an entry for the total. Tick one only if it really is a second purchase."),
     fold(`Card payments, transfers and pay (${skips.length})`, skips, "Left out so nothing is counted twice: card payments move money that's already budgeted, and pay is already your income."),
     notOnStatement.length ? el("details.card.imp-fold", {},
       el("summary", {}, `In Banktab but not on this statement (${notOnStatement.length})`),

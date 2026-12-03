@@ -1,3 +1,5 @@
+import datetime as dt
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -589,6 +591,47 @@ def test_import_duplicate_check_matches_each_logged_entry_once(client):
     assert client.post("/api/import/commit", headers=H, json={"rows": good}).json() == {"added": 2}
     kinds = {t["description"]: (t["kind"], t["amount_cents"]) for t in client.get(f"/api/transactions?ym={ym}").json()}
     assert kinds["a"] == ("spend", 700) and kinds["refund"] == ("add", -300)
+
+
+def test_statement_check_month_edge_and_split_charges(client):
+    """A real statement: bought on the 31st but logged (month only, like the old sheet) with the next
+    month; and an Amazon order logged once for $107.47 but charged as $42.17 + $65.30."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    first = dt.date.fromisoformat(f"{ym}-01")
+    eve = (first - dt.timedelta(days=1)).isoformat()            # last day of the month before
+    mk = lambda cents, desc, date=None: client.post("/api/entries", headers=H, json={
+        "ym": ym, "category_id": 1, "amount_cents": cents, "description": desc, **({"date": date} if date else {})}).json()["id"]
+    costco = mk(7567, "costco")                                 # no date: counts by month only
+    amazon = mk(10747, "amazon", f"{ym}-07")
+    check = lambda rows: client.post("/api/import/check", headers=H, json={"rows": rows}).json()
+    out = check([{"date": eve, "description": "COSTCO WHSE #1030", "amount_cents": 7567},
+                 {"date": f"{ym}-07", "description": "AMAZON MKTPL*2Q8Z89PS3", "amount_cents": 4217},
+                 {"date": f"{ym}-06", "description": "AMAZON MKTPL*OQ3AO71A3", "amount_cents": 6530},
+                 {"date": f"{ym}-06", "description": "CIRCLEK #27", "amount_cents": 1111}])
+    assert out[0]["duplicate_of"]["id"] == costco
+    assert out[1]["duplicate_of"]["id"] == amazon == out[2]["duplicate_of"]["id"]
+    assert out[1]["duplicate_of"]["split_total"] == 10747 and out[1]["duplicate_of"]["split_count"] == 2
+    assert out[3]["duplicate_of"] is None
+    # ...as people wouldn't expect: no match across different stores, more than a week apart,
+    # or a sum that's a cent off; and two weeks before the month isn't "near the edge"
+    far = (first - dt.timedelta(days=14)).isoformat()
+    assert all(o["duplicate_of"] is None for o in check([
+        {"date": f"{ym}-06", "description": "AMAZON MKTPL*1", "amount_cents": 4217},
+        {"date": f"{ym}-06", "description": "TARGET 123", "amount_cents": 6530}]))
+    assert all(o["duplicate_of"] is None for o in check([
+        {"date": f"{ym}-01", "description": "AMZN Mktp US", "amount_cents": 4217},
+        {"date": f"{ym}-12", "description": "Amazon.com", "amount_cents": 6530}]))
+    assert all(o["duplicate_of"] is None for o in check([
+        {"date": f"{ym}-06", "description": "AMAZON MKTPL*1", "amount_cents": 4217},
+        {"date": f"{ym}-06", "description": "AMAZON MKTPL*2", "amount_cents": 6531}]))
+    assert check([{"date": far, "description": "COSTCO", "amount_cents": 7567}])[0]["duplicate_of"] is None
+    # AMZN and AMAZON are the same store; one entry is used up by one split
+    out = check([{"date": f"{ym}-06", "description": "AMZN Mktp US*1", "amount_cents": 4217},
+                 {"date": f"{ym}-07", "description": "AMAZON.COM*2", "amount_cents": 6530},
+                 {"date": f"{ym}-07", "description": "AMAZON.COM*3", "amount_cents": 4217},
+                 {"date": f"{ym}-07", "description": "AMAZON.COM*4", "amount_cents": 6530}])
+    assert sum(1 for o in out if o["duplicate_of"]) == 2
 
 
 def test_bills_and_income_misuse(client):

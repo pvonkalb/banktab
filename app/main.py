@@ -19,8 +19,10 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+from itertools import combinations
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -1775,31 +1777,75 @@ class ImportCheck(BaseModel):
     rows: list[ImportRow] = Field(max_length=5000)
 
 
+_SPLIT_MAX_ROWS = 12    # per store: keeps the split search small (C(12, 2..4) = 781 sums at most)
+
+
+def _merchant(desc: str) -> str:
+    """The store, roughly: the first word of the bank's text ("AMAZON MKTPL*2Q8Z" -> "amazon")."""
+    w = re.findall(r"[a-z]+", desc.lower())
+    w = [x for x in w if x not in ("sq", "tst", "pos", "the", "www", "paypal", "pp")] or w
+    key = w[0] if w else ""
+    return "amazon" if key in ("amzn", "amazon") else key
+
+
 @app.post("/api/import/check")
 def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)):
     """For each row: is something with the same amount, going the same way (spent vs. money in),
-    already logged within 4 days of it? (Card purchases often post a day or two after you log them.)"""
+    already logged within 4 days of it? (Card purchases often post a day or two after you log them.)
+    Entries with no date (from the old sheet) count by month: the row's month, or the next or previous
+    month when the row is within 4 days of it (bought on the 31st, logged with the next month).
+    Then split charges: two to four rows from the same store, within a week of each other, that add up
+    exactly to one entry (an Amazon order charged as $42.17 + $65.30, logged once as $107.47)."""
     # Each logged entry can only account for one row: two $5.00 coffees on the same day in the file,
     # with one already logged, give one "already logged" and one new row, not two duplicates.
     out, used = [], []
-    for r in body.rows:
-        try:
-            d = dt.date.fromisoformat(r.date)
-        except ValueError:
-            out.append({"duplicate_of": None}); continue
-        lo, hi = (d - dt.timedelta(days=4)).isoformat(), (d + dt.timedelta(days=4)).isoformat()
-        m = conn.execute(
+
+    def find(cents, lo, hi, near):
+        months = sorted({lo.isoformat()[:7], hi.isoformat()[:7]})
+        return conn.execute(
             f"""SELECT t.id, t.description, t.date, t.ym, c.name AS category FROM transactions t
                LEFT JOIN categories c ON c.id = t.category_id
                WHERE t.kind IN ('spend','add') AND t.amount_cents = ?
                  AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
-                      OR (t.date IS NULL AND t.ym = ?))
+                      OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))
                  {f"AND t.id NOT IN ({','.join('?' * len(used))})" if used else ""}
-               ORDER BY abs(julianday(COALESCE(t.posted_date, t.date, t.ym || '-15')) - julianday(?)), t.id DESC LIMIT 1""",
-            (r.amount_cents, lo, hi, r.date[:7], *used, r.date)).fetchone()
+               ORDER BY (t.date IS NULL AND t.ym != ?),
+                        abs(julianday(COALESCE(t.posted_date, t.date, t.ym || '-15')) - julianday(?)), t.id DESC LIMIT 1""",
+            (cents, lo.isoformat(), hi.isoformat(), *months, *used, near.isoformat()[:7], near.isoformat())).fetchone()
+
+    days = []
+    for r in body.rows:
+        try:
+            d = dt.date.fromisoformat(r.date)
+        except ValueError:
+            days.append(None); out.append({"duplicate_of": None}); continue
+        days.append(d)
+        m = find(r.amount_cents, d - dt.timedelta(days=4), d + dt.timedelta(days=4), d)
         if m:
             used.append(m["id"])
         out.append({"duplicate_of": dict(m) if m else None})
+
+    # Split charges, among the spending rows nothing matched yet.
+    stores = {}
+    for i, r in enumerate(body.rows):
+        if out[i]["duplicate_of"] is None and days[i] and r.amount_cents > 0 and _merchant(r.description):
+            stores.setdefault(_merchant(r.description), []).append(i)
+    for idx in stores.values():
+        idx = sorted(idx, key=lambda i: days[i])[:_SPLIT_MAX_ROWS]
+        taken = set()
+        for n in (2, 3, 4):
+            for group in combinations(idx, n):
+                if taken & set(group):
+                    continue
+                first, last = days[group[0]], days[group[-1]]
+                if (last - first).days > 7:
+                    continue
+                total = sum(body.rows[i].amount_cents for i in group)
+                m = find(total, first - dt.timedelta(days=4), last + dt.timedelta(days=4), first)
+                if m:
+                    used.append(m["id"]); taken |= set(group)
+                    for i in group:
+                        out[i] = {"duplicate_of": {**dict(m), "split_total": total, "split_count": n}}
     return out
 
 
