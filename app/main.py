@@ -1777,7 +1777,7 @@ class ImportCheck(BaseModel):
     rows: list[ImportRow] = Field(max_length=5000)
 
 
-_SPLIT_MAX_ROWS = 12    # per store: keeps the split search small (C(12, 2..4) = 781 sums at most)
+_SPLIT_WINDOW = 11      # later rows looked at per charge: C(11, 1..3) = 231 sums at most
 
 
 def _merchant(desc: str) -> str:
@@ -1825,27 +1825,68 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
             used.append(m["id"])
         out.append({"duplicate_of": dict(m) if m else None})
 
-    # Split charges, among the spending rows nothing matched yet.
-    stores = {}
-    for i, r in enumerate(body.rows):
-        if out[i]["duplicate_of"] is None and days[i] and r.amount_cents > 0 and _merchant(r.description):
-            stores.setdefault(_merchant(r.description), []).append(i)
-    for idx in stores.values():
-        idx = sorted(idx, key=lambda i: days[i])[:_SPLIT_MAX_ROWS]
-        taken = set()
-        for n in (2, 3, 4):
-            for group in combinations(idx, n):
-                if taken & set(group):
-                    continue
-                first, last = days[group[0]], days[group[-1]]
-                if (last - first).days > 7:
-                    continue
-                total = sum(body.rows[i].amount_cents for i in group)
-                m = find(total, first - dt.timedelta(days=4), last + dt.timedelta(days=4), first)
-                if m:
-                    used.append(m["id"]); taken |= set(group)
-                    for i in group:
-                        out[i] = {"duplicate_of": {**dict(m), "split_total": total, "split_count": n}}
+    # Split charges, among the spending rows nothing matched yet. Each row starts a one-week window of
+    # later rows from the same store; sums of 2-4 rows in it are looked up among the entries still free.
+    free = [i for i, r in enumerate(body.rows)
+            if out[i]["duplicate_of"] is None and days[i] and r.amount_cents > 0 and _merchant(r.description)]
+    if len(free) >= 2:
+        lo = min(days[i] for i in free) - dt.timedelta(days=4)
+        hi = max(days[i] for i in free) + dt.timedelta(days=4)
+        by_amount = {}
+        for e in conn.execute(
+                f"""SELECT t.id, t.description, t.date, t.ym, c.name AS category, t.amount_cents,
+                           COALESCE(t.posted_date, t.date) AS d FROM transactions t
+                    LEFT JOIN categories c ON c.id = t.category_id
+                    WHERE t.kind = 'spend' AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
+                          OR (t.date IS NULL AND t.ym BETWEEN ? AND ?))
+                    {f"AND t.id NOT IN ({','.join('?' * len(used))})" if used else ""}""",
+                (lo.isoformat(), hi.isoformat(), lo.isoformat()[:7], hi.isoformat()[:7], *used)):
+            by_amount.setdefault(e["amount_cents"], []).append(dict(e))
+
+        def pick(total, first, last):
+            a, b = first - dt.timedelta(days=4), last + dt.timedelta(days=4)
+            months = {a.isoformat()[:7], b.isoformat()[:7]}
+            fits = [e for e in by_amount.get(total, ()) if (e["d"] and a.isoformat() <= e["d"] <= b.isoformat())
+                    or (e["date"] is None and e["ym"] in months)]
+            if not fits:
+                return None
+            gap = lambda e: (e["date"] is None and e["ym"] != first.isoformat()[:7],
+                             abs((dt.date.fromisoformat(e["d"] or e["ym"] + "-15") - first).days), -e["id"])
+            best = min(fits, key=gap)
+            by_amount[total].remove(best)
+            return best
+
+        cents = {i: body.rows[i].amount_cents for i in free}
+        stores = {} if by_amount else {None: []}       # nothing logged in range: nothing to split against
+        for i in free if by_amount else ():
+            stores.setdefault(_merchant(body.rows[i].description), []).append(i)
+        for idx in stores.values():
+            idx.sort(key=lambda i: days[i])
+            taken = set()
+            for n in (2, 3, 4):
+                for k, anchor in enumerate(idx):
+                    if anchor in taken:
+                        continue
+                    window = []
+                    for i in idx[k + 1:]:
+                        if (days[i] - days[anchor]).days > 7 or len(window) == _SPLIT_WINDOW:
+                            break
+                        if i not in taken:
+                            window.append(i)
+                    for rest in combinations(window, n - 1):
+                        group = (anchor, *rest)
+                        if taken & set(group):
+                            continue
+                        total = sum(cents[i] for i in group)
+                        if not by_amount.get(total):      # most sums match nothing: skip the date checks
+                            continue
+                        m = pick(total, days[anchor], max(days[i] for i in group))
+                        if m:
+                            used.append(m["id"]); taken |= set(group)
+                            info = {key: m[key] for key in ("id", "description", "date", "ym", "category")}
+                            for i in group:
+                                out[i] = {"duplicate_of": {**info, "split_total": total, "split_count": n}}
+                            break
     return out
 
 

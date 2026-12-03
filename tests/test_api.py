@@ -634,6 +634,29 @@ def test_statement_check_month_edge_and_split_charges(client):
     assert sum(1 for o in out if o["duplicate_of"]) == 2
 
 
+def test_statement_check_many_split_orders(client):
+    """A long statement (he reconciles about once a year): every split order links, not just the first few, quickly."""
+    import random, time
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    rnd = random.Random(7)
+    rows = []
+    for k in range(20):
+        a, b = rnd.randint(500, 9000), rnd.randint(500, 9000)
+        day = 1 + k
+        client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": a + b,
+                                                      "description": f"amazon {k}", "date": f"{ym}-{day:02d}"})
+        rows += [{"date": f"{ym}-{day:02d}", "description": f"AMAZON MKTPL*{k}A", "amount_cents": a},
+                 {"date": f"{ym}-{min(day + 1, 28):02d}", "description": f"AMZN Mktp US*{k}B", "amount_cents": b}]
+    rows += [{"date": f"{ym}-{d:02d}", "description": "AMAZON MKTPL*NEW", "amount_cents": 100 + d} for d in range(1, 28)]
+    t = time.perf_counter()
+    out = client.post("/api/import/check", headers=H, json={"rows": rows}).json()
+    took = time.perf_counter() - t
+    assert sum(1 for o in out[:40] if o["duplicate_of"]) == 40
+    assert all(o["duplicate_of"] is None for o in out[40:])
+    assert took < 3, took
+
+
 def test_bills_and_income_misuse(client):
     login(client)
     bill = {"name": "Phone", "amount_cents": 4500, "frequency": "monthly", "category_id": 1}
