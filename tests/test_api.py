@@ -634,6 +634,28 @@ def test_statement_check_month_edge_and_split_charges(client):
     assert sum(1 for o in out if o["duplicate_of"]) == 2
 
 
+def test_statement_check_points_out_amount_typos(client):
+    """Logged $22.06 for a $22.60 charge: the row isn't 'already logged', but it points at the likely typo."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    mk = lambda cents, desc, day=10: client.post("/api/entries", headers=H, json={
+        "ym": ym, "category_id": 1, "amount_cents": cents, "description": desc, "date": f"{ym}-{day:02d}"}).json()["id"]
+    swapped = mk(2206, "groceries")          # digits swapped, any description
+    costco = mk(4590, "costco run", 12)      # same store, 40 cents off
+    mk(5000, "target", 12)                   # $0.90 off but a different store: not a typo hint
+    exact = mk(1234, "cafe")
+    out = client.post("/api/import/check", headers=H, json={"rows": [
+        {"date": f"{ym}-10", "description": "COSTCO WHSE #1030", "amount_cents": 2260},
+        {"date": f"{ym}-12", "description": "COSTCO WHSE #1030", "amount_cents": 4550},
+        {"date": f"{ym}-12", "description": "WALMART", "amount_cents": 4910},
+        {"date": f"{ym}-12", "description": "COSTCO WHSE", "amount_cents": 9999},
+        {"date": f"{ym}-10", "description": "CAFE", "amount_cents": 1234}]}).json()
+    assert out[0]["near"]["id"] == swapped and out[0]["duplicate_of"] is None
+    assert out[1]["near"]["id"] == costco
+    assert "near" not in out[2] and "near" not in out[3]
+    assert out[4]["duplicate_of"]["id"] == exact and "near" not in out[4]
+
+
 def test_statement_check_many_split_orders(client):
     """A long statement (he reconciles about once a year): every split order links, not just the first few, quickly."""
     import random, time

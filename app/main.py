@@ -1887,6 +1887,37 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                             for i in group:
                                 out[i] = {"duplicate_of": {**info, "split_total": total, "split_count": n}}
                             break
+    # Near misses: a row nothing matched, and a free entry that's probably the same purchase with an amount
+    # typo: the same digits swapped ($22.06 for $22.60), or the same store's name within $1.00. Shown as a
+    # hint, so a typo gets fixed rather than the purchase added a second time.
+    near_used = set()
+    for i, r in enumerate(body.rows):
+        if out[i]["duplicate_of"] is not None or not days[i]:
+            continue
+        d, store = days[i], _merchant(r.description)
+        lo, hi = d - dt.timedelta(days=4), d + dt.timedelta(days=4)
+        months = sorted({lo.isoformat()[:7], hi.isoformat()[:7]})
+        skip = list(set(used) | near_used)
+        sign = "> 0" if r.amount_cents > 0 else "< 0"
+        cands = conn.execute(
+            f"""SELECT t.id, t.description, t.date, t.ym, c.name AS category, t.amount_cents FROM transactions t
+               LEFT JOIN categories c ON c.id = t.category_id
+               WHERE t.kind IN ('spend','add') AND t.amount_cents {sign} AND t.amount_cents != ?
+                 AND abs(t.amount_cents) BETWEEN ? AND ?
+                 AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
+                      OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))
+                 {f"AND t.id NOT IN ({','.join('?' * len(skip))})" if skip else ""}
+               ORDER BY abs(t.amount_cents - ?)""",
+            (r.amount_cents, abs(r.amount_cents) // 10, abs(r.amount_cents) * 10, lo.isoformat(), hi.isoformat(),
+             *months, *skip, r.amount_cents)).fetchall()
+        digits = sorted(str(abs(r.amount_cents)))
+        for e in cands:
+            swapped = sorted(str(abs(e["amount_cents"]))) == digits
+            same_store = bool(store) and len(store) >= 3 and store in (e["description"] or "").lower()                 and abs(e["amount_cents"] - r.amount_cents) <= 100
+            if swapped or same_store:
+                near_used.add(e["id"])
+                out[i]["near"] = dict(e)
+                break
     return out
 
 
