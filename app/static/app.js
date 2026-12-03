@@ -1209,11 +1209,17 @@ function closeMonthDialog(ym) {
     const s = st.summary;
     const rows = s.categories.filter((c) => c.budget || c.spent);
     const early = ym >= todayISO().slice(0, 7);
+    const theirs = s.categories.filter((c) => c.track === "payback" && c.left);
+    const mine = s.left - theirs.reduce((a, c) => a + c.left, 0);
     const body = el("div.form", {},
       early ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {}, el("strong", {}, `${ymLabel(ym)} isn't over yet. `),
         `Closing now opens ${ymLabel(ymAdd(ym, 1))}, and anything you add from now on counts toward it. Late charges for ${ymLabel(ym, true)} can still go in if you reopen it.`)) : null,
       s.left > 0 ? el("p.close-sum.good-text", {}, el("strong", {}, `${money(s.left)} left over`), ` in ${ymLabel(ym)}, kept in your categories' banks.`)
         : s.left < 0 ? el("p.close-sum.warn-text", {}, el("strong", {}, `${money(-s.left)} over budget`), ` in ${ymLabel(ym)}, taken from your categories' banks.`) : null,
+      // Paid back money is in that total (it matches the sheet), but it isn't yours: say how much of it is theirs.
+      theirs.length ? el("p.small.muted", { style: "margin:0" }, "That includes Paid back money, which is someone else's: ",
+        theirs.map((c, i) => [i ? "; " : "", el("strong", {}, c.name), ` ${money(c.left)} this month (${c.left < 0 ? "spent for them, owed to you" : "sent by them, not yours"})`]).flat(),
+        `. Without it, your own categories ${mine >= 0 ? "have " + money(mine) + " left over" : "are " + money(-mine) + " over budget"}.`) : null,
       el("p.muted", { style: "margin:0" }, `Closing locks ${ymLabel(ym)}: its entries and budgets can't be changed (you can reopen it if needed). These leftovers are already counted in each envelope's bank balance.`),
       el("div.table-wrap", {}, el("table.t", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Leftover"), el("th.r", {}, "Bank after"))),

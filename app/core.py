@@ -608,6 +608,14 @@ def _require_category(conn, category_id: int, *, active: bool = False) -> None:
                           "Pick another category, or restore it in Settings → Categories.")
 
 
+def _in_month(conn, ym: str, category_id: int) -> None:
+    """Make sure the category is part of `ym` (it may have been created, or restored, after that month
+    began, and the month reopened since). Without its month row, an entry there would be saved but
+    counted nowhere: not in the month, not in the category's bank. It joins with a $0 budget."""
+    conn.execute("INSERT OR IGNORE INTO month_budgets(ym, category_id, amount_cents) VALUES (?,?,0)",
+                 (ym, category_id))
+
+
 def add_entry(conn, *, ym: str, category_id: int, amount_cents: int, kind: str = "spend",
               description: str = "", notes: str = "", date: str | None = None,
               intent: str | None = None, tag_ids: list[int] | None = None,
@@ -619,6 +627,7 @@ def add_entry(conn, *, ym: str, category_id: int, amount_cents: int, kind: str =
         raise BudgetError("Amount must be more than zero")
     require_open(conn, ym)
     _require_category(conn, category_id, active=source != "sheet")
+    _in_month(conn, ym, category_id)
     signed = amount_cents if kind == "spend" else -amount_cents
     cur = conn.execute(
         """INSERT INTO transactions(ym, category_id, amount_cents, kind, description, notes, date,
@@ -642,6 +651,7 @@ def add_move(conn, *, ym: str, from_id: int, to_id: int, amount_cents: int, note
     require_open(conn, ym)
     _require_category(conn, from_id)
     _require_category(conn, to_id, active=True)
+    _in_month(conn, ym, from_id); _in_month(conn, ym, to_id)
     move_id = uuid.uuid4().hex
     names = dict(conn.execute("SELECT id, name FROM categories WHERE id IN (?,?)", (from_id, to_id)).fetchall())
     desc = f"Move {names[from_id]} → {names[to_id]}"
@@ -725,7 +735,9 @@ def update_entry(conn, tx_id: int, **fields) -> None:
         for k in ("notes", "date", "ym"):
             if fields.get(k) is not None:
                 sets[k] = _clean_date(fields[k]) if k == "date" else fields[k]
-        for half in conn.execute("SELECT id, amount_cents FROM transactions WHERE move_id=?", (row["move_id"],)):
+        for half in conn.execute("SELECT id, amount_cents, category_id FROM transactions WHERE move_id=?", (row["move_id"],)).fetchall():
+            if "ym" in sets:
+                _in_month(conn, sets["ym"], half["category_id"])
             vals = dict(sets)
             if "amount_cents" in vals:
                 vals["amount_cents"] = vals["amount_cents"] if half["amount_cents"] > 0 else -vals["amount_cents"]
@@ -756,6 +768,8 @@ def update_entry(conn, tx_id: int, **fields) -> None:
         vals["reimbursed"] = int(bool(fields["reimbursed"]))
     if new_ym:
         vals["ym"] = new_ym
+    if row["kind"] != "record" and ("ym" in vals or "category_id" in vals):
+        _in_month(conn, vals.get("ym", row["ym"]), vals.get("category_id", row["category_id"]))
     _apply(conn, tx_id, vals)
     _set_tags(conn, tx_id, fields.get("tag_ids"))
 

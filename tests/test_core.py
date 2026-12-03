@@ -247,3 +247,27 @@ def test_bill_shares_add_up_to_the_year_exactly(conn):
     core.ensure_months(conn, "2027-12")
     got = [r[0] for r in conn.execute("SELECT amount_cents FROM month_budgets WHERE category_id=3 AND ym LIKE '2027-%' ORDER BY ym")]
     assert got == shares
+
+
+def test_money_into_a_reopened_month_for_a_newer_category_counts(conn):
+    """A category made after a month began, then that month reopened: entries, moves and edits there
+    must count (the category joins the month with a $0 budget), not be saved but counted nowhere."""
+    core.ensure_months(conn, "2026-01")
+    core.close_month(conn, "2026-01", None)
+    core.ensure_months(conn, "2026-02")
+    conn.execute("INSERT INTO categories(id, name, sort, track) VALUES (9,'Mom fund',9,'payback')")
+    conn.execute("INSERT INTO month_budgets(ym, category_id, amount_cents) VALUES ('2026-02', 9, 0)")
+    core.reopen_month(conn, "2026-01")
+    core.add_entry(conn, ym="2026-01", category_id=9, amount_cents=30000, kind="add", description="mom sent")
+    core.add_entry(conn, ym="2026-01", category_id=9, amount_cents=5000, description="phone bill")
+    mom = bal(conn, "2026-01", "Mom fund")
+    assert (mom["budget"], mom["left"], mom["balance"]) == (0, 25000, 25000)
+    core.add_move(conn, ym="2026-01", from_id=1, to_id=9, amount_cents=1000)
+    assert bal(conn, "2026-01", "Mom fund")["balance"] == 26000
+    # moving an entry of a newer category back into the reopened month
+    tid = core.add_entry(conn, ym="2026-02", category_id=9, amount_cents=700, description="late")
+    core.update_entry(conn, tid, ym="2026-01")
+    assert bal(conn, "2026-01", "Mom fund")["balance"] == 25300
+    # nothing saved anywhere it isn't counted
+    assert conn.execute("""SELECT count(*) FROM transactions t WHERE t.ym IS NOT NULL AND NOT EXISTS
+        (SELECT 1 FROM month_budgets b WHERE b.ym = t.ym AND b.category_id = t.category_id)""").fetchone()[0] == 0
