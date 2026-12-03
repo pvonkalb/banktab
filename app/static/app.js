@@ -2967,7 +2967,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
             (dup.ym !== r.date.slice(0, 7) ? ` (counted in ${ymLabel(dup.ym, true)})` : "")) : null,
           near ? el("span.warn-text", {}, ` · close to “${near.description || "(no description)"}” ${money(Math.abs(near.amount_cents))}${near.category ? " in " + near.category : ""}. A typo? `,
             el("a", { href: `#/edit/${near.id}` }, "Fix that entry"), " instead of adding this, or tick it if it's a second purchase.") : null,
-          twin ? el("span", {}, ` · Same amount as the ${dateLabel(twin.linked_date)} charge, but Banktab only has ${twin.count === 1 ? "one" : twin.count} ` +
+          twin ? el("span.warn-text", {}, ` · Same amount as the ${dateLabel(twin.linked_date)} charge, but Banktab only has ${twin.count === 1 ? "one" : twin.count} ` +
             `${money(Math.abs(twin.amount_cents))} “${twin.description || "(no description)"}”. Bought it twice? Then add this one.`) : null,
           payment && !dup ? el("span.warn-text", {}, " · looks like a card payment or transfer") : null,
           pay && !dup ? el("span.warn-text", {}, " · looks like your pay, which is already counted as income") : null,
