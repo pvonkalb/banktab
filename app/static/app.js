@@ -1400,16 +1400,17 @@ async function renderEntryForm(params, editId) {
   // person may have logged or covered something since). Use the amount as it is now.
   if (coverCat && !existing) amount.value = coverCat.left < 0 ? centsToInput(-coverCat.left) : "";
   // Order for picking a source: everyday spending first, bills next, saving buckets last (so covering an
-  // overspend doesn't quietly raid savings), and within each, most money left this month first.
-  const trackRank = { spending: 0, bill: 1, saving: 2 };
+  // overspend doesn't quietly raid savings), and within each, most money left this month first. Paid back
+  // categories hold someone else's money, so they come last and are never suggested.
+  const trackRank = { spending: 0, bill: 1, saving: 2, payback: 3 };
   const bySpare = (a, b) => (trackRank[a.track] ?? 0) - (trackRank[b.track] ?? 0) || (balances[b.id] ?? 0) - (balances[a.id] ?? 0);
   if (coverCat && !st.from) {  // covering an overspend: suggest the spending category with the most left
-    const best = activeCats.filter((c) => !c.archived && c.id !== st.to && c.track !== "saving" && (balances[c.id] ?? 0) > 0)
+    const best = activeCats.filter((c) => !c.archived && c.id !== st.to && c.track !== "saving" && c.track !== "payback" && (balances[c.id] ?? 0) > 0)
       .sort(bySpare)[0];
     if (best) st.sources[0].from = best.id;
   }
   const moveCheck = el("div.move-check", { "aria-live": "polite" });
-  const catLabel = (c) => `${c.name} · ${money(balances[c.id] ?? 0)} left${c.track === "saving" ? " (saving)" : ""}`;
+  const catLabel = (c) => `${c.name} · ${money(balances[c.id] ?? 0)} left${c.track === "saving" ? " (saving)" : c.track === "payback" ? " (someone else's)" : ""}`;
   function catSelect(value, choices, onPick, label) {
     const sel = el("select.input", { "aria-label": label, onchange: (e) => onPick(e.target.value ? +e.target.value : null) },
       el("option", { value: "" }, "Pick a category"), choices.map((c) => el("option", { value: c.id }, catLabel(c))));
@@ -1463,6 +1464,10 @@ async function renderEntryForm(params, editId) {
         warn.push(`${catById(x.from)?.name} goes to ${money(left - amt)} left this month.`);
         if (!x.sel?.classList.contains("is-bad")) flag(x.sel, "is-warn");
       }
+    }
+    for (const x of st.sources) if (x.from && x.from !== st.to && catById(x.from)?.track === "payback") {
+      warn.push(`${catById(x.from).name} is someone else's money (Paid back). Only move it out for something you bought for them.`);
+      if (!x.sel?.classList.contains("is-bad")) flag(x.sel, "is-warn");
     }
     if (!bad.length) err.textContent = "";
     const line = (cls, icon, t) => el(`div.chk.chk-${cls}`, {}, el(`span.st.s-${cls}`, {}, statusGlyph(icon)),
