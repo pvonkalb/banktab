@@ -2949,7 +2949,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
   // Paychecks are already counted as income (Settings → Income); adding one to a category would count it twice.
   const PAY = /\b(payroll|direct dep(osit)?|dir dep|salary|paycheck)\b/i;
   const items = rows.map((r, i) => {
-    const dup = checks[i].duplicate_of, near = checks[i].near;
+    const dup = checks[i].duplicate_of, near = checks[i].near, twin = checks[i].twin;
     const pay = r.amount_cents < 0 && PAY.test(r.description);
     const payment = !pay && PAYMENT.test(r.description);
     const ym = opens.includes(r.date.slice(0, 7)) ? r.date.slice(0, 7) : latestOpen();
@@ -2967,6 +2967,8 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
             (dup.ym !== r.date.slice(0, 7) ? ` (counted in ${ymLabel(dup.ym, true)})` : "")) : null,
           near ? el("span.warn-text", {}, ` · close to “${near.description || "(no description)"}” ${money(Math.abs(near.amount_cents))}${near.category ? " in " + near.category : ""}. A typo? `,
             el("a", { href: `#/edit/${near.id}` }, "Fix that entry"), " instead of adding this, or tick it if it's a second purchase.") : null,
+          twin ? el("span", {}, ` · Banktab has ${twin.count === 1 ? "one" : twin.count} “${twin.description || "(no description)"}” ${money(Math.abs(twin.amount_cents))}` +
+            `${twin.date ? "" : " in " + ymLabel(twin.ym, true)}, already linked to the ${dateLabel(twin.linked_date)} charge. If both were real purchases, add this one.`) : null,
           payment && !dup ? el("span.warn-text", {}, " · looks like a card payment or transfer") : null,
           pay && !dup ? el("span.warn-text", {}, " · looks like your pay, which is already counted as income") : null,
           ym !== r.date.slice(0, 7) ? el("span", {}, ` · ${ymLabel(r.date.slice(0, 7), true)} is closed`) : null)),

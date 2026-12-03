@@ -656,6 +656,22 @@ def test_statement_check_points_out_amount_typos(client):
     assert out[4]["duplicate_of"]["id"] == exact and "near" not in out[4]
 
 
+def test_statement_check_explains_a_second_identical_charge(client):
+    """Two $22.60 Costco charges on the card, one line in the sheet (month only): the leftover row says
+    the one entry is already linked to the other charge."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    one = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 2260, "description": "costco"}).json()["id"]
+    out = client.post("/api/import/check", headers=H, json={"rows": [
+        {"date": f"{ym}-28", "description": "COSTCO WHSE #1030", "amount_cents": 2260},
+        {"date": f"{ym}-10", "description": "COSTCO WHSE #1030", "amount_cents": 2260},
+        {"date": f"{ym}-10", "description": "CAFE", "amount_cents": 777}]}).json()
+    assert out[0]["duplicate_of"]["id"] == one
+    assert out[1]["duplicate_of"] is None and out[1]["twin"]["id"] == one
+    assert out[1]["twin"]["linked_date"] == f"{ym}-28" and out[1]["twin"]["count"] == 1
+    assert "twin" not in out[2]
+
+
 def test_statement_check_many_split_orders(client):
     """A long statement (he reconciles about once a year): every split order links, not just the first few, quickly."""
     import random, time

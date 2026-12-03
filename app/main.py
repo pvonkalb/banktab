@@ -1813,8 +1813,8 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                         abs(julianday(COALESCE(t.posted_date, t.date, t.ym || '-15')) - julianday(?)), t.id DESC LIMIT 1""",
             (cents, lo.isoformat(), hi.isoformat(), *months, *used, near.isoformat()[:7], near.isoformat())).fetchone()
 
-    days = []
-    for r in body.rows:
+    days, linked_to = [], {}     # entry id -> the row it accounts for
+    for i, r in enumerate(body.rows):
         try:
             d = dt.date.fromisoformat(r.date)
         except ValueError:
@@ -1822,7 +1822,7 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
         days.append(d)
         m = find(r.amount_cents, d - dt.timedelta(days=4), d + dt.timedelta(days=4), d)
         if m:
-            used.append(m["id"])
+            used.append(m["id"]); linked_to[m["id"]] = i
         out.append({"duplicate_of": dict(m) if m else None})
 
     # Split charges, among the spending rows nothing matched yet. Each row starts a one-week window of
@@ -1918,6 +1918,24 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                 near_used.add(e["id"])
                 out[i]["near"] = dict(e)
                 break
+    # Twins: a row nothing matched, but an entry with that exact amount nearby already accounts for another
+    # row (the card has two $22.60 Costco trips, the sheet one line). Say so, so it doesn't look like a miss.
+    for i, r in enumerate(body.rows):
+        if out[i]["duplicate_of"] is not None or "near" in out[i] or not days[i] or not linked_to:
+            continue
+        d = days[i]
+        lo, hi = d - dt.timedelta(days=4), d + dt.timedelta(days=4)
+        months = sorted({lo.isoformat()[:7], hi.isoformat()[:7]})
+        ids = list(linked_to)
+        twins = conn.execute(
+            f"""SELECT t.id, t.description, t.date, t.ym, c.name AS category, t.amount_cents FROM transactions t
+               LEFT JOIN categories c ON c.id = t.category_id
+               WHERE t.amount_cents = ? AND t.id IN ({','.join('?' * len(ids))})
+                 AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
+                      OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))""",
+            (r.amount_cents, *ids, lo.isoformat(), hi.isoformat(), *months)).fetchall()
+        if twins:
+            out[i]["twin"] = {**dict(twins[0]), "count": len(twins), "linked_date": body.rows[linked_to[twins[0]["id"]]].date}
     return out
 
 
