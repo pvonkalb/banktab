@@ -3043,7 +3043,8 @@ async function renderStatement() {
   $app.replaceChildren(shell("month", topBar("Check a statement", "#/month"),
     el("p.muted", { style: "margin-top:0;max-width:680px" },
       "Download your card or bank activity as a CSV (Capital One, US Bank and most banks offer it) and pick it here. ",
-      "Banktab shows what's on the statement but not logged yet, ready to add, and anything logged that isn't on it. Nothing is added until you say so."),
+      "Banktab shows what's on the statement but not logged yet, ready to add, and anything logged that isn't on it. Nothing is added until you say so. ",
+      "Orders split into several charges (Amazon often does) match your one entry for the total, and a charge that looks like a typo of an entry points you to it."),
     el("div.card.pad", { style: "max-width:680px;margin-bottom:14px" }, file),
     area));
 }

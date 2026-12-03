@@ -79,6 +79,11 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   *already logged*, *card payments, transfers and pay* (left out so nothing counts twice), and *in Banktab
   but not on this statement*, which is where typos and double entries show up. It remembers each bank's
   columns, so after the first time it goes straight to the review. Nothing is added until you say so.
+  It knows how cards really charge: an order split into several charges (Amazon $42.17 + $65.30) matches
+  the one entry for its total, a purchase on the 31st matches an entry logged with the next month, and a
+  charge that's probably a typo of something logged ($22.60 vs $22.06) points at that entry instead of
+  offering a second copy. New rows are filled with your own name for the store ("costco", not
+  "COSTCO WHSE #1030") and the category you usually use with it.
 
 **Seeing where it went**
 - **Dashboard** with every envelope's budget, spending and balance in one table, and an icon for how each
