@@ -150,6 +150,7 @@ function dateLabel(d) {
 function todayISO() { return S?.today || new Date().toISOString().slice(0, 10); }
 
 function toast(msg, bad = false) {
+  dbg.log("toast", { msg, bad });
   $toast.textContent = msg;
   $toast.className = "show" + (bad ? " bad" : "");
   clearTimeout(toast.t);
@@ -172,9 +173,16 @@ async function api(method, path, body, { once } = {}) {
     opts.body = JSON.stringify(body);
   }
   if (once) opts.headers["Idempotency-Key"] = `${once}:${fingerprint(opts.body || "")}`;
+  const t0 = performance.now();
+  const rec = (status, extra) => {
+    if (!dbg.s || path.startsWith("/api/debug")) return;
+    const sent = body !== undefined && method !== "GET" && !DBG_PRIVATE.some((p) => path.startsWith(p)) ? { body } : {};
+    dbg.log("api", { m: method, p: path, s: status, ms: Math.round(performance.now() - t0), ...sent, ...extra });
+  };
   let r;
   try { r = await fetch(path, opts); }
   catch {
+    rec(0, { err: navigator.onLine === false ? "offline" : "no answer" });
     // No answer at all (no signal, server down). Say plainly whether anything could have been saved.
     const offline = navigator.onLine === false;
     if (method === "GET") throw new Error(offline ? "You're offline, so Banktab can't load right now. Try again when you have signal."
@@ -183,6 +191,7 @@ async function api(method, path, body, { once } = {}) {
       : "Couldn't reach Banktab, so this may not have saved. Press Save again when you have signal: if it did go through, it won't be added twice.");
   }
   if (r.status === 401 && !path.startsWith("/api/login")) {  // a wrong password or code is just an error message
+    rec(401, { err: "logged out" });
     S = null;
     // The login ended mid-form (expired, or signed out from another device): keep what was typed so it's
     // back on the form after logging in. Only in this browser tab (sessionStorage), and only for a day.
@@ -194,9 +203,226 @@ async function api(method, path, body, { once } = {}) {
   if (!r.ok) {
     let msg = data?.detail;
     if (Array.isArray(msg)) msg = msg.map((d) => d.msg).join(", ");
+    rec(r.status, { err: msg || null });
     throw new Error(msg || `Something went wrong (${r.status})`);
   }
+  rec(r.status, { size: Number(r.headers.get("content-length")) || undefined });
   return data;
+}
+
+// ------------------------------------------------------------------ debug mode
+// Settings → Account → Debug mode records one flow on this device, to help track down a problem: the
+// screens opened, what was tapped, which fields changed (never what was typed in them), what each save
+// sent and got back, red messages and browser errors, plus notes left with "Something's wrong". Steps are
+// sent to this Banktab server in small batches and kept there 7 days. Secret fields are blanked here and
+// again on the server; login, password and two-step screens never send what's on the form.
+const DBG_KEY = "banktab.debug";
+const DBG_SECRET = /pass|totp|recovery|token|secret|cookie|authori|^(code|key|otp|current|new)$/i;
+const DBG_PRIVATE = ["/api/login", "/api/signup", "/api/forgot", "/api/reset", "/api/join", "/api/account/password", "/api/account/2fa"];
+const APP_V = new URL(import.meta.url).searchParams.get("v") || "";
+function dbgScrub(v, depth = 0) {
+  if (depth > 6) return "…";
+  if (Array.isArray(v)) return v.slice(0, 200).map((x) => dbgScrub(x, depth + 1));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).slice(0, 60).map(([k, x]) => [k, DBG_SECRET.test(k) ? "•••" : dbgScrub(x, depth + 1)]));
+  return typeof v === "string" ? v.slice(0, 20000) : v;
+}
+const dbg = {
+  s: null,        // { id, until } while on
+  buf: [],
+  timer: 0,
+  sending: false,
+  load() {
+    try {
+      const s = JSON.parse(localStorage.getItem(DBG_KEY) || "null");
+      if (s && s.until > Date.now()) { this.s = s; this.buf = JSON.parse(sessionStorage.getItem(DBG_KEY) || "[]"); }
+      else localStorage.removeItem(DBG_KEY);
+    } catch { /* private mode: debug mode just can't be used */ }
+  },
+  on() { if (this.s && this.s.until <= Date.now()) this.end(); return !!this.s; },
+  set(row) {
+    this.s = { id: row.id, until: Date.now() + row.left_s * 1000 };
+    try { localStorage.setItem(DBG_KEY, JSON.stringify(this.s)); } catch { /* fine */ }
+  },
+  end() {
+    this.s = null; this.buf = []; clearTimeout(this.timer);
+    try { localStorage.removeItem(DBG_KEY); sessionStorage.removeItem(DBG_KEY); } catch { /* fine */ }
+    document.querySelectorAll(".dbar").forEach((b) => b.remove());
+  },
+  keep() { try { sessionStorage.setItem(DBG_KEY, JSON.stringify(this.buf)); } catch { /* fine */ } },
+  log(k, data = {}) {
+    if (!this.on()) return;
+    this.buf.push({ k, t: new Date().toISOString(), ...dbgScrub(data) });
+    if (this.buf.length > 600) this.buf.splice(0, this.buf.length - 600);
+    this.keep();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), k === "error" ? 300 : 5000);
+  },
+  // Its own fetch (not api()), so sending steps isn't itself recorded and never shows an error.
+  async flush(keepalive = false) {
+    if (!this.on() || !this.buf.length || this.sending) return;
+    this.sending = true;
+    const batch = [];
+    let size = 0;
+    for (const e of this.buf) {
+      const n = JSON.stringify(e).length;
+      if (batch.length && (batch.length >= 200 || size + n > (keepalive ? 60000 : 200000))) break;
+      batch.push(e); size += n;
+    }
+    try {
+      const r = await fetch(`/api/debug/${this.s.id}/events`, { method: "POST", keepalive, credentials: "same-origin",
+        headers: { "X-Budget": "1", "Content-Type": "application/json" }, body: JSON.stringify({ events: batch }) });
+      if (r.ok) { this.buf.splice(0, batch.length); this.keep(); }
+      else if (r.status === 404 || r.status === 409) {
+        const d = await r.json().catch(() => null);
+        this.end();
+        if (d?.detail) toast(d.detail);
+      }
+      // 401 (logged out) or a server hiccup: keep the steps and try again later.
+    } catch { /* offline: keep them */ }
+    this.sending = false;
+    if (this.on() && this.buf.length) { clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 5000); }
+  },
+  async stop(quiet = false) {
+    if (!this.s) return;
+    await this.flush();
+    try { await api("POST", `/api/debug/${this.s.id}/stop`); } catch { /* it ends by itself anyway */ }
+    this.end();
+    if (!quiet) toast("Debug mode is off");
+  },
+};
+dbg.load();
+
+function dbgDevice() {
+  const ua = navigator.userAgent;
+  const os = (ua.match(/iPhone|iPad|Android|Windows|Mac OS X|CrOS|Linux/) || ["Other"])[0].replace("Mac OS X", "Mac").replace("CrOS", "ChromeOS");
+  const br = /Edg\//.test(ua) ? "Edge" : /Firefox\/|FxiOS/.test(ua) ? "Firefox" : /OPR\//.test(ua) ? "Opera"
+    : /Chrome\/|CriOS/.test(ua) ? (/Brave/.test(ua) ? "Brave" : "Chrome") : /Safari\//.test(ua) ? "Safari" : "Browser";
+  const theme = document.documentElement.dataset.theme === "paper" ? "Paper" : "Bank";
+  return `${os} · ${br} · ${innerWidth}×${innerHeight} · ${theme} theme`;
+}
+const dbgLeft = () => {
+  const m = Math.max(0, Math.ceil(((dbg.s?.until || 0) - Date.now()) / 60000));
+  return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`;
+};
+const dbgUntil = () => new Date(dbg.s.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+function dbgBar() {
+  return el("div.dbar", { role: "status" },
+    el("span.dbar-dot", { "aria-hidden": "true" }),
+    el("span", { title: "Debug mode is recording this device" }, el("b", {}, "Debug", el("span.dbar-wide", {}, " mode")), " · ", el("span.dbar-left", {}, dbgLeft()), el("span.dbar-wide", {}, " left")),
+    el("span.dbar-sp"),
+    el("button.btn.sm.primary", { type: "button", "data-dbg": "1", onclick: dbgNote }, "Something's wrong"),
+    el("button.btn.sm", { type: "button", "data-dbg": "1", onclick: async () => { await dbg.stop(); if (location.hash.startsWith("#/settings")) render(); } }, "Stop"));
+}
+setInterval(() => {
+  const bars = document.querySelectorAll(".dbar");
+  if (!bars.length) return;
+  if (!dbg.on()) return;
+  bars.forEach((b) => { const l = b.querySelector(".dbar-left"); if (l) l.textContent = dbgLeft(); });
+}, 15000);
+
+function dbgNote() {
+  // The text of the screen as it is now (not the dialog). Pop-ups that show secrets (two-step setup,
+  // recovery codes) are outside #app, so they're never part of it.
+  const screen = (($app.querySelector("main") || $app).innerText || "").replace(/\n{3,}/g, "\n\n").slice(0, 20000);
+  const text = el("textarea.input", { rows: 4, maxlength: 2000, placeholder: "e.g. I moved $50 to Gas but Gas still shows the old amount", "aria-label": "What went wrong" });
+  const inc = el("input", { type: "checkbox", checked: true });
+  const close = modal("Something's wrong", el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (!text.value.trim()) { text.focus(); return toast("Add a few words about what went wrong", true); }
+      dbg.log("note", { text: text.value.trim(), hash: location.hash, ...(inc.checked ? { screen } : {}) });
+      await dbg.flush();
+      close();
+      toast("Noted. Keep going, or press Stop when you're done.");
+    },
+  },
+    el("p.muted", { style: "margin:0" }, "What did you expect to happen? A few words is plenty."),
+    text,
+    el("label.dbg-check", {}, inc, el("span", {}, "Include the text on this screen",
+      el("span.small.faint", { style: "display:block" }, "So the numbers you're looking at can be checked against the saved ones. Never includes passwords or codes."))),
+    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), el("button.btn.primary", { type: "submit" }, "Save note"))));
+}
+
+// What was tapped and which fields changed. Labels only: never what was typed.
+const dbgLabel = (n) => (n.getAttribute("aria-label") || n.title || n.innerText || n.value && n.type === "submit" && n.value || n.name || n.id || n.tagName.toLowerCase()).trim().replace(/\s+/g, " ").slice(0, 80);
+document.addEventListener("click", (e) => {
+  if (!dbg.s || !(e.target instanceof Element) || e.target.closest("[data-dbg]")) return;
+  let n = e.target.closest("button,a,summary,label,select,input,textarea,[role=button],[role=menuitem],[role=tab]");
+  if (!n) {  // a tappable row or tile; a tap on empty space isn't recorded
+    n = e.target;
+    while (n && n !== document.body && getComputedStyle(n).cursor !== "pointer") n = n.parentElement;
+    if (!n || n === document.body) return;
+  }
+  dbg.log("tap", { what: dbgLabel(n), tag: n.tagName.toLowerCase(), ...(n.tagName === "A" && n.getAttribute("href") ? { href: n.getAttribute("href") } : {}) });
+}, true);
+document.addEventListener("change", (e) => {
+  const n = e.target;
+  if (!dbg.s || !(n instanceof Element) || n.closest("[data-dbg]")) return;
+  const field = n.getAttribute("aria-label") || n.closest(".field")?.querySelector("label")?.innerText || n.name || n.placeholder || n.id || n.type;
+  const extra = n.type === "checkbox" || n.type === "radio" ? { checked: n.checked }
+    : n.tagName === "SELECT" ? { picked: n.selectedOptions[0]?.textContent?.slice(0, 80) } : {};
+  dbg.log("change", { field: String(field).trim().slice(0, 80), type: n.type || n.tagName.toLowerCase(), ...extra });
+}, true);
+window.addEventListener("error", (e) => dbg.log("error", { msg: e.message, src: `${e.filename}:${e.lineno}:${e.colno}`, stack: e.error?.stack?.slice(0, 4000) }));
+window.addEventListener("unhandledrejection", (e) => dbg.log("error", { msg: String(e.reason?.message || e.reason), stack: e.reason?.stack?.slice(0, 4000) }));
+document.addEventListener("visibilitychange", () => { if (document.hidden) dbg.flush(true); });
+window.addEventListener("pagehide", () => dbg.flush(true));
+
+async function dbgStart() {
+  const r = await api("POST", "/api/debug/start", { device: dbgDevice() });
+  dbg.buf = [];
+  dbg.set(r);
+  dbg.log("info", { ua: navigator.userAgent, screen: `${screen.width}×${screen.height}`, window: `${innerWidth}×${innerHeight}`,
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone, offset: -new Date().getTimezoneOffset(),
+    theme: document.documentElement.dataset.theme, accent: document.documentElement.dataset.accent, app: APP_V,
+    standalone: matchMedia("(display-mode: standalone)").matches, online: navigator.onLine });
+}
+
+const utcDate = (s) => new Date(s.replace(" ", "T") + "Z");
+function debugCard() {
+  const card = el("div.card.pad.form", { style: "max-width:520px;margin-bottom:14px" }, el("h2.card-title", {}, "Debug mode"), el("p.faint.small", {}, "Loading…"));
+  const act = (fn) => async (e) => { e.currentTarget.disabled = true; try { await fn(); } catch (x) { toast(x.message, true); } render(); };
+  api("GET", "/api/debug").then(({ sessions, keep_days }) => {
+    const live = sessions.find((s) => s.active);
+    if (dbg.s && (!live || live.id !== dbg.s.id)) dbg.end();          // ended elsewhere or ran out
+    if (live && dbg.s?.id === live.id) dbg.set(live);                   // keep the timer in step with the server
+    const what = el("ul.small.muted", { style: "margin:4px 0 0;padding-left:18px" },
+      el("li", {}, "Records the screens you open, the buttons you press, what each save sent and got back, and any errors. Not what you type, until you save it."),
+      el("li", {}, "Only for you, on this device. It turns itself off after an hour."),
+      el("li", {}, `Kept on your Banktab server only, never sent anywhere else, and deleted after ${keep_days} days.`),
+      el("li", {}, "Never records passwords, two-step codes or recovery codes."));
+    const head = (on) => el("h2.card-title", {}, "Debug mode ", el("span.pill", { class: on ? "open" : null }, on ? "On" : "Off"));
+    if (dbg.on()) {
+      card.replaceChildren(head(true),
+        el("p.muted", { style: "margin:0" }, `Recording on this device until ${dbgUntil()} (${dbgLeft()} left). Go through the steps that went wrong, and tap `,
+          el("b", {}, "Something's wrong"), " in the bar at the top when you see it."),
+        el("p.small.faint", { style: "margin:0" }, `${live.steps + dbg.buf.length} steps · ${live.notes} note${live.notes === 1 ? "" : "s"} so far. When you're done, turn it off and ask whoever runs your Banktab server to check your debug session.`),
+        el("div.actions", {},
+          el("button.btn.primary", { type: "button", "data-dbg": "1", onclick: act(() => dbg.stop()) }, "Turn off"),
+          el("button.btn", { type: "button", "data-dbg": "1", onclick: act(async () => { dbg.set(await api("POST", `/api/debug/${dbg.s.id}/extend`)); toast(`Debug mode now runs until ${dbgUntil()}`); }) }, "Add an hour")));
+    } else if (live) {
+      card.replaceChildren(head(true),
+        el("p.muted", { style: "margin:0" }, `On for another device (${live.device || "another browser"}) until ${utcDate(live.ends_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. This device isn't being recorded.`),
+        el("div.actions", {},
+          el("button.btn", { type: "button", onclick: act(() => api("POST", `/api/debug/${live.id}/stop`)) }, "Turn it off there"),
+          el("button.btn.primary", { type: "button", onclick: act(dbgStart) }, "Record this device instead")));
+    } else {
+      card.replaceChildren(head(false),
+        el("p.muted", { style: "margin:0" }, "Found something that looks wrong or doesn't work? Turn this on, do the thing again, and tap ",
+          el("b", {}, "Something's wrong"), " where it happens. Banktab writes down each step so the problem can be traced and fixed."),
+        what,
+        el("div.actions", {}, el("button.btn.primary", { type: "button", onclick: act(dbgStart) }, "Turn on for 1 hour")));
+    }
+    const past = sessions.map((s) => el("div.dbg-sess", {},
+      el("div", {}, el("b", {}, utcDate(s.started_at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })),
+        s.active ? " · on now" : ` · ${Math.max(1, Math.round((utcDate(s.ended_at || s.ends_at) - utcDate(s.started_at)) / 60000))} min`,
+        el("div.small.faint", {}, `${s.steps} steps · ${s.notes} note${s.notes === 1 ? "" : "s"}${s.device ? " · " + s.device : ""}`)),
+      el("button.btn.sm", { type: "button", "data-dbg": "1", onclick: () => confirmBox("Delete this debug session?", "Its recorded steps and notes are deleted from the server now, instead of after a week.", "Delete",
+        async () => { await api("DELETE", `/api/debug/${s.id}`); if (dbg.s?.id === s.id) dbg.end(); toast("Deleted"); render(); }, true) }, "Delete")));
+    if (past.length) card.append(el("div", { style: "margin-top:6px" }, el("div.small.faint", {}, `Recent sessions (each is deleted ${keep_days} days after it starts)`), past));
+  }).catch((x) => card.replaceChildren(el("h2.card-title", {}, "Debug mode"), el("p.err", {}, x.message)));
+  return card;
 }
 
 async function loadState(ym) {
@@ -260,8 +486,16 @@ function shell(active, ...content) {
       link("#/settings", "gear", "Settings", "settings", "wide-only"),
       moreBtn, menu,
     ),
-    el("main", {}, ...content),
+    el("main", {}, ...dbgWrap(content)),
   );
+}
+
+// While debug mode is on, its bar goes in the screen's sticky header so it stays in view.
+function dbgWrap(content) {
+  if (!dbg.on()) return content;
+  const head = content.find((c) => c instanceof Element && c.matches("header.top"));
+  if (head) { head.classList.add("has-dbar"); head.prepend(dbgBar()); return content; }
+  return [dbgBar(), ...content];
 }
 
 function topBar(title, backHref, ...right) {
@@ -500,6 +734,8 @@ function renderPrivacy() {
       el("h2", {}, "What's stored"),
       p("Your name, email, a scrambled (hashed) version of your password, and whatever you put in your budget: categories, entries, notes, bills and income. ",
         "Each household's budget is kept in its own separate file, so households can't see each other's data."),
+      p("Only if you turn on Debug mode (Settings → Account): the screens you open, what you tap and what each save sends, kept on this server for 7 days to help fix a problem, then deleted. ",
+        "It never records passwords or codes, turns itself off after an hour, and isn't in backups."),
       el("h2", {}, "Who can see it"),
       p("Everyone in your household, and the person who runs the server. They can technically open the files, the same as anyone hosting a website, ",
         "and only do so to fix problems or restore a backup."),
@@ -3023,12 +3259,13 @@ function settingsAccount(body) {
       el("div.row2", {}, el("div.field", {}, el("label", {}, "Current"), cur), el("div.field", {}, el("label", {}, "New (10+ characters)"), nw)),
       el("div.actions", {}, el("button.btn.primary", { type: "submit" }, "Change password"))),
     twofaCard(),
+    debugCard(),
     el("div.card.pad.form", { style: "max-width:520px" },
       el("div.actions", {},
         el("a.btn", { href: "/api/export.csv" }, "Download all entries (CSV)"),
         el("a.btn", { href: "#/privacy" }, "Privacy"),
         el("button.btn", { onclick: async () => { try { const r = await api("POST", "/api/account/logout-others"); toast(r.signed_out ? `Signed out ${r.signed_out} other device${r.signed_out > 1 ? "s" : ""}` : "No other devices were signed in"); } catch (x) { toast(x.message, true); } } }, "Sign out other devices"),
-        el("button.btn.danger", { onclick: async () => { await api("POST", "/api/logout"); S = null; location.hash = "#/login"; } }, "Log out")),
+        el("button.btn.danger", { onclick: async () => { await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; } }, "Log out")),
       el("p.small.faint.about", { style: "margin:0" })));
   getConfig().then(() => {
     const about = body.querySelector("p.about");
@@ -3412,6 +3649,7 @@ async function renderStatement() {
 
 async function render() {
   draftSaver = null;
+  dbg.log("screen", { hash: location.hash || "#/bank" });
   const raw = location.hash.replace(/^#/, "") || "/bank";
   const [path, query = ""] = raw.split("?");
   const params = new URLSearchParams(query);

@@ -80,3 +80,19 @@ CREATE TABLE IF NOT EXISTS tokens (
     expires_at    TEXT NOT NULL,
     used_at       TEXT
 );
+
+-- Debug mode: a person records one flow (screens, taps, saves, errors) to help track down a problem.
+-- The steps themselves are JSON lines in <data>/debug/<id>.jsonl, kept 7 days, never in backups.
+CREATE TABLE IF NOT EXISTS debug_sessions (
+    id            TEXT PRIMARY KEY,                    -- random, also the file name
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    household_id  INTEGER NOT NULL,
+    device        TEXT NOT NULL DEFAULT '',
+    started_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    ends_at       TEXT NOT NULL,                       -- turns itself off then (UTC)
+    ended_at      TEXT,                                -- stopped early
+    steps         INTEGER NOT NULL DEFAULT 0,
+    notes         INTEGER NOT NULL DEFAULT 0,
+    bytes         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_debug_user ON debug_sessions(user_id);

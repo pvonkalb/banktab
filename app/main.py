@@ -126,6 +126,8 @@ def _start_backups() -> None:
                 if not runs or time.time() - runs[-1].stat().st_mtime > 20 * 3600:
                     with _lock:
                         accounts.backup_all(DATA_DIR, dest, BACKUP_KEEP)
+                with _lock:
+                    _debug_cleanup(_acct)
             except Exception:
                 accounts.log.exception("Automatic backup failed")
             time.sleep(3600)
@@ -2038,6 +2040,172 @@ def import_commit(body: ImportCommit, request: Request, user=Depends(current_use
                                  description=r.description, date=r.date, user_id=user["id"], source="csv")
             conn.execute("UPDATE transactions SET posted_date=date WHERE id=?", (tid,))
         return once.done({"added": len([r for r in body.rows if r.amount_cents])})
+
+
+# ---------------------------------------------------------------- debug mode
+
+# One person records one flow to help track down a problem: the screens they open, what they tap,
+# what each save sent and got back, and any errors, plus notes where something looked wrong. Only
+# their own sessions are visible to them; the steps live in <data>/debug/<id>.jsonl on this server,
+# are never in backups, and are deleted 7 days after the session starts. Secrets are scrubbed here
+# as well as in the browser, so a client that forgets can't store a password.
+DEBUG_HOURS, DEBUG_MAX_HOURS, DEBUG_KEEP_DAYS = 1, 4, 7
+DEBUG_MAX_FILE = 5 * 1024 * 1024
+DEBUG_MAX_BATCH = 256 * 1024
+DEBUG_KINDS = {"start", "screen", "tap", "change", "api", "toast", "error", "note", "stop", "info"}
+_SECRET_KEY = re.compile(r"pass|totp|recovery|token|secret|cookie|authori|^(code|key|otp|current|new)$", re.I)
+_PRIVATE_PATHS = ("/api/login", "/api/signup", "/api/forgot", "/api/reset", "/api/join",
+                  "/api/account/password", "/api/account/2fa")
+_DEBUG_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def _debug_dir() -> Path:
+    return DATA_DIR / "debug"
+
+
+def _utc(delta_s: float = 0) -> str:
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=delta_s)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _scrub(v, depth=0):
+    """Copy of an event with secret-looking fields blanked and long text cut."""
+    if depth > 6:
+        return "…"
+    if isinstance(v, dict):
+        return {str(k)[:60]: ("•••" if _SECRET_KEY.search(str(k)) else _scrub(x, depth + 1)) for k, x in list(v.items())[:60]}
+    if isinstance(v, list):
+        return [_scrub(x, depth + 1) for x in v[:200]]
+    if isinstance(v, str):
+        return v[:20000]
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    return str(v)[:200]
+
+
+def _debug_cleanup(conn) -> None:
+    """Delete sessions older than DEBUG_KEEP_DAYS, and step files with no session (a deleted login)."""
+    old = [r[0] for r in conn.execute("SELECT id FROM debug_sessions WHERE started_at < datetime('now', ?)",
+                                      (f"-{DEBUG_KEEP_DAYS} days",))]
+    conn.execute("DELETE FROM debug_sessions WHERE started_at < datetime('now', ?)", (f"-{DEBUG_KEEP_DAYS} days",))
+    d = _debug_dir()
+    if d.is_dir():
+        keep = {r[0] for r in conn.execute("SELECT id FROM debug_sessions")}
+        for f in d.glob("*.jsonl"):
+            if f.stem not in keep or f.stem in old:
+                f.unlink(missing_ok=True)
+
+
+def _debug_row(r) -> dict:
+    out = {k: r[k] for k in ("id", "device", "started_at", "ends_at", "ended_at", "steps", "notes")}
+    out["active"] = r["ended_at"] is None and r["ends_at"] > _utc()
+    out["left_s"] = max(0, int((dt.datetime.fromisoformat(r["ends_at"]) - dt.datetime.fromisoformat(_utc())).total_seconds())) if out["active"] else 0
+    return out
+
+
+def _own_session(conn, user, sid: str):
+    r = conn.execute("SELECT * FROM debug_sessions WHERE id=? AND user_id=?", (sid, user["id"])).fetchone() if _DEBUG_ID.match(sid) else None
+    if r is None:
+        raise HTTPException(404, "That debug session isn't there any more.")
+    return r
+
+
+def _debug_append(sid: str, events: list[dict]) -> int:
+    d = _debug_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    data = "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in events).encode("utf-8")
+    with open(d / f"{sid}.jsonl", "ab") as f:
+        f.write(data)
+    return len(data)
+
+
+class DebugStart(BaseModel):
+    device: str = Field("", max_length=200)
+
+
+class DebugEvents(BaseModel):
+    events: list[dict] = Field(..., max_length=200)
+
+
+@app.get("/api/debug")
+def debug_list(user=Depends(current_user), conn=Depends(acct)):
+    _debug_cleanup(conn)
+    rows = conn.execute("SELECT * FROM debug_sessions WHERE user_id=? ORDER BY started_at DESC, rowid DESC", (user["id"],)).fetchall()
+    return {"sessions": [_debug_row(r) for r in rows], "keep_days": DEBUG_KEEP_DAYS}
+
+
+@app.post("/api/debug/start")
+def debug_start(body: DebugStart, user=Depends(current_user), conn=Depends(acct)):
+    """One session at a time per person: starting here ends one left on somewhere else."""
+    _debug_cleanup(conn)
+    now = _utc()
+    conn.execute("UPDATE debug_sessions SET ended_at=? WHERE user_id=? AND ended_at IS NULL AND ends_at > ?", (now, user["id"], now))
+    sid = secrets.token_urlsafe(18)
+    device = body.device.strip()
+    conn.execute("INSERT INTO debug_sessions(id, user_id, household_id, device, started_at, ends_at) VALUES (?,?,?,?,?,?)",
+                 (sid, user["id"], user["household_id"], device, now, _utc(DEBUG_HOURS * 3600)))
+    n = _debug_append(sid, [{"k": "start", "at": now, "user": user["username"], "device": device}])
+    conn.execute("UPDATE debug_sessions SET bytes=? WHERE id=?", (n, sid))
+    return _debug_row(conn.execute("SELECT * FROM debug_sessions WHERE id=?", (sid,)).fetchone())
+
+
+@app.post("/api/debug/{sid}/events")
+def debug_events(sid: str, body: DebugEvents, request: Request, user=Depends(current_user), conn=Depends(acct)):
+    r = _own_session(conn, user, sid)
+    if not _debug_row(r)["active"]:
+        raise HTTPException(409, "Debug mode has ended.")
+    if int(request.headers.get("content-length") or 0) > DEBUG_MAX_BATCH:
+        raise HTTPException(413, "Too much at once.")
+    now, out, notes = _utc(), [], 0
+    for e in body.events:
+        e = _scrub(e)
+        if e.get("k") not in DEBUG_KINDS or e["k"] in ("start", "stop"):
+            continue
+        if e["k"] == "api" and str(e.get("p", "")).startswith(_PRIVATE_PATHS):
+            e.pop("body", None)
+        e["at"] = now
+        notes += e["k"] == "note"
+        out.append(e)
+    size = len("".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in out).encode("utf-8"))
+    if r["bytes"] + size > DEBUG_MAX_FILE:
+        conn.execute("UPDATE debug_sessions SET ended_at=? WHERE id=?", (now, sid))
+        _debug_append(sid, [{"k": "stop", "at": now, "why": "full"}])
+        raise HTTPException(409, "This debug session is full, so it was turned off. Start a new one if you need to keep going.")
+    if out:
+        _debug_append(sid, out)
+        conn.execute("UPDATE debug_sessions SET steps=steps+?, notes=notes+?, bytes=bytes+? WHERE id=?",
+                     (len(out) - notes, notes, size, sid))
+    return {"ok": True, "saved": len(out)}
+
+
+@app.post("/api/debug/{sid}/stop")
+def debug_stop(sid: str, user=Depends(current_user), conn=Depends(acct)):
+    r = _own_session(conn, user, sid)
+    if _debug_row(r)["active"]:
+        now = _utc()
+        conn.execute("UPDATE debug_sessions SET ended_at=? WHERE id=?", (now, sid))
+        _debug_append(sid, [{"k": "stop", "at": now, "why": "turned off"}])
+    return _debug_row(conn.execute("SELECT * FROM debug_sessions WHERE id=?", (sid,)).fetchone())
+
+
+@app.post("/api/debug/{sid}/extend")
+def debug_extend(sid: str, user=Depends(current_user), conn=Depends(acct)):
+    r = _own_session(conn, user, sid)
+    if not _debug_row(r)["active"]:
+        raise HTTPException(409, "Debug mode has ended. Turn it on again to start a new session.")
+    cap = (dt.datetime.fromisoformat(r["started_at"]) + dt.timedelta(hours=DEBUG_MAX_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    new = min((dt.datetime.fromisoformat(r["ends_at"]) + dt.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"), cap)
+    if new <= r["ends_at"]:
+        raise HTTPException(400, f"Debug mode can run for at most {DEBUG_MAX_HOURS} hours at a time. Turn it off and on again for a new session.")
+    conn.execute("UPDATE debug_sessions SET ends_at=? WHERE id=?", (new, sid))
+    return _debug_row(conn.execute("SELECT * FROM debug_sessions WHERE id=?", (sid,)).fetchone())
+
+
+@app.delete("/api/debug/{sid}")
+def debug_delete(sid: str, user=Depends(current_user), conn=Depends(acct)):
+    _own_session(conn, user, sid)
+    conn.execute("DELETE FROM debug_sessions WHERE id=?", (sid,))
+    (_debug_dir() / f"{sid}.jsonl").unlink(missing_ok=True)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- front end

@@ -113,6 +113,10 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   those transfers as saved.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
+- **Debug mode** (Settings → Account) for tracking down a problem: while it's on, a bar on every screen
+  shows it's recording, and **Something's wrong** leaves a note where it happens. It records screens,
+  taps, which fields changed and what each save sent and got back, plus errors. Off by default, one
+  person and one device at a time, off again after an hour; kept on the server only, 7 days.
 
 **Households**
 - Several households per server, **each in its own database file**.
@@ -208,6 +212,10 @@ Built to be exposed to the internet by someone who isn't a security expert:
 - **Strict Content-Security-Policy**, HSTS, COOP/CORP, Permissions-Policy. No third-party
   scripts, fonts, analytics or trackers.
 - CSV exports are **safe to open in Excel** (formula injection neutralized).
+- **Debug mode** only records when a person turns it on for themselves. Password, two-step and
+  recovery fields are blanked in the browser and again on the server; login and password requests
+  never record what was sent. Sessions are visible only to their owner, size-capped, kept in
+  `<data>/debug` (not in backups) and deleted after 7 days.
 - The Docker image runs as a **non-root user on a read-only filesystem** with no Linux capabilities.
 - CI runs the test suite (70+ tests, including cross-household isolation), `pip-audit` and a Docker build.
 
@@ -241,6 +249,7 @@ python tools/manage.py delete-household 2
 python tools/manage.py display-key 1 "Kitchen screen"       # read-only key for a wall display
 python tools/manage.py display-keys | revoke-display-key 3
 python tools/backup.py                                      # one-off backup of everything
+python tools/debug.py list | show [id] [--full]             # read debug mode sessions as a timeline
 python tools/demo.py --data demo-data                       # made-up demo household
 ```
 
