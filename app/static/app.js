@@ -1577,8 +1577,8 @@ async function renderEntryForm(params, editId) {
   const balances = Object.fromEntries(S.summary.categories.map((c) => [c.id, c.left]));
   const activeCats = S.categories.filter((c) => !c.archived || c.id === st.cat || c.id === st.from || c.id === st.to);
 
-  // The ones used most in the last 90 days come first (for this kind of entry), then a thin line,
-  // then everything else in the usual order. Fewer than 3 frequent ones isn't worth reordering.
+  // The ones used most in the last 90 days come first (for this kind of entry), labelled, then
+  // everything else in the usual order. Fewer than 3 frequent ones isn't worth reordering.
   let frequent = { spend: [], add: [] };
   getFrequent().then((f) => { frequent = f; if (st.kind !== "move" && !existing) drawCats(); });
   function catChips(selected, onPick) {
@@ -1589,8 +1589,8 @@ async function renderEntryForm(params, editId) {
     }, c.name, balances[c.id] !== undefined ? el("span.bal.num", {}, money(balances[c.id])) : null);
     const top = existing ? [] : (frequent[st.kind] || []).map((id) => activeCats.find((c) => c.id === id)).filter(Boolean);
     if (top.length < 3) return el("div.chips", {}, activeCats.map(chip));
-    return el("div.chips", {}, top.map(chip), el("span.chips-break", { "aria-hidden": "true" }),
-      activeCats.filter((c) => !top.includes(c)).map(chip));
+    return el("div.chips", {}, el("span.chips-label", {}, "Used most lately"), top.map(chip),
+      el("span.chips-label.chips-break", {}, "Everything else"), activeCats.filter((c) => !top.includes(c)).map(chip));
   }
 
   // Move money: one "To" and one or more "From" rows. With one row the whole amount comes from it;
