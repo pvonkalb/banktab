@@ -1628,7 +1628,9 @@ async function renderEntryForm(params, editId) {
     if (best) st.sources[0].from = best.id;
   }
   const moveCheck = el("div.move-check", { "aria-live": "polite" });
-  const catLabel = (c) => `${c.name} · ${money(balances[c.id] ?? 0)} left${c.track === "saving" ? " (saving)" : c.track === "payback" ? " (someone else's)" : ""}`;
+  // Dropdowns show each category's bank (everything it has saved up), not just what's left of this month.
+  const bank = Object.fromEntries(S.summary.categories.map((c) => [c.id, c.balance]));
+  const catLabel = (c) => `${c.name} · ${money(bank[c.id] ?? 0)} in bank${c.track === "saving" ? " (saving)" : c.track === "payback" ? " (someone else's)" : ""}`;
   function catSelect(value, choices, onPick, label) {
     const sel = el("select.input", { "aria-label": label, onchange: (e) => onPick(e.target.value ? +e.target.value : null) },
       el("option", { value: "" }, "Pick a category"), choices.map((c) => el("option", { value: c.id }, catLabel(c))));
