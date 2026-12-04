@@ -142,6 +142,7 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 .icon-btn:disabled { opacity: .35; cursor: default; }
 .icon-btn svg { width: 18px; height: 18px; }
 .month-switch { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.month-switch .now-btn { flex: none; margin-left: 4px; white-space: nowrap; }
 .month-switch select {
   appearance: none; border: 0; background: none; font-size: 20px; font-weight: 700; padding: 0 2px; cursor: pointer;
   min-width: 0; text-overflow: ellipsis;
@@ -327,6 +328,12 @@ table.rep td, table.rep th { padding: 7px 10px; }
 
 /* Narrow phones: the Close/Reopen button already implies the status, so drop the pill to keep the month name readable. */
 @media (max-width: 420px) { header.top.has-action .pill { display: none; } }
+/* ...and while "This month" is showing, so the month's name still fits */
+@media (max-width: 420px) { header.top:has(.now-btn) .pill { display: none; } }
+@media (max-width: 380px) {
+  table.month-quick td, table.month-quick th { padding: 5px 3px; font-size: 12px; }
+  table.month-quick th { white-space: normal; }
+}
 
 /* ---------- logged-out screens */
 .login-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; margin-bottom: 26px; }

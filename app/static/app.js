@@ -17,6 +17,9 @@ const INTENTS = [["want", "Want"], ["need", "Need"], ["necessity", "Necessity"],
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 let S = null;            // last /api/state response
+// The month being looked at, shared by Bank, Month and Reports: pick October on one and the others open on
+// October too. Reports also remembers Month / Quarter / Year. Not saved, so opening the app starts on now.
+const viewing = { ym: null, kind: "month" };
 let suggestionCache = null;
 
 // ------------------------------------------------------------------ helpers
@@ -212,6 +215,14 @@ const monthStatus = (ym) => S.months.find((m) => m.ym === ym)?.status;
 
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 
+// "This month": the month holding today if the household has it yet, otherwise the latest open one.
+function currentYm() {
+  const t = todayISO().slice(0, 7);
+  return monthStatus(t) ? t : (latestOpen() || S.months.at(-1)?.ym || t);
+}
+const viewYm = () => (viewing.ym && monthStatus(viewing.ym) ? viewing.ym : currentYm());
+const reportsHref = () => `#/reports?by=${viewing.kind}&p=${periodOf(viewing.kind, viewing.ym || currentYm())}`;
+
 // ------------------------------------------------------------------ chrome
 
 // Navigation: a left sidebar on a laptop; on a phone a bottom bar of Bank, Month, the round + Add in the
@@ -238,10 +249,10 @@ function shell(active, ...content) {
       el("a.brand", { href: "#/bank", "aria-label": "Banktab home" },
         logo(),
         el("span", {}, el("b", {}, S.household.name), el("small", {}, "Banktab"))),
-      link(`#/bank/${S.summary.ym}`, "bank", "Bank", "bank"),
-      link(`#/month/${S.summary.ym}`, "month", "Month", "month"),
+      link(`#/bank/${viewYm()}`, "bank", "Bank", "bank"),
+      link(`#/month/${viewYm()}`, "month", "Month", "month"),
       link("#/add", "plus", "Add", "add", "add-btn"),
-      link("#/reports", "chart", "Reports", "reports"),
+      link(reportsHref(), "chart", "Reports", "reports"),
       link("#/trackers", "tag", "Trackers", "trackers", "wide-only"),
       link("#/settings", "gear", "Settings", "settings", "wide-only"),
       moreBtn, menu,
@@ -728,7 +739,8 @@ function monthHeader(base, ...right) {
     el("div.month-switch", {},
       el("button.icon-btn", { "aria-label": "Previous month", disabled: idx <= 0, onclick: () => go(`${base}/${months[idx - 1]}`) }, icon("left")),
       select,
-      el("button.icon-btn", { "aria-label": "Next month", disabled: idx >= months.length - 1, onclick: () => go(`${base}/${months[idx + 1]}`) }, icon("right"))),
+      el("button.icon-btn", { "aria-label": "Next month", disabled: idx >= months.length - 1, onclick: () => go(`${base}/${months[idx + 1]}`) }, icon("right")),
+      m.ym !== currentYm() ? el("a.btn.sm.now-btn", { href: `${base}/${currentYm()}` }, "This month") : null),
     el("span.pill", { class: isOpen ? "open" : null }, isOpen ? "Open" : "Closed"),
     ...right);
 }
@@ -790,6 +802,7 @@ function groupTabs({ order, groups, storageKey, amount, dot, title, onPick }) {
 
 async function renderBank(ym) {
   await loadState(ym);
+  viewing.ym = S.summary.ym;
   const m = S.summary;
   const thisMonth = todayISO().slice(0, 7);
   const pending = openMonths().filter((x) => x < thisMonth);
@@ -1015,6 +1028,7 @@ function logBillDialog(b, ym) {
 
 async function renderMonth(ym) {
   await loadState(ym);
+  viewing.ym = S.summary.ym;
   let m = S.summary;
   const isOpen = m.status === "open";
   const thisMonth = todayISO().slice(0, 7);
@@ -2227,13 +2241,20 @@ const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) 
 async function renderReports(params) {
   await loadState();
   const thisMonth = todayISO().slice(0, 7);
-  const kind = ["month", "quarter", "year"].includes(params.get("by")) ? params.get("by") : "month";  // opens on this month; Quarter and Year are a tap away
-  let p = params.get("p") || periodOf(kind, thisMonth);
-  if (!/^\d{4}(-Q[1-4]|-\d{2})?$/.test(p)) p = periodOf(kind, thisMonth);
+  // Opens on the month being looked at elsewhere (Bank, Month), in the last Month / Quarter / Year chosen.
+  const kind = ["month", "quarter", "year"].includes(params.get("by")) ? params.get("by") : viewing.kind;
+  const fallback = periodOf(kind, viewing.ym || currentYm());
+  let p = params.get("p") || fallback;
+  const PERIOD = { month: /^\d{4}-(0[1-9]|1[0-2])$/, quarter: /^\d{4}-Q[1-4]$/, year: /^\d{4}$/ };
+  if (!PERIOD[kind].test(p)) p = fallback;
   const [start, end] = periodRange(kind, p);
   const firstYm = S.months[0]?.ym || start;
   // Only count months that have happened: a period still in progress is compared "so far".
   const lastDone = end < thisMonth ? end : thisMonth;
+  // Remember this for Bank and Month: the month already being looked at if it's in this period, otherwise
+  // the period's last month so far (Q3 → September).
+  viewing.kind = kind;
+  if (!(viewing.ym && viewing.ym >= start && viewing.ym <= end)) viewing.ym = lastDone;
   // ...and only months the budget has: a year that started in April averages over April onward.
   const effStart = start < firstYm ? firstYm : start;
   const n = Math.max(0, monthsBetween(effStart, lastDone));
@@ -2250,11 +2271,13 @@ async function renderReports(params) {
     el("div.month-switch", {},
       arrow(canPrev, nav(kind, periodOf(kind, prevStart)), "Previous", "left"),
       el("h1", { style: "flex:none" }, periodLabel(kind, p)),
-      arrow(canNext, nav(kind, periodOf(kind, ymAdd(end, 1))), "Next", "right")),
+      arrow(canNext, nav(kind, periodOf(kind, ymAdd(end, 1))), "Next", "right"),
+      (() => { const now = currentYm(); return now >= start && now <= end ? null
+        : el("a.btn.sm.now-btn", { href: nav(kind, periodOf(kind, now)) }, kind === "year" ? "This year" : kind === "quarter" ? "This quarter" : "This month"); })()),
     start <= thisMonth && end >= thisMonth ? el("span.pill.open", {}, "So far") : null);
   const seg = el("div.seg", { style: "margin-bottom:14px;max-width:360px" },
     [["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]].map(([k, l]) =>
-      el("button", { type: "button", class: kind === k ? "on" : null, onclick: () => go(nav(k, periodOf(k, lastDone))) }, l)));
+      el("button", { type: "button", class: kind === k ? "on" : null, onclick: () => go(nav(k, periodOf(k, viewing.ym))) }, l)));
 
   // This month at a glance (moved here from the old Dashboard): bills due, then savings goals. Shown
   // while the period on screen includes this month; browsing back in time hides them.
