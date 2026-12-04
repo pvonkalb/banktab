@@ -86,6 +86,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     if "bill_id" not in cols:
         conn.execute("ALTER TABLE transactions ADD COLUMN bill_id INTEGER REFERENCES bills(id) ON DELETE SET NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_tx_bill ON transactions(bill_id, ym)")
+    if "fund" not in cols:
+        # Spends sent to / adds that came from the emergency fund kept outside the budget.
+        conn.execute("ALTER TABLE transactions ADD COLUMN fund INTEGER NOT NULL DEFAULT 0")
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(bills)")}
     if "due_day" not in cols:
         conn.execute("ALTER TABLE bills ADD COLUMN due_day INTEGER CHECK (due_day BETWEEN 1 AND 31)")
@@ -619,8 +622,11 @@ def _in_month(conn, ym: str, category_id: int) -> None:
 def add_entry(conn, *, ym: str, category_id: int, amount_cents: int, kind: str = "spend",
               description: str = "", notes: str = "", date: str | None = None,
               intent: str | None = None, tag_ids: list[int] | None = None,
-              reimbursed: bool = False, user_id: int | None = None, source: str = "app") -> int:
-    """Add a spend (positive) or an add-money entry (stored negative)."""
+              reimbursed: bool = False, user_id: int | None = None, source: str = "app",
+              fund: bool = False) -> int:
+    """Add a spend (positive) or an add-money entry (stored negative). fund: the spend went to the
+    emergency fund kept outside the budget, or the added money came from it. It never changes the
+    budget maths; it only feeds the Emergency fund page and Reports' Saved tile."""
     if kind not in ("spend", "add"):
         raise BudgetError("Use add_move for moves")
     if amount_cents <= 0:
@@ -631,11 +637,11 @@ def add_entry(conn, *, ym: str, category_id: int, amount_cents: int, kind: str =
     signed = amount_cents if kind == "spend" else -amount_cents
     cur = conn.execute(
         """INSERT INTO transactions(ym, category_id, amount_cents, kind, description, notes, date,
-                                    intent, reimbursed, entered_by, source, sort)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,
+                                    intent, reimbursed, entered_by, source, fund, sort)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,
                    (SELECT COALESCE(max(sort),0)+1 FROM transactions WHERE ym=?))""",
         (ym, category_id, signed, kind, description.strip(), notes.strip(), _clean_date(date),
-         _clean_intent(intent), int(bool(reimbursed)), user_id, source, ym),
+         _clean_intent(intent), int(bool(reimbursed)), user_id, source, int(bool(fund)), ym),
     )
     _set_tags(conn, cur.lastrowid, tag_ids)
     return cur.lastrowid
@@ -766,6 +772,13 @@ def update_entry(conn, tx_id: int, **fields) -> None:
         vals["intent"] = _clean_intent(fields["intent"])
     if "reimbursed" in fields and fields["reimbursed"] is not None:
         vals["reimbursed"] = int(bool(fields["reimbursed"]))
+    # The fund flag means "sent to" on a spend and "came from" on an add, so switching the kind
+    # without saying otherwise clears it rather than flipping its meaning. Records never carry it.
+    if row["kind"] != "record":
+        if fields.get("fund") is not None:
+            vals["fund"] = int(bool(fields["fund"]))
+        elif vals.get("kind", row["kind"]) != row["kind"]:
+            vals["fund"] = 0
     if new_ym:
         vals["ym"] = new_ym
     if row["kind"] != "record" and ("ym" in vals or "category_id" in vals):

@@ -34,7 +34,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from . import accounts, core, totp
 from .accounts import check_password, hash_password, sha
@@ -177,7 +177,7 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 USER_SQL = """SELECT u.id, u.username, u.email, u.email_verified_at, u.display_name, u.household_id, u.role,
                      u.theme, u.accent, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency,
-                     h.buffer_cents, h.fund_cents, h.fund_as_of
+                     h.buffer_cents, h.fund_cents, h.fund_as_of, h.fund_set_at
               FROM users u JOIN households h ON h.id = u.household_id"""
 
 
@@ -729,10 +729,35 @@ class FundPatch(BaseModel):
 @app.patch("/api/household/fund")
 def set_fund(body: FundPatch, user=Depends(current_user), conn=Depends(acct)):
     """The emergency fund balance kept outside the budget (e.g. a savings account). Any member
-    can update it; it only feeds the Emergency fund page and never touches the budget."""
-    as_of = None if body.fund_cents is None else dt.date.today().isoformat()
-    conn.execute("UPDATE households SET fund_cents=?, fund_as_of=? WHERE id=?", (body.fund_cents, as_of, user["household_id"]))
+    can update it; it only feeds the Emergency fund page and never touches the budget.
+    fund_set_at (UTC) is when it was typed in: transfers logged after it adjust the estimate."""
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    as_of, set_at = (None, None) if body.fund_cents is None else (dt.date.today().isoformat(), now)
+    conn.execute("UPDATE households SET fund_cents=?, fund_as_of=?, fund_set_at=? WHERE id=?",
+                 (body.fund_cents, as_of, set_at, user["household_id"]))
     return {"fund_cents": body.fund_cents, "fund_as_of": as_of}
+
+
+@app.get("/api/fund")
+def fund(user=Depends(current_user), conn=Depends(db)):
+    """The emergency fund estimate: the balance last typed in, plus spends sent to the fund and
+    minus adds that came from it, counting only entries logged after that balance was typed in
+    (anything earlier is already in it). With no balance entered there's nothing to add to, so
+    only the count of logged transfers comes back. Interest isn't known here."""
+    entered, set_at = user["fund_cents"], user["fund_set_at"]
+    n = conn.execute("SELECT count(*) FROM transactions WHERE fund=1 AND kind IN ('spend','add')").fetchone()[0]
+    if entered is None:
+        return {"entered": None, "as_of": None, "estimate": None, "transfers": [], "logged": n}
+    rows = conn.execute(
+        """SELECT t.id, t.ym, t.date, t.description, t.kind, t.amount_cents, c.name AS category
+           FROM transactions t JOIN categories c ON c.id = t.category_id
+           WHERE t.fund=1 AND t.kind IN ('spend','add') AND t.created_at > ?
+           ORDER BY COALESCE(t.date, t.ym || '-01'), t.id""", (set_at or "",)).fetchall()
+    # spend amounts are positive (money went into the fund); add amounts are stored negative
+    # (money came out of the fund into the budget), so the signed sum is the change in the fund.
+    transfers = [{**dict(r), "change": r["amount_cents"]} for r in rows]
+    return {"entered": entered, "as_of": user["fund_as_of"], "estimate": entered + sum(t["change"] for t in transfers),
+            "transfers": transfers, "logged": n}
 
 
 @app.get("/api/household/backup")
@@ -1130,6 +1155,7 @@ class EntryIn(BaseModel):
     intent: str | None = None
     tag_ids: list[int] = []
     reimbursed: bool = False
+    fund: StrictBool = False          # sent to / came from the emergency fund
 
 
 class MoveIn(BaseModel):
@@ -1174,6 +1200,7 @@ class EntryPatch(BaseModel):
     intent: str | None = None
     tag_ids: list[int] | None = None
     reimbursed: bool | None = None
+    fund: StrictBool | None = None
 
 
 @app.get("/api/entries/{tx_id}")
@@ -1374,19 +1401,21 @@ def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
     """Per month and category: purchases ('spend' entries), money added ('add' entries), money moved
     in or out ('move', positive = in) and the month's budget, for months start..end inclusive.
     Moves aren't spending; they're returned so a category's money = budget + moved + added.
+    to_fund is the part of spent that went to the emergency fund (still counted in spent).
     Also the total bank at the end of each month in the range."""
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
     rows = conn.execute(
         """SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added,
-                  sum(moved) AS moved FROM (
-             SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added, 0 AS moved
+                  sum(moved) AS moved, sum(to_fund) AS to_fund FROM (
+             SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added, 0 AS moved, 0 AS to_fund
                FROM month_budgets WHERE ym BETWEEN ?1 AND ?2
              UNION ALL
              SELECT ym, category_id, 0,
                     sum(CASE WHEN kind='spend' THEN amount_cents ELSE 0 END),
                     -sum(CASE WHEN kind='add' THEN amount_cents ELSE 0 END),
-                    -sum(CASE WHEN kind='move' THEN amount_cents ELSE 0 END)
+                    -sum(CASE WHEN kind='move' THEN amount_cents ELSE 0 END),
+                    sum(CASE WHEN kind='spend' AND fund=1 THEN amount_cents ELSE 0 END)
                FROM transactions WHERE ym BETWEEN ?1 AND ?2 AND kind IN ('spend','add','move')
                GROUP BY ym, category_id)
            GROUP BY ym, category_id ORDER BY ym""", (start, end)).fetchall()
@@ -1718,10 +1747,11 @@ def _cell(v):
 def _csv_response(rows, name):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["date", "month", "category", "description", "amount", "kind", "notes", "type", "reimbursed", "entered_by"])
+    w.writerow(["date", "month", "category", "description", "amount", "kind", "notes", "type", "reimbursed", "entered_by", "emergency_fund"])
     for r in rows:
         w.writerow([r["date"] or "", r["ym"] or "", _cell(r["category"]), _cell(r["description"]), f"{r['amount_cents'] / 100:.2f}",
-                    r["kind"], _cell(r["notes"]), r["intent"] or "", "yes" if r["reimbursed"] else "", _cell(r["entered_by_name"])])
+                    r["kind"], _cell(r["notes"]), r["intent"] or "", "yes" if r["reimbursed"] else "", _cell(r["entered_by_name"]),
+                    ("to" if r["kind"] == "spend" else "from" if r["kind"] == "add" else "") if r["fund"] else ""])
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 

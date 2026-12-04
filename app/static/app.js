@@ -1126,7 +1126,7 @@ async function renderMonth(ym) {
     return el("tr.click.entry", { tabindex: "0", "data-id": t.id, class: t.id === justAdded ? "flash" : null, onclick: open,
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } },
       el("td.e-date", {}, t.date ? dateLabel(t.date) : el("span.faint", { title: "No date" }, "—")),
-      el("td.e-desc", {}, descOf(t), t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
+      el("td.e-desc", {}, descOf(t), fundTag(t), t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
       el("td.e-cat", {}, catOf(t)),
       el("td.e-amt.r.num", {}, el("span", { class: money_in ? "pos" : null }, (money_in ? "+" : "") + money(Math.abs(t.amount_cents))),
         label ? el("span.kind-tag", {}, label) : null),
@@ -1383,6 +1383,13 @@ function stat(label, cents, sub, help) {
     sub ? el("div.small.faint", {}, sub) : null, tip);
 }
 
+// A small tag on entries sent to / brought back from the emergency fund kept outside the budget.
+function fundTag(t) {
+  if (!t.fund || (t.kind !== "spend" && t.kind !== "add")) return null;
+  const to = t.kind === "spend";
+  return el("span.fund-tag", { title: to ? "Sent to the emergency fund" : "Came from the emergency fund" }, to ? "→ EF" : "EF →");
+}
+
 function txRow(t, { showCategory = false, showMonth = false } = {}) {
   const locked = t.ym && monthStatus(t.ym) === "closed";
   let desc = t.description || (t.kind === "add" ? "Added money" : "(no description)");
@@ -1398,7 +1405,7 @@ function txRow(t, { showCategory = false, showMonth = false } = {}) {
     onclick: () => locked ? toast(`${ymLabel(t.ym)} is closed`) : go(`#/edit/${t.id}`),
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } },
   },
-    el("div.d", {}, desc, t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
+    el("div.d", {}, desc, fundTag(t), t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
     el("div.a.num", { class: t.kind === "record" ? null : amt > 0 ? "pos" : null }, (amt > 0 && t.kind !== "record" ? "+" : "") + money(amt)),
     el("div.m", {}, metaBits.join(" · ")),
     el("div.m2", {}, [t.kind === "move" ? "move" : t.kind === "add" ? "added" : null, t.intent, t.entered_by_name, locked ? "🔒" : null].filter(Boolean).join(" · ")));
@@ -1558,6 +1565,10 @@ async function renderEntryForm(params, editId) {
   month.addEventListener("change", () => (st.monthTouched = true));
   date.addEventListener("change", () => { if (!st.monthTouched) month.value = defaultYm(); });
   const reimbursed = el("input", { type: "checkbox", checked: existing?.reimbursed });
+  // Sent to / came from the emergency fund kept outside the budget. The budget maths is the same
+  // either way; it only feeds the Emergency fund page's estimate and Reports' Saved & invested tile.
+  const fundBox = el("input", { type: "checkbox", id: "fund-flag", checked: !!existing?.fund });
+  const fundTitle = el("strong", {}), fundHint = el("span.small.faint.fund-hint", {});
   const err = el("p.err", { role: "alert" });
 
   const datalist = el("datalist", { id: "desc-list" });
@@ -1750,9 +1761,10 @@ async function renderEntryForm(params, editId) {
 
   const seg = el("div.seg", { role: "tablist" });
   const descField = el("div.field", {}, el("label", {}, "Description"), desc);
-  const extras = el("details.more", { open: !!(existing && (existing.intent || existing.tag_ids.length || existing.notes)) || st.tags.size > 0 },
-    el("summary", {}, "More: notes, type, trackers"),
+  const extras = el("details.more", { open: !!(existing && (existing.intent || existing.tag_ids.length || existing.notes || existing.fund)) || st.tags.size > 0 },
+    el("summary", {}, "More: notes, type, trackers, emergency fund"),
     el("div.form", {},
+      el("label.check.fund-field", { for: "fund-flag" }, fundBox, el("span", {}, fundTitle, fundHint)),
       el("div.field", {}, el("label", {}, "Notes"), notes),
       el("div.field.intent-field", {}, el("span.label-row", {}, "This is a… (optional)"), intentChips),
       el("div.field.tags-field", {}, el("span.label-row", {}, "Trackers (for taxes or projects)"), tagChips),
@@ -1773,6 +1785,11 @@ async function renderEntryForm(params, editId) {
     extras.querySelector(".intent-field").classList.toggle("hidden", st.kind !== "spend");
     extras.querySelector(".tags-field").classList.toggle("hidden", st.kind === "move");
     reimbursed.parentElement.classList.toggle("hidden", st.kind === "move");
+    extras.querySelector(".fund-field").classList.toggle("hidden", st.kind !== "spend" && st.kind !== "add");
+    fundTitle.textContent = st.kind === "add" ? "Came from my emergency fund" : "Sent to my emergency fund";
+    fundHint.textContent = st.kind === "add"
+      ? "Money brought back from savings kept outside the budget. It's added here as usual; the Emergency fund page takes it off your balance."
+      : "Money put into savings kept outside the budget. It's spent from this category as usual; the Emergency fund page adds it to your balance and Reports counts it as saved.";
     desc.placeholder = st.kind === "add" ? "e.g. birthday money from mom" : st.kind === "record" ? "e.g. flights on points" : "e.g. costco";
   }
 
@@ -1819,6 +1836,7 @@ async function renderEntryForm(params, editId) {
         Object.assign(body, {
           kind: st.kind, ym: month.value, category_id: st.cat, amount_cents: cents, description: desc.value,
           intent: st.kind === "spend" ? st.intent : null, tag_ids: [...st.tags], reimbursed: reimbursed.checked,
+          fund: fundBox.checked,
         });
         if (existing) { method = "PATCH"; path = `/api/entries/${existing.id}`; } else path = "/api/entries";
       }
@@ -1924,7 +1942,9 @@ async function renderSearch(q) {
 async function renderFund() {
   await loadState();
   if (S.summary.ym !== currentYm()) await loadState(currentYm());
-  const ym = S.summary.ym, bal = S.household.fund_cents;
+  // The balance typed in, adjusted by transfers marked on entries logged since (see /api/fund).
+  const f = await api("GET", "/api/fund");
+  const ym = S.summary.ym, bal = f.estimate;
   const per = {};
   for (const c of S.summary.categories) {
     if (c.track === "payback" || !c.budget) continue;
@@ -1941,21 +1961,32 @@ async function renderFund() {
   if (bal == null) {
     savings = el("div.card.pad.fund-card", {},
       el("div.section-title", {}, el("span", {}, "Your emergency savings")),
-      el("div.fund-hy", {}, el("p.muted", { style: "margin:0" }, "Add your savings account balance to see how many months it covers."),
-        el("button.btn.primary", { onclick: fundDialog }, "Add balance")));
+      el("div.fund-hy", {}, el("p.muted", { style: "margin:0" }, "Add your savings account balance to see how many months it covers.",
+        f.logged ? ` After that, the ${f.logged} entr${f.logged === 1 ? "y" : "ies"} you've marked as emergency fund transfers ` +
+          "will keep it up to date when logged after the balance." : ""),
+        el("button.btn.primary", { onclick: () => fundDialog(null) }, "Add balance")));
   } else {
     const goal = (m) => {
-      const target = need * m, done = bal >= target, pct = Math.min(100, Math.floor((bal / target) * 100));
+      const target = need * m, done = bal >= target, pct = Math.max(0, Math.min(100, Math.floor((bal / target) * 100)));
       return el("div.fund-goal", {},
         el("span", {}, `${m} months of Needs`), el("span.num.r", {}, money(target)),
         el("span.small.faint", {}, done ? "" : `${pct}% there`),
         el("span.num.r", { class: done ? "good-text" : "faint" }, done ? "✓ covered" : `${money(target - bal)} to go`),
         el("span.hbar", { role: "img", "aria-label": `${done ? 100 : pct}% of ${m} months` }, el("i", { style: `width:${done ? 100 : pct}%` })));
     };
+    const moved = bal - f.entered, ts = f.transfers;
+    const since = ts.length ? el("div.fund-since", {},
+      el("div", {}, el("strong.num", {}, `${moved >= 0 ? "+" : "−"}${money(Math.abs(moved))}`), " from transfers since you entered the balance:"),
+      el("ul", {}, ts.map((t) => el("li", {},
+        el("span", {}, [t.date ? dateLabel(t.date) : ymLabel(t.ym, true), t.description || (t.kind === "add" ? "Added money" : "(no description)")].join(" · "),
+          el("span.faint", {}, ` (${t.category})`)),
+        el("span.num", {}, `${t.change >= 0 ? "+" : "−"}${money(Math.abs(t.change))}`)))),
+      el("div.small.faint", {}, "Interest isn't included. Update the balance from your bank now and then; that replaces this estimate.")) : null;
     savings = el("div.card.pad.fund-card", {},
       el("div.section-title", {}, el("span", {}, "Your emergency savings"),
-        S.household.fund_as_of ? el("span.small.faint", {}, `updated ${dateLabel(S.household.fund_as_of)}`) : null),
-      el("div.fund-hy", {}, el("span.fund-big.num", {}, money(bal)), el("button.btn", { onclick: fundDialog }, "Update balance")),
+        f.as_of ? el("span.small.faint", {}, ts.length ? `you entered ${money(f.entered)} on ${dateLabel(f.as_of)}` : `updated ${dateLabel(f.as_of)}`) : null),
+      el("div.fund-hy", {}, el("span.fund-big.num", {}, money(bal)), el("button.btn", { onclick: () => fundDialog(f) }, "Update balance")),
+      since,
       need > 0 ? el("p.fund-covers", {}, "Covers ", el("strong", {}, `${covers(need).replace(" mo", " months")}`), " of Needs",
         fun > 0 ? [" · ", el("strong", {}, `${covers(need + fun).replace(" mo", " months")}`), " of Needs + Fun"] : null) : null,
       need > 0 ? [goal(3), goal(6)] : null);
@@ -1995,8 +2026,8 @@ async function renderFund() {
     savings, scenCard, groupCard));
 }
 
-function fundDialog() {
-  const had = S.household.fund_cents;
+function fundDialog(f) {
+  const had = f ? f.estimate : null;
   const input = tidyMoneyInput(el("input.input.num", { id: "fund-amt", inputmode: "decimal", autocomplete: "off", placeholder: "0.00",
     value: had == null ? "" : centsToGrouped(had) }));
   const err = el("p.small", { class: "neg", style: "margin:0;min-height:1.2em", role: "alert" });
@@ -2015,7 +2046,8 @@ function fundDialog() {
       try { await save(c, `Emergency fund set to ${money(c)}`); } catch (x) { err.textContent = x.message; }
     },
   },
-    el("p.small.muted", { style: "margin:0" }, "What's in the account today. It's only used on this page and never changes the budget."),
+    el("p.small.muted", { style: "margin:0" }, "What's in the account today, from your bank. It's only used on this page and never changes the budget." +
+      (f?.transfers.length ? " Saving it replaces the estimate, so the transfers listed are counted once." : "")),
     el("label", { for: "fund-amt" }, "Balance"), input, err,
     el("div.actions", {},
       had != null ? el("button.btn", { type: "button", onclick: () => { close(); confirmBox("Clear the emergency fund balance?",
@@ -2419,7 +2451,11 @@ async function renderReports(params) {
 
   const spent = tot(effStart, lastDone, "spent", spendOnly);
   const budget = tot(effStart, lastDone, "budget", spendOnly);
-  const saved = tot(effStart, lastDone, "spent", isSaved);
+  const invested = tot(effStart, lastDone, "spent", isSaved);
+  // Spends marked "sent to my emergency fund" were saving too. In an investment category they're
+  // already in invested, so only the others are added (nothing counted twice).
+  const toFund = tot(effStart, lastDone, "to_fund", (id) => !isSaved(id));
+  const saved = invested + toFund;
   const added = tot(effStart, lastDone, "added");
   const prevSpent = prevFrom >= firstYm ? tot(prevFrom, prevTo, "spent", spendOnly) : null;
   const lySpent = lyFrom >= firstYm ? tot(lyFrom, lyTo, "spent", spendOnly) : null;
@@ -2428,11 +2464,11 @@ async function renderReports(params) {
   // covered overspend isn't "over"); plus the same months of the previous period for Last month / Change.
   // A category that only spent last period is listed too, so the tables' totals add up to the tiles.
   const byCat = {};
-  const catRow = (id) => (byCat[id] ||= { id, spent: 0, budget: 0, had: 0, prev: 0 });
+  const catRow = (id) => (byCat[id] ||= { id, spent: 0, budget: 0, had: 0, prev: 0, toFund: 0 });
   for (const r of data.rows) {
     if (r.ym < effStart || r.ym > lastDone) continue;
     const t = catRow(r.category_id);
-    t.spent += r.spent; t.budget += r.budget; t.had += r.budget + r.moved + r.added;
+    t.spent += r.spent; t.budget += r.budget; t.had += r.budget + r.moved + r.added; t.toFund += r.to_fund || 0;
   }
   if (prevSpent !== null) for (const r of data.rows)
     if (r.ym >= prevFrom && r.ym <= prevTo && r.spent) catRow(r.category_id).prev += r.spent;
@@ -2457,11 +2493,13 @@ async function renderReports(params) {
     // Budget alone understates what was available: added money (bonuses, paybacks, gifts) gets spent too.
     tile("Budgeted", budget, "What the categories were given in this period. Money added on top (gifts, bonuses, paybacks) is shown under it, since that got spent too.",
       el("div.small.faint", {}, `+ ${money(added)} added (gifts, bonuses, paybacks)`)),
-    tile("Invested", saved, "The part of Spent that went to categories marked as investments (Settings → Categories → Reports). It's counted in Spent too; this just shows how much of it was investing.",
-      el("div.small.faint", {}, (S.categories.filter((c) => c.is_investment).map((c) => c.name).join(", ") || "none marked in Settings") + " · part of Spent")),
+    tile(toFund ? "Saved & invested" : "Invested", saved, "The part of Spent that was saving: categories marked as investments (Settings → Categories → Reports), plus entries marked \"Sent to my emergency fund\". It's counted in Spent too; this just shows how much of it was saved.",
+      el("div.small.faint", {}, toFund ? `part of Spent: ${money(invested)} invested, ${money(toFund)} to emergency fund`
+        : (S.categories.filter((c) => c.is_investment).map((c) => c.name).join(", ") || "none marked in Settings") + " · part of Spent")),
     n > 1 ? tile("Avg per month", Math.round(spent / n), "Spent divided by the number of finished months in this period.", el("div.small.faint", {}, `spent, over ${n} months`))
-      : (() => { const top = list.filter((t) => !isSaved(t.id)).sort((a, b) => b.spent - a.spent)[0];
-          return tile(top ? `Most spent: ${cat[top.id]?.name}` : "Most spent", top ? top.spent : 0, "The category that spent the most this month (investments not counted here).", el("div.small.faint", {}, "biggest category this month")); })());
+      : (() => { const use = (t) => t.spent - t.toFund;
+          const top = list.filter((t) => !isSaved(t.id) && use(t) > 0).sort((a, b) => use(b) - use(a))[0];
+          return tile(top ? `Most spent: ${cat[top.id]?.name}` : "Most spent", top ? use(top) : 0, "The category that spent the most this month (investments and emergency fund transfers not counted here).", el("div.small.faint", {}, "biggest category this month")); })());
 
   // Monthly bars: the 12 months ending with this period, months inside the period highlighted.
   const months = Array.from({ length: 12 }, (_, i) => ymAdd(chartStart, i));
@@ -2515,10 +2553,11 @@ async function renderReports(params) {
 
   // ---- Where it went: spending by group as a donut, with each group's categories listed under it.
   const groups = {};
-  for (const t of list) if (!isSaved(t.id) && t.spent > 0) {
+  // Emergency fund transfers are saving, so they're left out here like investments.
+  for (const t of list) if (!isSaved(t.id) && t.spent - t.toFund > 0) {
     const g = cat[t.id]?.grp || "Other";
-    (groups[g] ||= { total: 0, cats: [] }).total += t.spent;
-    groups[g].cats.push(t);
+    (groups[g] ||= { total: 0, cats: [] }).total += t.spent - t.toFund;
+    groups[g].cats.push({ id: t.id, spent: t.spent - t.toFund });
   }
   const gOrder = groupOrder(groups);
   const gTotal = gOrder.reduce((a, g) => a + groups[g].total, 0);
@@ -2547,7 +2586,7 @@ async function renderReports(params) {
     })));
   };
   const shareCard = gTotal > 0 ? el("div.card.pad", { style: "margin-bottom:14px" },
-    el("div.section-title", {}, el("span", {}, "Where it went"), el("span.small.faint", {}, "by group, investments not included")),
+    el("div.section-title", {}, el("span", {}, "Where it went"), el("span.small.faint", {}, toFund ? "by group, investments and emergency fund not included" : "by group, investments not included")),
     shareView(), el("p.small.faint", { style: "margin:10px 0 0" }, "Tap a group to see its categories.")) : null;
 
   // ---- The bank over the 12 months shown in the monthly chart.

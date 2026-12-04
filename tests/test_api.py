@@ -163,7 +163,7 @@ def test_reports(client):
     r = client.get(f"/api/reports?start={ym}&end={ym}").json()
     rows = {x["category_id"]: x for x in r["rows"]}
     # the move isn't spending; it shows as moved (positive = in)
-    assert rows[1] == {"ym": ym, "category_id": 1, "budget": 120000, "spent": 5700, "added": 0, "moved": 1000}
+    assert rows[1] == {"ym": ym, "category_id": 1, "budget": 120000, "spent": 5700, "added": 0, "moved": 1000, "to_fund": 0}
     assert rows[2]["spent"] == 0 and rows[2]["added"] == 40000 and rows[2]["moved"] == -1000
     # the bank line ends where the dashboard's bank total is
     assert r["bank"][-1] == {"ym": ym, "bank": client.get(f"/api/state?ym={ym}").json()["summary"]["bank_total"]}
@@ -255,6 +255,63 @@ def test_emergency_fund_balance(client):
     s = client.get("/api/state").json()["summary"]
     client.patch("/api/household/fund", headers=H, json={"fund_cents": 999})
     assert client.get("/api/state").json()["summary"] == s
+
+
+
+def test_emergency_fund_transfers(client, monkeypatch):
+    login(client)
+    st = client.get("/api/state").json(); ym = st["summary"]["ym"]
+    post = lambda **kw: client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, **kw})
+    fund = lambda: client.get("/api/fund").json()
+    before = client.get(f"/api/state?ym={ym}").json()["summary"]
+    # logged before any balance is entered: counted, but there's no estimate to add it to
+    early = post(amount_cents=30000, fund=True, description="early").json()["id"]
+    assert fund() == {"entered": None, "as_of": None, "estimate": None, "transfers": [], "logged": 1}
+    assert client.get(f"/api/entries/{early}").json()["fund"] == 1
+    # the flag never changes budget maths: same summary as an unflagged spend
+    plain = post(amount_cents=30000).json()["id"]
+    s1 = client.get(f"/api/state?ym={ym}").json()["summary"]
+    cat1 = lambda s: next(c for c in s["categories"] if c["id"] == 1)
+    assert cat1(s1)["spent"] == cat1(before)["spent"] + 60000
+    client.delete(f"/api/entries/{plain}", headers=H)
+    # entering a balance: the earlier transfer is already in it
+    import time; time.sleep(1.1)
+    client.patch("/api/household/fund", headers=H, json={"fund_cents": 1000000})
+    assert fund()["estimate"] == 1000000 and fund()["transfers"] == []
+    time.sleep(1.1)
+    to = post(amount_cents=100000, fund=True, description="to hysa").json()["id"]
+    back = post(kind="add", amount_cents=25000, fund=True, description="from hysa").json()["id"]
+    post(amount_cents=999, description="not a transfer")
+    f = fund()
+    assert f["estimate"] == 1000000 + 100000 - 25000 and [t["change"] for t in f["transfers"]] == [100000, -25000]
+    assert f["logged"] == 3
+    # editing / unflagging / deleting a transfer updates the estimate live
+    client.patch(f"/api/entries/{to}", headers=H, json={"amount_cents": 120000})
+    assert fund()["estimate"] == 1000000 + 120000 - 25000
+    client.patch(f"/api/entries/{back}", headers=H, json={"fund": False})
+    assert fund()["estimate"] == 1120000
+    # switching the kind without saying clears the flag instead of flipping its meaning
+    client.patch(f"/api/entries/{to}", headers=H, json={"kind": "add", "amount_cents": 120000})
+    assert client.get(f"/api/entries/{to}").json()["fund"] == 0 and fund()["estimate"] == 1000000
+    client.patch(f"/api/entries/{to}", headers=H, json={"kind": "spend", "amount_cents": 120000, "fund": True})
+    client.delete(f"/api/entries/{back}", headers=H)
+    assert fund()["estimate"] == 1120000
+    # typing a new balance resets the starting point (nothing counted twice)
+    time.sleep(1.1)
+    client.patch("/api/household/fund", headers=H, json={"fund_cents": 1125000})
+    assert fund()["estimate"] == 1125000 and fund()["transfers"] == []
+    # bad values
+    assert post(amount_cents=100, fund="yes").status_code == 422
+    assert client.patch(f"/api/entries/{to}", headers=H, json={"fund": 1}).status_code == 422
+    # Reports: to_fund is part of spent
+    r = client.get(f"/api/reports?start={ym}&end={ym}").json()["rows"]
+    row = next(x for x in r if x["category_id"] == 1)
+    assert row["to_fund"] == 30000 + 120000 and row["spent"] >= row["to_fund"]
+    # CSV export column
+    csv_text = client.get("/api/export.csv").text
+    assert csv_text.splitlines()[0].endswith(",emergency_fund") and "to hysa" in csv_text
+    line = next(l for l in csv_text.splitlines() if "to hysa" in l)
+    assert line.endswith(",to")
 
 
 def test_batch_entries(client):

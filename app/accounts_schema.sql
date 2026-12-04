@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS households (
     buffer_cents INTEGER,                     -- usual Left to assign buffer (optional; above it gets a nudge)
     fund_cents  INTEGER,                      -- emergency fund balance kept outside the budget (optional)
     fund_as_of  TEXT,                         -- date that balance was last entered
+    fund_set_at TEXT,                         -- UTC time it was entered; transfers logged after adjust the estimate
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     source       TEXT NOT NULL DEFAULT 'app',         -- app / sheet / csv
     sort         INTEGER NOT NULL DEFAULT 0,
     bill_id      INTEGER REFERENCES bills(id) ON DELETE SET NULL,  -- logged from the bills' due list
+    fund         INTEGER NOT NULL DEFAULT 0,          -- 1 = sent to (spend) / came from (add) the emergency fund
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
     CHECK ((ym IS NULL) = (category_id IS NULL)),

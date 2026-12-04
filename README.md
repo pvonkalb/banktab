@@ -108,7 +108,9 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   screen; nothing hides behind a hover.
 - **Emergency fund**: what your budget costs over 3, 6 and 12 months by group, and (if you enter the
   balance of savings kept outside the budget) how many months it covers for Needs only, Needs + Fun, or
-  everything, with progress toward 3 and 6 months of Needs.
+  everything, with progress toward 3 and 6 months of Needs. Mark an entry as sent to (or brought back
+  from) the fund and the balance keeps itself up to date until you next type it in; Reports counts
+  those transfers as saved.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
 

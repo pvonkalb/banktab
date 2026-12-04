@@ -58,6 +58,7 @@ def test_households_are_isolated(env):
     # the emergency fund balance is per household
     assert p.patch("/api/household/fund", headers=H, json={"fund_cents": 777700}).status_code == 200
     assert f.get("/api/state").json()["household"]["fund_cents"] is None
+    assert f.get("/api/fund").json()["entered"] is None and p.get("/api/fund").json()["entered"] == 777700
 
 
 def test_signup_closed_by_default(env):

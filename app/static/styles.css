@@ -795,3 +795,13 @@ table.fund-grp td, table.fund-scen td { white-space: nowrap; }
   table.fund-grp th, table.fund-grp td { padding: 7px 2px; }
   table.fund-grp .g { margin-right: 3px; }
 }
+/* Emergency fund transfers: the tag on entries, the box on the Add form, the list on the fund page */
+.fund-tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 5px; border: 1px solid var(--accent); color: var(--accent); margin-left: 6px; white-space: nowrap; vertical-align: 1px; }
+.check.fund-field { align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.check.fund-field input { margin-top: 2px; flex: none; }
+.check.fund-field strong { display: block; font-weight: 600; }
+.fund-hint { display: block; margin-top: 2px; }
+.fund-since { background: var(--accent-soft); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+.fund-since ul { margin: 6px 0; padding: 0; list-style: none; }
+.fund-since li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 13px; }
+.fund-since li > span:first-child { min-width: 0; }
