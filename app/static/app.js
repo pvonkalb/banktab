@@ -636,62 +636,19 @@ function availSum(c) {
   const note = inNote(c);
   return note ? `${money(c.budget)} budget ${note}` : "";
 }
-// "Cover" link for a category that's over this month: opens Move money with the shortfall filled in.
+// "Cover" link for a category whose bank is below $0 (in the hole): opens Move money with exactly enough
+// filled in to bring the bank back to $0. Going over this month while the bank still covers it is fine,
+// so that gets no Cover. Paid back categories hold someone else's money and never get one.
 function coverLink(c, ym) {
-  if (c.left >= 0 || payback(c) || monthStatus(ym) !== "open") return null;
-  return el("a.cover", { href: `#/add?kind=move&to=${c.id}&ym=${ym}&amount=${-c.left}&cover=1`,
-    onclick: (e) => e.stopPropagation(), title: `Move money into ${c.name} to cover it` }, "Cover ›");
+  if (c.balance >= 0 || payback(c) || monthStatus(ym) !== "open") return null;
+  return el("a.cover", { href: `#/add?kind=move&to=${c.id}&ym=${ym}&amount=${-c.balance}&cover=1`,
+    onclick: (e) => e.stopPropagation(), title: `Move ${money(-c.balance)} into ${c.name}, back to $0` }, "Cover ›");
 }
 // Progress bar: share of this month's money (budget + moved/added) spent, with today's marker on spending buckets.
 function prevYm(ym) {
   const [y, m] = ym.split("-").map(Number);
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
 }
-// Month bar: fill = spent of what the category had. Two markers:
-//   ▼ above the bar = what it spent last month (on this month's scale), to try to beat;
-//   | through the bar = today, on the current month's spending categories.
-function paceBar(c, pace, showToday, ym) {
-  const avail = c.budget + c.moved + c.added;
-  const pct = avail > 0 ? Math.min(100, Math.max(0, (c.spent / avail) * 100)) : (c.spent > 0 ? 100 : 0);
-  // Gold is the normal fill (paid bills too: the ✓ icon already says paid); only trouble changes the color.
-  const cls = { fast: "warn", over: "warn", over_bank: "over", saving: "save" }[c.status] || null;
-  const today = showToday && c.track === "spending" && pace > 0 && pace < 1;
-  // Hovering anywhere on the bar explains it (the today line itself is too thin to hover).
-  const shownPct = avail > 0 ? Math.round((c.spent / avail) * 100) : null;
-  let tip = `Bar: spent ${money(c.spent)} of ${money(avail)}` + (shownPct !== null ? ` (${shownPct}%)` : "") + ".";
-  if (today) {
-    const d = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    tip += `\nLine: today, ${d}, ${Math.round(pace * 100)}% of the way through the month.` +
-      `\nFilled past the line means spending faster than the month is going.`;
-  } else if (showToday && c.track === "spending" && pace >= 1) {
-    tip += "\nNo today line: this month's days are over (it can still be open for late entries).";
-  }
-  const prev = c.prev_spent, showPrev = ym && prev > 0 && avail > 0;
-  if (ym && prev !== null && prev !== undefined) {
-    const label = ymLabel(prevYm(ym)), diff = c.spent - prev, done = pace >= 1;
-    tip += `\n▼ Last month (${label}): spent ${money(prev)}` + (prev > avail ? `, more than this month's ${money(avail)}.` : ".");
-    tip += "\n" + (diff === 0 ? "Same as last month." : diff < 0
-      ? `${money(-diff)} less than last month${done ? "" : " so far"}.` : `${money(diff)} more than last month.`);
-  }
-  return el("div.bar", { class: cls, title: tip },
-    el("i", { style: `width:${pct.toFixed(1)}%` }),
-    showPrev ? el("u", { class: prev > avail ? "past" : null, style: `left:${Math.min(100, (prev / avail) * 100).toFixed(1)}%` }) : null,
-    today ? el("b", { style: `left:${(pace * 100).toFixed(1)}%` }) : null);
-}
-function statusLegend(pace) {
-  const keys = ["on", "slow", "fast", "over", "over_bank", "paid", "part", "due", "saving", "owed", "holding"];
-  return el("div.status-legend", { "aria-label": "What the icons mean" },
-    keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, statusGlyph(k)), statusLabel(k, pace))),
-  );
-}
-// Key for the Month page bars' two markers.
-function barKey(pace) {
-  return el("div.status-legend.bar-key", {},
-    el("span", {}, el("span.last-key", { "aria-hidden": "true" }), "Last month's spending"),
-    pace > 0 && pace < 1 ? el("span", {}, el("span.today-key", { "aria-hidden": "true" }), "Today") : null,
-    matchMedia("(hover: hover)").matches ? el("span.faint", {}, "Hover a bar for details") : null);
-}
-
 // ------------------------------------------------------------------ savings goals
 // A goal is a target for a category's bank balance, with an optional month to reach it by.
 
@@ -1052,109 +1009,258 @@ function logBillDialog(b, ym) {
 }
 
 // ------------------------------------------------------------------ month view
+// Built around the entries, for checking the month against the bank's site: a compact table of every
+// category (Spent | Left in budget | Bank) that folds away, then the month's entries one line each,
+// oldest first like a statement, with an add row at the bottom like the sheet's next empty row.
 
 async function renderMonth(ym) {
   await loadState(ym);
-  const m = S.summary;
+  let m = S.summary;
   const isOpen = m.status === "open";
   const thisMonth = todayISO().slice(0, 7);
-
-  const header = monthHeader("#/month", monthAction());
+  const narrow = matchMedia("(max-width: 639px)");
 
   // Banner: an earlier month still waiting to be closed.
   const pending = openMonths().filter((x) => x < thisMonth);
-  let banner = null;
-  if (pending.length) {
-    const first = pending[0];
-    banner = el("div.banner.info", {},
-      el("div.grow", {}, el("strong", {}, `${ymLabel(first)} is still open. `),
-        el("span.muted", {}, "Close it once everything has posted to lock in its leftovers.")),
-      el("button.btn.sm", { onclick: () => closeMonthDialog(first) }, `Review & close ${ymLabel(first, true)}`));
-  }
+  const banner = pending.length ? el("div.banner.info", {},
+    el("div.grow", {}, el("strong", {}, `${ymLabel(pending[0])} is still open. `),
+      el("span.muted", {}, "Close it once everything has posted to lock in its leftovers.")),
+    el("button.btn.sm", { onclick: () => closeMonthDialog(pending[0]) }, `Review & close ${ymLabel(pending[0], true)}`)) : null;
 
-  const stats = monthStats(m);
+  let groups = {}, order = [], tabs = null, txs = [];
+  const stored = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+  const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+  let quickHidden = stored("banktab.monthQuickHidden", "0") === "1";
+  let [sortKey, sortDir] = stored("banktab.entrySort", "date:1").split(":");
+  sortDir = sortDir === "-1" ? -1 : 1;
+  if (sortKey !== "amt") sortKey = "date";
 
-  // Category list grouped like the sheet.
-  const groups = {};
-  for (const c of m.categories) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
-  const order = groupOrder(groups, ["Retired"]);
-  const blocks = {};
-  const lists = order.map((g) => {
-    const cats = groups[g];
-    const left = cats.reduce((a, c) => a + c.left, 0);
-    return (blocks[g] = el("div.grp-block", {},
-      el("div.group-h", {}, el("span", {}, g), el("span.num", {}, money(left) + " left")),
-      el("div.card.cat-list", {}, cats.map(catRow))));
-  });
-
-  // Group tabs (shared with the Bank page): here each shows what its group has left this month.
-  const attention = (cats) => cats.some((c) => c.status === "over_bank") ? "bad" : cats.some((c) => c.status === "over" || c.status === "fast") ? "warn" : null;
-  const leftOf = (cats) => cats.reduce((a, c) => a + c.left, 0);
-  const tabs = groupTabs({ order, groups, storageKey: "banktab.monthTab",
-    amount: (cats) => [leftOf(cats), leftOf(cats) < 0 ? "neg" : null],
-    dot: attention,
-    title: (name, cats, dot) => `${name}: ${money(leftOf(cats))} left` + (dot ? (dot === "bad" ? " · something is over with a negative bank" : " · something is spending fast or over") : ""),
-    onPick: (name) => {
-      for (const [g, b] of Object.entries(blocks)) b.hidden = name !== "All" && g !== name;
-      entriesH.replaceChildren("Entries", name === "All" ? "" : el("span.entries-tab", {}, ` · ${name}`));
-      drawTx();
-    } });
-  const tabBar = tabs.bar;
-
-  // Under pace mid-month: if spending keeps its current rate, about this much rolls into the bank.
-  // Only from a quarter of the way in, when the rate means something; rounded, since it's a projection.
-  function saveHint(c) {
-    if (c.status !== "slow" || c.track !== "spending" || m.pace < 0.25 || m.pace >= 1) return "";
-    const avail = c.budget + c.moved + c.added, keep = avail - c.spent / m.pace;
-    return keep >= 1000 ? ` · on track to save about ${money(Math.round(keep / 100) * 100)}` : "";
-  }
-
-  function catRow(c) {
-    const avail = c.budget + c.moved + c.added, note = inNote(c);
-    return el("a.cat", { href: `#/cat/${c.id}/${m.ym}` },
-      el("div.name", {}, statusIcon(c, m.pace), c.name),
-      el("div.left.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
-      paceBar(c, m.pace, true, m.ym),
-      el("div.sub", {}, `${money(c.spent)} spent of ${money(avail)}`, note ? ` (${availSum(c)})` : "",
-        STATUS[c.status] ? el("span", { class: STATUS[c.status][2] + "-text" }, " · " + statusLabel(c.status, m.pace) + saveHint(c)) : null),
-      el("div.sub.r", {}, coverLink(c, m.ym), coverLink(c, m.ym) ? " · " : null, "bank ", el("span.num", { class: bankClass(c) }, money(c.balance)), owedNote(c) ? ` (${owedNote(c)})` : null));
-  }
-
-  // Entries for the month.
-  const txWrap = el("div.card.tx-list", {}, el("div.empty", {}, "Loading…"));
+  const tabsHolder = el("div", {}), quickHolder = el("div", {}), listHolder = el("div", {});
+  const countEl = el("span.small.faint.entries-count", {});
   const entriesH = el("h2", {}, "Entries");
-  const search = el("input.input", { type: "search", placeholder: "Search all entries", "aria-label": "Search all entries", style: "max-width:260px" });
-  search.addEventListener("keydown", (e) => { if (e.key === "Enter" && search.value.trim()) go(`#/search/${encodeURIComponent(search.value.trim())}`); });
+  const find = el("input.input", { type: "search", placeholder: "Find in this month", "aria-label": "Find in this month", style: "max-width:220px" });
+  const allMonths = el("a.small", { hidden: true });
+  find.addEventListener("input", () => drawEntries());
+  find.addEventListener("keydown", (e) => { if (e.key === "Escape") { find.value = ""; drawEntries(); } });
+
+  const catsIn = (tab) => tab === "All" ? order.flatMap((g) => groups[g]) : groups[tab] || [];
+  const sumOf = (arr, k) => arr.reduce((a, c) => a + c[k], 0);
+  const worst = (arr) => arr.some((c) => markOf(c) === "bad") ? "bad" : arr.some((c) => markOf(c) === "warn") ? "warn" : null;
+
+  function build() {
+    m = S.summary;
+    groups = {};
+    for (const c of m.categories) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
+    order = groupOrder(groups, ["Retired"]);
+    const prev = tabs ? tabs.tab : null;
+    // Group tabs (shared with the Bank page): here each shows what its group has left this month.
+    tabs = groupTabs({ order, groups, storageKey: "banktab.monthTab",
+      amount: (cats) => { const l = sumOf(cats, "left"); return [l, l < 0 ? "neg" : null]; },
+      dot: worst,
+      title: (name, cats, d) => `${name}: ${money(sumOf(cats, "left"))} left` + (d === "bad" ? " · something's bank is below $0" : d ? " · something is over or spending fast" : ""),
+      onPick: () => { drawQuick(); drawEntries(); } });
+    tabsHolder.replaceChildren(tabs.bar || "");
+    tabs.pick(prev && (prev === "All" || groups[prev]) ? prev : tabs.tab, false);
+  }
+
+  // The quick table: one tight line per category, like the sheet's Category | spent | Left in Budget | The Bank.
+  function drawQuick() {
+    const tab = tabs.tab, all = tab === "All", shown = catsIn(tab);
+    const toggle = el("button.link-btn", { type: "button", "aria-expanded": String(!quickHidden),
+      onclick: () => { quickHidden = !quickHidden; store("banktab.monthQuickHidden", quickHidden ? "1" : "0"); drawQuick(); } },
+      quickHidden ? "Show" : "Hide");
+    const head = el("div.section-h", {}, el("h2", {}, "Categories"), toggle);
+    if (quickHidden) return quickHolder.replaceChildren(head);
+    const rows = [];
+    for (const g of all ? order : [tab]) {
+      const gc = groups[g];
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, `${GROUP_GLYPH[g] || "■"} ${g}`), el("td.r.num", {}, money(sumOf(gc, "spent"))),
+        el("td.r.num", {}, money(sumOf(gc, "left"))), el("td.r.num", { class: bankTone(sumOf(gc, "balance")) }, money(sumOf(gc, "balance")))));
+      for (const c of gc) {
+        const mk = markOf(c);
+        rows.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`), title: markText(c) },
+          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name),
+            payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
+          el("td.r.num", {}, money(c.spent)),
+          el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
+          el("td.r.num", { class: bankTone(c.balance) }, coverLink(c, m.ym), coverLink(c, m.ym) ? " " : null, money(c.balance))));
+      }
+    }
+    quickHolder.replaceChildren(head, el("div.card.table-wrap", {}, el("table.t.month-quick", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Spent"), el("th.r", {}, "Left in budget"), el("th.r", {}, "Bank"))),
+      el("tbody", {}, rows),
+      el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num", {}, money(sumOf(shown, "spent"))),
+        el("td.r.num", { class: leftClass(sumOf(shown, "left"), sumOf(shown, "balance")) }, money(sumOf(shown, "left"))),
+        el("td.r.num", { class: bankTone(sumOf(shown, "balance")) }, money(sumOf(shown, "balance"))))))));
+  }
+
+  // One entry, sheet style. Spending shows as a plain cost; money coming in shows as +, with a label.
+  const kindLabel = (t) => t.kind === "move" ? (t.amount_cents < 0 ? "moved in" : "moved out")
+    : t.kind === "add" ? (t.amount_cents < 0 ? "added" : "taken out") : t.amount_cents < 0 ? "refund" : null;
+  const descOf = (t) => t.description || (t.kind === "move" ? (t.amount_cents < 0 ? `Moved from ${t.move_other || "?"}` : `Moved to ${t.move_other || "?"}`)
+    : t.kind === "add" ? "Added money" : "(no description)");
+  const catOf = (t) => t.kind === "move" && t.move_other ? `${t.category} ${t.amount_cents < 0 ? "←" : "→"} ${t.move_other}` : t.category || "";
+  const textOf = (t) => [descOf(t), t.notes, catOf(t), (Math.abs(t.amount_cents) / 100).toFixed(2), centsToGrouped(Math.abs(t.amount_cents)),
+    ...t.tag_ids.map((id) => tagById(id)?.name || "")].join(" ").toLowerCase();
+
+  function entryRow(t) {
+    const label = kindLabel(t), money_in = t.amount_cents < 0;
+    const open = () => isOpen ? go(`#/edit/${t.id}`) : toast(`${ymLabel(m.ym)} is closed`);
+    return el("tr.click.entry", { tabindex: "0", "data-id": t.id, class: t.id === justAdded ? "flash" : null, onclick: open,
+      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } },
+      el("td.e-date", {}, t.date ? dateLabel(t.date) : el("span.faint", { title: "No date" }, "—")),
+      el("td.e-desc", {}, descOf(t), t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
+      el("td.e-cat", {}, catOf(t)),
+      el("td.e-amt.r.num", {}, el("span", { class: money_in ? "pos" : null }, (money_in ? "+" : "") + money(Math.abs(t.amount_cents))),
+        label ? el("span.kind-tag", {}, label) : null),
+      el("td.e-notes", {}, [t.notes, t.entered_by_name && S.users?.length > 1 ? t.entered_by_name : null].filter(Boolean).join(" · ")));
+  }
+
+  // Oldest date first, like a statement; entries without a date after the dated ones, in the order
+  // they were entered. Or by amount. Clicking a column header switches, and it's remembered.
+  const entered = (a, b) => (a.sort - b.sort) || (a.id - b.id);
+  function sorted(list) {
+    return list.slice().sort((a, b) => {
+      if (sortKey === "amt") return (a.amount_cents - b.amount_cents) * sortDir || entered(a, b);
+      if (!a.date !== !b.date) return a.date ? -1 : 1;
+      return (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) * sortDir || entered(a, b);
+    });
+  }
+  const sortBy = (key) => {
+    if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = 1; }
+    store("banktab.entrySort", `${sortKey}:${sortDir}`); drawEntries();
+  };
+  const arrow = (key) => sortKey === key ? (sortDir > 0 ? " ▲" : " ▼") : "";
+  const sortHead = (key, label, cls) => el("th." + cls, { "aria-sort": sortKey === key ? (sortDir > 0 ? "ascending" : "descending") : "none" },
+    el("button.th-sort", { type: "button", onclick: () => sortBy(key) }, label, arrow(key)));
+  // Phones have no column headers, so the same two sorts sit above the list.
+  const phoneSort = el("div.seg.mini.sort-phone", { role: "group", "aria-label": "Sort entries" });
+  const drawPhoneSort = () => phoneSort.replaceChildren(...[["date", "Date"], ["amt", "Amount"]].map(([k, l]) =>
+    el("button", { type: "button", class: sortKey === k ? "on" : null, "aria-pressed": String(sortKey === k), onclick: () => sortBy(k) }, l + arrow(k))));
+
+  let justAdded = null;
+  function drawEntries() {
+    const tab = tabs.tab, ids = tab === "All" ? null : new Set(catsIn(tab).map((c) => c.id));
+    const q = find.value.trim().toLowerCase();
+    let shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
+    if (q) shown = shown.filter((t) => textOf(t).includes(q));
+    shown = sorted(shown);
+    const spent = shown.filter((t) => t.kind === "spend").reduce((a, t) => a + t.amount_cents, 0);
+    entriesH.replaceChildren("Entries", tab === "All" ? "" : el("span.entries-tab", {}, ` · ${tab}`));
+    drawPhoneSort();
+    countEl.textContent = `${shown.length} ${shown.length === 1 ? "entry" : "entries"} · ${money(spent)} spent`;
+    allMonths.hidden = !q;
+    allMonths.href = `#/search/${encodeURIComponent(find.value.trim())}`;
+    allMonths.textContent = `Search every month for “${find.value.trim()}” ›`;
+    const empty = q ? `Nothing in ${ymLabel(m.ym)} matches “${find.value.trim()}”.` : ids ? `Nothing logged in ${tab} yet this month.` : "Nothing logged yet this month.";
+    const table = el("table.t.entries-table", {},
+      el("thead", {}, el("tr", {}, sortHead("date", "Date", "e-date"), el("th.e-desc", {}, "Description"), el("th.e-cat", {}, "Category"),
+        sortHead("amt", "Amount", "e-amt.r"), el("th.e-notes", {}, "Notes"))),
+      el("tbody", {}, shown.length ? shown.map(entryRow) : el("tr", {}, el("td.empty", { colspan: "5" }, empty))),
+      isOpen && !narrow.matches ? el("tfoot", {}, addRow.row) : null);
+    listHolder.replaceChildren(isOpen && narrow.matches ? addRow.block : "", el("div.card.table-wrap.entries-card", {}, table),
+      isOpen ? addRow.hint : null);
+  }
+
+  // The add row: the "I see it on the bank's site but not here" path, without leaving the page.
+  const addRow = makeAddRow();
+  function makeAddRow() {
+    const inMonth = thisMonth === m.ym;
+    const date = el("input.input", { type: "date", "aria-label": "Date", value: inMonth ? todayISO() : "" });
+    const desc = el("input.input", { placeholder: "Add a charge…", "aria-label": "Description", list: "month-desc", autocomplete: "off", maxlength: "200" });
+    const cat = el("select.input", { "aria-label": "Category" });
+    const amt = el("input.input.num", { placeholder: "0.00", inputmode: "decimal", "aria-label": "Amount", autocomplete: "off" });
+    const notes = el("input.input", { placeholder: "Notes", "aria-label": "Notes", maxlength: "1000" });
+    const btn = el("button.btn.primary.sm", { type: "submit" }, "Add");
+    const list = el("datalist", { id: "month-desc" });
+    const hint = el("p.small.faint.add-hint", {}, "Saw a charge on the bank's site that isn't here? Type it in the last row; Enter saves it and starts a new one.");
+    const fill = () => {
+      const keep = cat.value;
+      const usable = S.categories.filter((c) => !c.archived);
+      const byGrp = {};
+      for (const c of usable) (byGrp[c.grp || "Other"] ||= []).push(c);
+      cat.replaceChildren(el("option", { value: "" }, "Category…"),
+        ...groupOrder(byGrp).map((g) => el("optgroup", { label: g }, byGrp[g].map((c) => el("option", { value: c.id }, c.name)))));
+      cat.value = keep;
+    };
+    fill();
+    let sug = [], autoCat = false, key = newKey(), busy = false;
+    getSuggestions().then((x) => { sug = x; list.replaceChildren(...sug.map((s) => el("option", { value: s.description }))); });
+    desc.addEventListener("input", () => {
+      const hit = sug.find((s) => s.description.toLowerCase() === desc.value.trim().toLowerCase());
+      if (hit && (!cat.value || autoCat)) {
+        const id = String(hit.usual_category_id ?? hit.category_id);
+        if ([...cat.options].some((o) => o.value === id)) { cat.value = id; autoCat = true; }
+      }
+    });
+    cat.addEventListener("change", () => (autoCat = false));
+    const say = (msg, bad) => { hint.textContent = msg; hint.classList.toggle("err", !!bad); };
+    async function save(e) {
+      e?.preventDefault();
+      if (busy) return;
+      const cents = parseMoney(amt.value);
+      if (!cat.value) { say("Pick a category for it.", true); return cat.focus(); }
+      if (cents === null || cents <= 0) { say("Enter the amount, like 42.17.", true); return amt.focus(); }
+      if (cents > MAX_CENTS) { say(`Amounts can be at most ${money(MAX_CENTS)}.`, true); return amt.focus(); }
+      if (date.value && !/^\d{4}-\d{2}-\d{2}$/.test(date.value)) { say("That date doesn't look right.", true); return date.focus(); }
+      const body = { kind: "spend", ym: m.ym, category_id: +cat.value, amount_cents: cents, description: desc.value.trim(), notes: notes.value.trim(), date: date.value || null };
+      const send = async () => {
+        busy = true; btn.disabled = true;
+        try {
+          const r = await api("POST", "/api/entries", body, { once: key });
+          key = newKey(); justAdded = r.id;
+          suggestionCache = null; frequentCache = null;
+          desc.value = ""; amt.value = ""; notes.value = ""; cat.value = ""; autoCat = false;
+          say(`Added ${money(cents)}${body.description ? ` for ${body.description}` : ""} to ${catById(body.category_id)?.name}.`);
+          await refresh();
+          desc.focus();
+          setTimeout(() => (justAdded = null), 1600);
+        } catch (x) { say(x.message, true); }
+        finally { busy = false; btn.disabled = false; }
+      };
+      // Same checks as the Add form: a big amount, or a date in another month, asks first.
+      if (cents >= BIG_CENTS) return confirmBox(`Add ${money(cents)}?`, "That's a lot. Check the zeros and the decimal point.", "Yes, add it", send);
+      if (date.value && date.value.slice(0, 7) !== m.ym) return confirmBox(`Dated ${dateLabel(date.value)}, in ${ymLabel(m.ym)}?`,
+        `It will count toward ${ymLabel(m.ym)} even though it's dated ${dateLabel(date.value)}. That's right for a charge that posted late; otherwise fix the date.`, "Yes, add it", send);
+      send();
+    }
+    const form = (...kids) => el("form.add-form", { onsubmit: save }, ...kids);
+    // Laptop: a table row inside the entries table. Phone: a small form above the list.
+    const row = el("tr.add-row", {}, el("td.e-date", {}, date), el("td.e-desc", {}, desc, list), el("td.e-cat", {}, cat),
+      el("td.e-amt", {}, amt), el("td.e-notes", {}, el("div.add-last", {}, notes, btn)));
+    // Enter in any box of the row saves it (a table row can't be a <form>).
+    row.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName !== "BUTTON") save(e); });
+    btn.addEventListener("click", (e) => { if (!btn.closest("form")) save(e); });  // in the phone form, submit handles it
+    const block = el("div.card.add-block", {}, form());
+    // The same inputs move between the two layouts, so what's typed survives a resize.
+    const place = () => {
+      if (narrow.matches) block.firstChild.replaceChildren(desc, list, el("div.add-pair", {}, cat, amt), el("div.add-pair", {}, date, notes), btn);
+      else { row.children[0].replaceChildren(date); row.children[1].replaceChildren(desc, list); row.children[2].replaceChildren(cat);
+        row.children[3].replaceChildren(amt); row.children[4].firstChild.replaceChildren(notes, btn); }
+    };
+    place();
+    return { row, block, hint, place, fill };
+  }
+  narrow.addEventListener?.("change", () => { addRow.place(); drawEntries(); });
+
+  async function refresh() {
+    const [st, list] = await Promise.all([api("GET", `/api/state?ym=${m.ym}`), api("GET", `/api/transactions?ym=${m.ym}`)]);
+    S = st; txs = list;
+    addRow.fill(); build();
+  }
 
   $app.replaceChildren(shell("month",
-    header, banner, stats, barKey(m.pace), tabBar, ...lists,
-    el("div.section-h", {}, entriesH, el("div.actions", {}, search, isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null,
-      isOpen ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
-    txWrap));
-
-  let txs = null;
-  function drawTx() {
-    if (!txs) return;
-    const tab = tabs.tab, ids = tab === "All" ? null : new Set(groups[tab].map((c) => c.id));
-    const shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
-    txWrap.replaceChildren(...(shown.length ? shown.map((t) => txRow(t, { showCategory: true }))
-      : [el("div.empty", {}, ids ? `Nothing logged in ${tab} yet this month.` : "Nothing logged yet this month.")]));
-  }
-  tabs.pick(tabs.tab, false);
+    monthHeader("#/month", monthAction()), banner, overIncomeBanner(m), tabsHolder, quickHolder,
+    el("div.section-h.entries-h", {}, entriesH, countEl,
+      el("div.actions", {}, find, phoneSort,
+        isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null,
+        isOpen ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
+    allMonths, listHolder,
+    el("p.small.faint", {}, "Oldest first, like a statement. Click Date or Amount to sort; click an entry to change or delete it.",
+      isOpen ? "" : ` ${ymLabel(m.ym)} is closed; reopen it to add or change entries.`)));
+  build();
   txs = await api("GET", `/api/transactions?ym=${m.ym}`);
-  drawTx();
-}
-
-// The Month page's four numbers:
-// Left this month · Spent · Bank · Left to assign (or Budgeted, once the month is closed).
-// Left to assign is income minus budgets. A small positive amount is a deliberate buffer, so it stays
-// neutral; only a negative amount (budgets add up to more than income) is flagged.
-function monthStats(m) {
-  return el("div", {}, overIncomeBanner(m), el("div.stats", {},
-    stat("Left this month", m.left),
-    stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
-    stat("Bank", m.bank_total, "saved up in all categories"),
-    stat("Budgeted", m.budgeted, "given to categories this month")));
+  drawEntries();
 }
 
 // Settings → Categories: income minus what the categories get = Left to assign, right where the
@@ -1226,7 +1332,7 @@ function howItWorks() {
       el("li", {}, el("b", {}, "Spend from a category. "), "Log purchases with ", el("b", {}, "Add"), ". Each row shows what that category has left."),
       el("li", {}, el("b", {}, "Check your statement weekly. "), "On the Month page, ", el("b", {}, "Check a statement"), " takes your card's CSV and shows what isn't logged yet, plus anything logged that the card never charged."),
       el("li", {}, el("b", {}, "Leftovers roll into its bank. "), "Whatever a category doesn't spend stays in its bank for later, like a trip or a repair."),
-      el("li", {}, el("b", {}, "Over? "), "Fine while its bank covers it. If not, tap ", el("b", {}, "Cover"), " to move money in from another category."),
+      el("li", {}, el("b", {}, "Over? "), "Fine while its bank covers it. If its bank goes below $0, tap ", el("b", {}, "Cover"), " to move money in from another category."),
       el("li", {}, el("b", {}, "Close the month "), "once everything has posted. That locks its numbers so later changes can't rewrite them.")),
     el("p.small.faint", { style: "margin:8px 0 0" }, "Tap any number's label (Spent, Bank…) to see what it means."));
   const draw = (hidden) => wrap.replaceChildren(hidden
@@ -1348,7 +1454,7 @@ async function renderCategory(id, ym) {
     el("div.actions", { style: "margin-bottom:14px" },
       isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
       isOpen ? el("a.btn", {
-        href: `#/add?kind=move&to=${id}&ym=${ym}` + (c.left < 0 ? `&amount=${-c.left}&cover=1` : "") }, c.left < 0 ? "Cover it" : "Move money in") : null,
+        href: `#/add?kind=move&to=${id}&ym=${ym}` + (c.balance < 0 && !payback(c) ? `&amount=${-c.balance}&cover=1` : "") }, c.balance < 0 && !payback(c) ? "Cover it" : "Move money in") : null,
       isOpen ? el("a.btn", { href: `#/add?kind=move&from=${id}&ym=${ym}` }, "Move money out") : null,
       c.archived ? null : el("button.btn", { type: "button", onclick: () => goalDialog(catById(id)) }, c.goal ? "Edit goal" : "Set a goal")),
     el("div.section-h", {}, el("h2", {}, "Last 12 months")), histWrap,
@@ -1479,9 +1585,9 @@ async function renderEntryForm(params, editId) {
   st.sources = [{ from: st.from, cents: null }];
   st.saveKey = newKey();
   const coverCat = params.get("cover") && st.to ? S.summary.categories.find((c) => c.id === st.to) : null;
-  // The Cover link carries the shortfall from the screen it was tapped on, which may be stale (the other
-  // person may have logged or covered something since). Use the amount as it is now.
-  if (coverCat && !existing) amount.value = coverCat.left < 0 ? centsToInput(-coverCat.left) : "";
+  // The Cover link carries the amount from the screen it was tapped on, which may be stale (the other
+  // person may have logged or covered something since). Use the bank as it is now: enough to reach $0.
+  if (coverCat && !existing) amount.value = coverCat.balance < 0 ? centsToInput(-coverCat.balance) : "";
   // Order for picking a source: everyday spending first, bills next, saving buckets last (so covering an
   // overspend doesn't quietly raid savings), and within each, most money left this month first. Paid back
   // categories hold someone else's money, so they come last and are never suggested.
@@ -1582,15 +1688,12 @@ async function renderEntryForm(params, editId) {
       if (st.sources.length === 1) st.sources[0].cents = parseMoney(amount.value) || null;  // first row keeps the whole amount
       st.sources.push({ from: null, cents: null }); drawCats();
     } }, "+ Take from another category too") : null;
-    const banner = coverCat && coverCat.left < 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
-      el("strong", {}, `${coverCat.name} is ${money(-coverCat.left)} over this month. `),
-      coverCat.balance >= 0 ? `Its bank (${money(coverCat.balance)}) already covers that, so moving money in is optional.`
-        : `Its bank is ${money(coverCat.balance)} too, so moving money in brings it back.`),
-      coverCat.balance >= 0 ? el("button.btn.sm", { type: "button", style: "margin-left:auto",
-        onclick: () => (history.length > 1 ? history.back() : go("#/bank")) }, "Leave it, the bank covers it") : null) : null;
-    const covered = coverCat && coverCat.left >= 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
-      el("strong", {}, `${coverCat.name} isn't over anymore. `),
-      `It has ${money(coverCat.left)} left this month, so it may already have been covered (maybe from another device). Nothing needs moving.`),
+    const banner = coverCat && coverCat.balance < 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
+      el("strong", {}, `${coverCat.name}'s bank is ${money(coverCat.balance)}. `),
+      `Moving ${money(-coverCat.balance)} in brings it back to $0.`)) : null;
+    const covered = coverCat && coverCat.balance >= 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
+      el("strong", {}, `${coverCat.name}'s bank isn't below $0 anymore. `),
+      `It has ${money(coverCat.balance)} now, so it may already have been covered (maybe from another device). Nothing needs moving.`),
       el("button.btn.sm", { type: "button", style: "margin-left:auto", onclick: () => (history.length > 1 ? history.back() : go("#/bank")) }, "Go back")) : null;
     return [banner, covered,
       el("div.field", {}, el("label", {}, "To"), catSelect(st.to, usable, (id) => { st.to = id; drawCats(); }, "Move money to")),
@@ -1706,11 +1809,11 @@ async function renderEntryForm(params, editId) {
           "Yes, save it", () => { st.bigOk = cents; submit(again); });
         return;
       }
-      // Covering an overspend: check it's still over right before moving, in case someone else covered it meanwhile.
+      // Covering a bank below $0: check it still is right before moving, in case someone else covered it meanwhile.
       if (coverCat && !existing && st.kind === "move" && st.to === coverCat.id && st.coverOk !== cents) {
         const now = (await api("GET", `/api/state?ym=${month.value}`)).summary.categories.find((c) => c.id === coverCat.id);
-        if (now && now.left >= 0) {
-          confirmBox(`${coverCat.name} is already covered`, `It has ${money(now.left)} left this month now, so someone may have covered it from another device. Move ${money(cents)} into it anyway?`,
+        if (now && now.balance >= 0) {
+          confirmBox(`${coverCat.name} is already covered`, `Its bank is ${money(now.balance)} now, so someone may have covered it from another device. Move ${money(cents)} into it anyway?`,
             "Yes, move it anyway", () => { st.coverOk = cents; submit(again); });
           return;
         }

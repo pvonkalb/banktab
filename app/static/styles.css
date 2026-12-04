@@ -166,7 +166,6 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 .banner .grow { flex: 1; min-width: 180px; }
 
 /* ---------- category list */
-.group-h { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); margin: 18px 4px 6px; }
 .cat-list { overflow: hidden; }
 .cat {
   display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 11px 14px; border-top: 1px solid var(--line);
@@ -473,19 +472,6 @@ ol.codes code { user-select: all; }
 .s-gold-text { color: var(--gold); }
 .cat .name { display: flex; align-items: center; }
 .cell-note { font-size: 11px; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
-.status-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--ink-2); margin: 10px 2px 4px; }
-.status-legend .st { margin-right: 5px; }
-.today-key { display: inline-block; width: 2px; height: 12px; background: var(--ink); opacity: .7; margin-right: 6px; vertical-align: -2px; border-radius: 1px; }
-/* progress bar: colors by status, plus a marker for today on spending buckets */
-.bar { position: relative; overflow: visible; }
-/* Last month's spending: a small ▼ sitting on top of the bar */
-.bar > u { position: absolute; top: -7px; width: 0; height: 0; margin-left: -4.5px; border-left: 4.5px solid transparent; border-right: 4.5px solid transparent; border-top: 6px solid var(--ink-2); }
-.bar > u.past { margin-left: -9px; }  /* last month spent more than this month has: pinned at the end */
-.last-key { display: inline-block; width: 0; height: 0; margin-right: 6px; vertical-align: middle; border-left: 4.5px solid transparent; border-right: 4.5px solid transparent; border-top: 6px solid var(--ink-2); }
-.bar::before { content: ""; position: absolute; inset: -7px 0; }  /* bigger hover target for the bar's explanation */
-.bar > b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .7; border-radius: 1px; }
-.bar.warn > i { background: color-mix(in srgb, var(--warn) 45%, var(--bad)); }  /* distinct from the gold accent */
-.bar.save > i { background: var(--good); }
 
 /* ---------- move money: one or more "From" rows */
 .move-src { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: center; margin-bottom: 8px; }
@@ -570,7 +556,6 @@ a.cover:hover { text-decoration: underline; }
 .btab-dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; }
 .btab-dot.warn { background: var(--warn); }
 .btab-dot.bad { background: var(--bad); }
-.grp-block[hidden] { display: none; }
 .btab-lf.neg { color: var(--bad); }
 @media (max-width: 480px) {
   .btabs { gap: 3px; }
@@ -712,3 +697,60 @@ table.bank-list tr.click:focus-visible { outline: 2px solid var(--accent); outli
   .slot-mo { font-size: 10.5px; }
   table.bank-list td, table.bank-list th { padding: 8px 5px; font-size: 13px; }
 }
+
+/* ---------- the Month page: a quick table of categories, then the entries, sheet style */
+table.month-quick td, table.month-quick th { padding: 5px 10px; }
+table.month-quick tr.grp td { font-weight: 700; color: var(--ink-2); background: var(--surface-2); font-size: 12.5px; }
+table.month-quick td a { color: inherit; text-decoration: none; }
+table.month-quick tfoot td { font-weight: 800; border-top: 2px solid var(--line); border-bottom: 0; }
+table.month-quick .cover { margin-right: 6px; font-size: 12px; font-weight: 600; }
+table.month-quick .neg, table.entries-table .neg { color: var(--tile-bad); }
+.entries-h { flex-wrap: wrap; gap: 6px 12px; }
+.entries-h .actions { margin-left: auto; }
+@media (min-width: 900px) { .entries-h .actions { flex-wrap: nowrap; } .entries-h .actions .btn { white-space: nowrap; } }
+.entries-count { margin-right: auto; }
+table.entries-table td, table.entries-table th { padding: 7px 10px; vertical-align: top; }
+table.entries-table td.e-date { white-space: nowrap; color: var(--ink-2); width: 1%; }
+table.entries-table td.e-cat { color: var(--ink-2); white-space: nowrap; }
+table.entries-table td.e-amt { white-space: nowrap; font-weight: 600; width: 1%; }
+table.entries-table td.e-notes { color: var(--ink-3); font-size: 13px; }
+table.entries-table td.empty { color: var(--ink-3); text-align: center; padding: 18px; }
+table.entries-table tr.entry:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.th-sort { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; }
+.th-sort:hover { color: var(--ink); }
+.kind-tag { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--ink-3); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; }
+@keyframes row-flash { 0%, 40% { background: var(--accent-soft); } 100% { background: transparent; } }
+tr.flash td { animation: row-flash 1.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { tr.flash td { animation: none; background: var(--accent-soft); } }
+/* the add row: the sheet's next empty line */
+table.entries-table tr.add-row td { background: var(--surface-2); padding: 6px; border-bottom: 0; vertical-align: middle; }
+tr.add-row .input { width: 100%; padding: 6px 8px; font-size: 14px; }
+tr.add-row td.e-date .input { width: 140px; }
+tr.add-row td.e-amt .input { width: 100px; text-align: right; }
+tr.add-row td.e-cat .input { min-width: 130px; }
+.add-last { display: flex; gap: 6px; }
+.add-hint { margin: 6px 2px 0; }
+.add-hint.err { color: var(--bad); font-weight: 600; }
+@media (min-width: 900px) { table.entries-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); } }
+/* phone: two lines per entry (description and amount, then date · category · notes), and the add form above */
+@media (max-width: 639px) {
+  table.entries-table thead { display: none; }
+  table.entries-table tr.entry { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "d d d a" "t c n n"; gap: 1px 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  table.entries-table tr.entry td { padding: 0; border: 0; width: auto; }
+  table.entries-table td.e-desc { grid-area: d; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.entries-table td.e-amt { grid-area: a; text-align: right; }
+  table.entries-table td.e-date { grid-area: t; font-size: 12px; color: var(--ink-3); }
+  table.entries-table td.e-cat { grid-area: c; font-size: 12px; color: var(--ink-3); }
+  table.entries-table td.e-notes { grid-area: n; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.entries-table td.e-cat::before, table.entries-table td.e-notes:not(:empty)::before { content: "· "; }
+  table.month-quick td, table.month-quick th { padding: 5px 6px; font-size: 13px; }
+  .entries-h .actions { margin-left: 0; width: 100%; }
+  .entries-h .actions .input { max-width: none !important; flex: 1 1 100%; }
+}
+.seg.sort-phone { display: none; }
+@media (max-width: 639px) { .seg.sort-phone { display: inline-flex; } }
+.add-block { padding: 10px 12px; margin-bottom: 8px; background: var(--surface-2); }
+.add-form { display: grid; gap: 6px; }
+.add-form .input { font-size: 16px; width: 100%; }
+.add-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.add-form .btn { width: 100%; }

@@ -61,8 +61,8 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   in its "bank" so you can save up for a vacation or a repair.
 - **Closing a month** locks its entries and leftovers (with a one-step reopen), so changing next
   month's budget never rewrites history. Leave a month open until everything posts, or close it early.
-- **Move money between envelopes** when one runs short: tap **Cover** on an overspent category and the
-  shortfall is filled in. Take it from one category or split it across several ($7.40 from one, $5 from
+- **Move money between envelopes** when one runs short: tap **Cover** on a category whose bank went below $0 and
+  the amount to bring it back to $0 is filled in. Take it from one category or split it across several ($7.40 from one, $5 from
   another); it's saved all at once or not at all. A live check shows the sum, flags anything that doesn't
   add up (with a one-tap fix), and warns when a category will drop below zero. **Add money** for gifts and refunds.
 - **Bills drive budgets:** monthly, quarterly and yearly subscriptions roll up into a monthly amount.
@@ -92,12 +92,14 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   corner means the bank is below $0, so spending more there digs deeper even if the month still shows money
   left; amber means over this month (the bank covers it) or spending fast. Tap a tile to see how its bank adds
   up: carried in + this month − spent.
-- **Month** is the working page: every category's bar against the month, the entries, and the statement check.
+- **Month** is the working page, built for checking against the bank's site. A compact table up top
+  (Category, Spent, Left in budget, Bank; folds away) and then every entry, one line each like a sheet:
+  date, description, category, amount, notes, oldest first like a statement. Find within the month, sort
+  by date or amount, and an empty row at the bottom: type a charge you see on the card's site, press
+  <kbd>Enter</kbd>, and it's saved and ready for the next one. Group tabs (∞ All, Needs, Fun…) filter
+  both, with a dot on any tab that needs a look.
 - **Every number explains itself:** tap a label like Spent or Bank for one plain sentence on what it means,
   and a short "How Banktab works" card walks a new household through the method.
-- **Month view** with a bar per category: a ▼ marks what it spent last month (something to beat), and a
-  line marks today, so a fill past it means spending faster than the month is going. Bank tabs along the
-  top (∞ All, Needs, Fun…) show one group at a time, with a dot on any tab that needs a look.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
   and the monthly amount needed to get there on time.
 - **Reports** by month, quarter or year: each category's spending against what it had (budget plus
@@ -112,6 +114,8 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 - Optional **two-step login** with any authenticator app, plus one-time recovery codes.
 - Two themes: **Bank** (dark wood and gold, the default) and **Paper** (warm parchment), or let it follow your device's light/dark setting. Eight accent colors, picked per person.
 - Installable on a phone (PWA), currency per household, CSV export and full-backup download.
+
+<p align="center"><img src="docs/screenshots/month.png" alt="The Month page on the Fun tab: a compact table of spent, left in budget and bank per category, then the month's entries oldest first, with an empty row at the bottom for the next charge" width="900"><br><sub><b>Month.</b> A quick table, then every entry, like the sheet it replaced.</sub></p>
 
 <table>
   <tr>
@@ -131,7 +135,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 <p align="center">
   <img src="docs/screenshots/phone-bank.png" alt="The Bank page on a phone: tiles three across, with the bottom bar and the round Add button" width="230">
   <img src="docs/screenshots/phone-add.png" alt="Adding an entry on a phone" width="230">
-  <img src="docs/screenshots/phone-month.png" alt="Month view on a phone" width="230">
+  <img src="docs/screenshots/phone-month.png" alt="The Month page on a phone: entries two lines each under the quick add form" width="230">
 </p>
 
 ## Quick start (Docker Compose)
