@@ -1,7 +1,7 @@
 {
   "name": "Banktab",
   "short_name": "Banktab",
-  "start_url": "/#/dash",
+  "start_url": "/#/bank",
   "scope": "/",
   "display": "standalone",
   "background_color": "#1f170f",

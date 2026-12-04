@@ -4,6 +4,12 @@
 const $app = document.getElementById("app");
 const $toast = document.getElementById("toast");
 const GROUPS = ["Needs", "Fun", "Investing - Long", "Investing - Short"];
+// The usual groups first, then any other group name a category was given (so none is ever left out of
+// a page or a total), then the extras passed in (e.g. "Retired").
+const groupOrder = (groups, last = []) => {
+  const known = [...GROUPS, "Other", ...last];
+  return [...GROUPS, "Other", ...Object.keys(groups).filter((g) => !known.includes(g)).sort(), ...last].filter((g) => groups[g]);
+};
 // Month page bank tabs: a symbol and a short name per group.
 const GROUP_GLYPH = { All: "∞", Needs: "⌂", Fun: "★", "Investing - Long": "▲", "Investing - Short": "◆", Other: "■", Retired: "○" };
 const GROUP_SHORT = { "Investing - Long": "Long", "Investing - Short": "Short" };
@@ -39,7 +45,8 @@ function el(tag, props, ...kids) {
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
   month: "M4 5h16v15H4zM4 9h16M9 3v4M15 3v4",
-  dash: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
+  bank: "M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18",
+  more: "M5 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2zM12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2zM19 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2z",
   chart: "M4 20V10M10 20V4M16 20v-7M22 20H2",
   plus: "M12 5v14M5 12h14",
   tag: "M3 12V4h8l10 10-8 8L3 12zM7.5 7.5h.01",
@@ -207,21 +214,37 @@ function go(hash) { if (location.hash === hash) render(); else location.hash = h
 
 // ------------------------------------------------------------------ chrome
 
+// Navigation: a left sidebar on a laptop; on a phone a bottom bar of Bank, Month, the round + Add in the
+// middle, Reports, and More (Trackers and Settings, in a small pop-up menu).
 function shell(active, ...content) {
   const link = (href, name, label, key, extra) =>
     el("a", { href, class: (active === key ? "on " : "") + (extra || "") },
       extra === "add-btn" ? el("span.plus", {}, icon(name)) : icon(name), el("span", {}, label));
+  const menu = el("div.more-menu", { role: "menu", hidden: true },
+    el("a", { href: "#/trackers", role: "menuitem", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"),
+    el("a", { href: "#/settings", role: "menuitem", class: active === "settings" ? "on" : null }, icon("gear"), "Settings"));
+  const closeMenu = (e) => { if (e.type === "keydown" && e.key !== "Escape") return; setMenu(false); };
+  const setMenu = (show) => {
+    menu.hidden = !show;
+    moreBtn.setAttribute("aria-expanded", String(show));
+    if (show) { setTimeout(() => { document.addEventListener("click", closeMenu); document.addEventListener("keydown", closeMenu); }); menu.querySelector("a").focus(); }
+    else { document.removeEventListener("click", closeMenu); document.removeEventListener("keydown", closeMenu); }
+  };
+  const moreBtn = el("button.more-btn", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
+    class: active === "trackers" || active === "settings" ? "on" : null, onclick: () => setMenu(menu.hidden) },
+    icon("more"), el("span", {}, "More"));
   return el("div.shell", {},
     el("nav.nav", { "aria-label": "Main" },
-      el("a.brand", { href: "#/dash", "aria-label": "Banktab home" },
+      el("a.brand", { href: "#/bank", "aria-label": "Banktab home" },
         logo(),
         el("span", {}, el("b", {}, S.household.name), el("small", {}, "Banktab"))),
-      link(`#/dash/${S.summary.ym}`, "dash", "Dashboard", "dash"),
+      link(`#/bank/${S.summary.ym}`, "bank", "Bank", "bank"),
       link(`#/month/${S.summary.ym}`, "month", "Month", "month"),
       link("#/add", "plus", "Add", "add", "add-btn"),
       link("#/reports", "chart", "Reports", "reports"),
-      link("#/trackers", "tag", "Trackers", "trackers"),
-      link("#/settings", "gear", "Settings", "settings"),
+      link("#/trackers", "tag", "Trackers", "trackers", "wide-only"),
+      link("#/settings", "gear", "Settings", "settings", "wide-only"),
+      moreBtn, menu,
     ),
     el("main", {}, ...content),
   );
@@ -302,7 +325,7 @@ const input = (props) => el("input.input", { id: `f${++_fid}`, required: true, .
 function afterLogin() {
   CONFIG = null;
   const h = location.hash;
-  if (!h || h === "#/" || /^#\/(login|signup|verify|forgot|reset|join)/.test(h)) location.hash = "#/dash";
+  if (!h || h === "#/" || /^#\/(login|signup|verify|forgot|reset|join)/.test(h)) location.hash = "#/bank";
   else render();
 }
 
@@ -412,7 +435,7 @@ async function renderVerify(params) {
   try {
     const r = await api("POST", "/api/verify", { token: params.get("token") || "" });
     toast(r.login ? "Email confirmed. Log in to continue." : "Email confirmed");
-    location.hash = r.login ? "#/login" : "#/dash";
+    location.hash = r.login ? "#/login" : "#/bank";
   } catch (x) {
     authPage("That link didn't work", x.message, el("a.btn.block", { href: "#/login" }, "Log in to get a new link"));
   }
@@ -434,7 +457,7 @@ function renderReset(params) {
     authForm([field("New password", pass, "At least 10 characters.")], "Save password", async () => {
       const r = await api("POST", "/api/reset", { token: params.get("token") || "", password: pass.value });
       toast(r.login ? "Password changed. Log in with it and your code." : "Password changed");
-      location.hash = r.login ? "#/login" : "#/dash";
+      location.hash = r.login ? "#/login" : "#/bank";
     }));
 }
 
@@ -471,7 +494,7 @@ function renderPrivacy() {
       el("h2", {}, "Backups and deleting"),
       p("The server keeps rolling backups for about 30 days. A household owner can delete the whole household in Settings → Household; it's removed right away and drops out of backups as they roll over. ",
         "You can download everything as a CSV file at any time from Settings → Account.")),
-    el("a.btn.block", { href: S ? "#/dash" : "#/login" }, S ? "Back to the app" : "Back to log in"));
+    el("a.btn.block", { href: S ? "#/bank" : "#/login" }, S ? "Back to the app" : "Back to log in"));
 }
 
 const PUBLIC_ROUTES = ["login", "signup", "verify", "forgot", "reset", "join", "privacy"];
@@ -511,7 +534,7 @@ async function renderSetup() {
       name: r.nm.value.trim(), grp: r.grp, budget_cents: parseMoney(r.amt.value) || 0, is_investment: r.invest })) : [];
     try {
       await api("POST", "/api/setup", { categories: cats, income_cents: parseMoney(income.value || "0") || 0 });
-      toast("You're all set"); location.hash = useRows ? "#/dash" : "#/settings?tab=categories"; render();
+      toast("You're all set"); location.hash = useRows ? "#/bank" : "#/settings?tab=categories"; render();
     } catch (x) { toast(x.message, true); }
   };
   $app.replaceChildren(el("main.setup", {},
@@ -537,7 +560,7 @@ const bankClass = (c) => c.balance < 0 ? "neg" : payback(c) && c.balance > 0 ? "
 const owedNote = (c) => !payback(c) ? null : c.balance < 0 ? `owed to you` : c.balance > 0 ? "theirs, not yours" : "settled";
 const leftTitle = (left, bank) => left < 0 && bank >= 0 ? "Over this month's budget, covered by money saved in this category" : null;
 
-// ------------------------------------------------------------------ bucket status (dashboard icons)
+// ------------------------------------------------------------------ bucket status (status icons)
 // core.category_status() picks the word; this gives it an icon and a label. Every status has its own
 // glyph so it doesn't rely on color alone.
 const STATUS = {
@@ -661,7 +684,7 @@ function statusLegend(pace) {
     keys.map((k) => el("span", {}, el("span.st." + STATUS[k][2], { "aria-hidden": "true" }, statusGlyph(k)), statusLabel(k, pace))),
   );
 }
-// Key for the Month page bars' two markers (the Dashboard has no bars, so it lives here).
+// Key for the Month page bars' two markers.
 function barKey(pace) {
   return el("div.status-legend.bar-key", {},
     el("span", {}, el("span.last-key", { "aria-hidden": "true" }), "Last month's spending"),
@@ -753,10 +776,62 @@ function monthHeader(base, ...right) {
     ...right);
 }
 
-// ------------------------------------------------------------------ dashboard
-// The sheet's "quick view" panel: every envelope with spent / left / bank in one table.
+// ------------------------------------------------------------------ the Bank
+// The sheet's "The Bank" column comes first: what every category has saved up, as tiles (the default)
+// or a list, with the same group tabs as the Month page. Tapping a category opens its breakdown right
+// under it (carried in + this month − spent = bank), with a link to its full page.
 
-async function renderDashboard(ym) {
+// Corner mark (tiles), dot (list rows, tabs): red = the bank is below $0, so spending more digs deeper
+// even if the month still shows money left; amber = over this month but the bank covers it, or spending
+// fast. Paid back categories hold someone else's money and never get one.
+const markOf = (c) => payback(c) ? null : c.balance < 0 || c.status === "over_bank" ? "bad"
+  : c.status === "over" || c.status === "fast" ? "warn" : null;
+function markText(c) {
+  if (payback(c)) return c.balance < 0 ? "Paid back: someone owes this back to you." : c.balance > 0 ? "Paid back: this is someone else's money you're holding." : null;
+  if (c.balance < 0) return "The bank is below $0, so this category is in the hole. Spending more here digs deeper, even if this month still shows money left.";
+  if (c.status === "over") return "Over this month's budget, but its bank still covers it.";
+  if (c.status === "fast") return "Spending faster than the month is passing.";
+  return null;
+}
+const bankTone = (cents) => cents < 0 ? "neg" : cents > 0 ? "gold" : "faint";
+
+// Shown wherever budgets are summed up: only a negative Left to assign is a problem.
+function overIncomeBanner(m) {
+  return m.status === "open" && m.unassigned < 0
+    ? el("div.banner.warn", {}, el("div.grow", {},
+        el("strong", {}, `Budgets add up to ${money(-m.unassigned)} more than income. `),
+        "Lower a category's monthly budget, or add the income, so every dollar you budget is one you have."),
+        el("a.btn.sm", { href: "#/settings?tab=categories" }, "Fix in Settings")) : null;
+}
+
+// Group tabs along the top, like a bank's tabs. Used by the Bank page (tabs show each group's bank) and
+// the Month page (tabs show what's left). A tab only hides other groups; no total changes.
+// Each device remembers the last tab per page.
+function groupTabs({ order, groups, storageKey, amount, dot, title, onPick }) {
+  let tab = "All";
+  try { tab = localStorage.getItem(storageKey) || "All"; } catch { /* private mode etc. */ }
+  if (tab !== "All" && !groups[tab]) tab = "All";
+  const btns = {};
+  const def = (name, cats) => {
+    const [cents, cls] = amount(cats), d = dot(cats);
+    return (btns[name] = el("button.btab", { type: "button", role: "tab", title: title(name, cats, d), onclick: () => pick(name) },
+      el("span.btab-ic", { "aria-hidden": "true" }, GROUP_GLYPH[name] || "■"),
+      el("span.btab-nm", {}, GROUP_SHORT[name] || name),
+      el("span.btab-lf.num", { class: cls }, money(cents)),
+      d ? el("span.btab-dot", { class: d }) : null));
+  };
+  const bar = order.length > 1 ? el("div.btabs", { role: "tablist", "aria-label": "Category groups" },
+    def("All", order.flatMap((g) => groups[g])), order.map((g) => def(g, groups[g]))) : null;
+  function pick(name, save = true) {
+    tab = name;
+    if (save) try { localStorage.setItem(storageKey, name); } catch { /* fine */ }
+    for (const [n, b] of Object.entries(btns)) { b.classList.toggle("on", n === name); b.setAttribute("aria-selected", String(n === name)); }
+    onPick(name);
+  }
+  return { bar, pick, get tab() { return tab; } };
+}
+
+async function renderBank(ym) {
   await loadState(ym);
   const m = S.summary;
   const thisMonth = todayISO().slice(0, 7);
@@ -766,113 +841,134 @@ async function renderDashboard(ym) {
       el("span.muted", {}, "Close it once everything has posted.")),
     el("a.btn.sm", { href: `#/month/${pending[0]}` }, "Go to month")) : null;
 
-  const stats = monthStats(m);
-  const intro = howItWorks();
-  // "Needs a look": over budgets and fast spenders, named, so they're seen before any scrolling.
-  const overCats = m.categories.filter((c) => !c.archived && (c.status === "over" || c.status === "over_bank"));
-  const fastCats = m.categories.filter((c) => !c.archived && c.status === "fast");
-  // "See ›" goes straight to the category that needs a look (red before amber, then spending fast) and
-  // flashes it; with several, each tap goes to the next one.
-  const flagged = [...overCats.filter((c) => c.status === "over_bank"), ...overCats.filter((c) => c.status === "over"), ...fastCats];
-  let jumpAt = 0;
-  const seeLabel = el("span.faint", {}, "See ›");
-  const jump = () => {
-    if (!flagged.length) return;
-    const c = flagged[jumpAt % flagged.length]; jumpAt++;
-    if (flagged.length > 1) seeLabel.textContent = `Next › (${(jumpAt - 1) % flagged.length + 1} of ${flagged.length})`;
-    const list = matchMedia("(max-width: 639px)").matches ? ".dash-list" : ".dash-table";
-    const row = document.querySelector(`${list} [data-cat="${c.id}"]`);
-    if (!row) return;
-    row.scrollIntoView({ behavior: "smooth", block: "center" });
-    document.querySelectorAll(".flash").forEach((x) => x.classList.remove("flash"));
-    void row.offsetWidth; row.classList.add("flash");
-  };
-  const attention = m.status === "open" && (overCats.length || fastCats.length) ? el("button.attention", { type: "button", onclick: jump },
-    el("span.st." + (overCats.some((c) => c.status === "over_bank") ? "s-bad" : "s-warn"), { "aria-hidden": "true" }, statusGlyph(overCats.some((c) => c.status === "over_bank") ? "over_bank" : overCats.length ? "over" : "fast")),
-    el("span.grow", {},
-      overCats.length ? el("b", {}, `Over: ${overCats.map((c) => c.name).join(", ")}`) : null,
-      overCats.length && fastCats.length ? " · " : null,
-      fastCats.length ? `${fastCats.length} spending fast` : null),
-    seeLabel) : null;
-
   // Retired categories only show up while they still hold money or had activity this month.
   const cats = m.categories.filter((c) => !c.archived || c.balance || c.spent);
   const groups = {};
   for (const c of cats) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
-  const order = [...GROUPS, "Other", "Retired"].filter((g) => groups[g]);
-  const sum = (arr, k) => arr.reduce((a, c) => a + c[k], 0);
-  // Red only where negative means trouble (left / bank); negative "spent" just means money was added.
-  const cell = (cents, red = true) => el("td.r.num", { class: red && cents < 0 ? "neg" : null }, money(cents));
-  // "Months saved" = bank ÷ monthly budget (the sheet's last column).
-  // Bank, with "2.8 mo" under it: how many months of this category's budget its bank holds.
-  const bankCell = (c) => {
-    const mo = c.budget > 0 && c.balance > 0 ? c.balance / c.budget : null;
-    return el("td.r.num", { class: bankClass(c) }, money(c.balance), owedNote(c) ? el("div.cell-note", {}, owedNote(c)) : null,
-      mo !== null ? el("div.cell-note", { title: `The bank holds about ${mo.toFixed(1)} months of ${c.name}'s ${money(c.budget)} budget` }, `${mo.toFixed(1)} mo`) : null);
+  const order = groupOrder(groups, ["Retired"]);
+  const groupOf = (c) => c.archived ? "Retired" : c.grp || "Other";
+  const bankOf = (arr) => arr.reduce((a, c) => a + c.balance, 0);
+  const worst = (arr) => arr.some((c) => markOf(c) === "bad") ? "bad" : arr.some((c) => markOf(c) === "warn") ? "warn" : null;
+  const prevShort = ymLabel(prevYm(m.ym), true), short = ymLabel(m.ym, true);
+  const monthLine = (c) => payback(c) ? (c.balance < 0 ? "owed to you" : c.balance > 0 ? "theirs, not yours" : "settled")
+    : `month ${c.left > 0 ? "+" : ""}${money(c.left)}`;
+
+  let open = null;
+  let view = "tiles";
+  try { view = localStorage.getItem("banktab.bankView") === "list" ? "list" : "tiles"; } catch { /* fine */ }
+  const content = el("div.bank-body", {});
+
+  const toggle = (id) => {
+    open = open === id ? null : id;
+    draw();
+    content.querySelector(`[data-cat="${id}"]`)?.focus({ preventScroll: true });
   };
 
-  const body = [];
-  for (const g of order) {
-    const gc = groups[g];
-    body.push(el("tr.grp", {}, el("td", {}, g), el("td.r.num.opt", {}, money(sum(gc, "budget"))),
-      cell(sum(gc, "spent"), false), el("td.r.num", { class: leftClass(sum(gc, "left"), sum(gc, "balance")) }, money(sum(gc, "left"))), cell(sum(gc, "balance"))));
-    for (const c of gc) {
-      const note = inNote(c);
-      body.push(el("tr.click", { "data-cat": c.id, onclick: () => go(`#/cat/${c.id}/${m.ym}`) },
-        el("td", {}, statusIcon(c, m.pace), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name)),
-        el("td.r.num.opt", {}, money(c.budget)),
-        cell(c.spent, false),
-        el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left),
-          note ? el("div.cell-note", {}, note) : null, coverLink(c, m.ym) ? el("div", {}, coverLink(c, m.ym)) : null),
-        bankCell(c)));
-    }
+  // The breakdown: carried in + this month's money − spent = bank, to the cent.
+  function detail(c) {
+    const carried = c.balance - c.left;
+    const line = (label, cents, cls) => [el("dt", {}, label), el("dd.num", { class: cls }, money(cents))];
+    const text = markText(c) || (c.balance > 0 ? `${c.name} can spend up to ${money(c.balance)} without going below $0.` : "Nothing saved up here yet.");
+    return el("div.slot-det", { role: "region", "aria-label": `${c.name} breakdown` },
+      el("div.slot-det-h", {}, el("strong", {}, `${GROUP_GLYPH[groupOf(c)] || "■"} ${c.name}`),
+        el("button.icon-btn", { type: "button", "aria-label": "Close", onclick: () => toggle(c.id) }, "×")),
+      el("dl.slot-sum", {},
+        line(`Carried in from ${prevShort}`, carried, carried < 0 ? "neg" : null),
+        line(`+ Budget for ${short}`, c.budget),
+        c.moved ? line(c.moved > 0 ? "+ Moved in" : "− Moved out", Math.abs(c.moved)) : null,
+        c.added ? line(c.added > 0 ? "+ Added" : "− Taken out", Math.abs(c.added)) : null,
+        c.spent >= 0 ? line(`− Spent in ${short}`, c.spent) : line(`+ Refunded in ${short}`, -c.spent),
+        el("dt.eq", {}, m.ym === thisMonth ? "= Bank now" : `= Bank at the end of ${short}`),
+        el("dd.eq.num", { class: bankTone(c.balance) }, money(c.balance))),
+      el("div.slot-det-txt", {}, el("p.small", {}, text),
+        el("div.actions", { style: "gap:14px;align-items:center" },
+          el("a.slot-go", { href: `#/cat/${c.id}/${m.ym}` }, `Open ${c.name} ›`), coverLink(c, m.ym))));
   }
-  const table = el("div.card.table-wrap.dash-table", {}, el("table.t.dash", {},
-    el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r.opt", {}, "Budget"), el("th.r", {}, "Spent"),
-      el("th.r", {}, "Left"), el("th.r", { title: "Saved up in each category; “mo” = how many months of its budget that is" }, "Bank"))),
-    el("tbody", {}, body),
-    el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num.opt", {}, money(sum(cats, "budget"))),
-      cell(sum(cats, "spent"), false), el("td.r.num", { class: leftClass(sum(cats, "left"), sum(cats, "balance")) }, money(sum(cats, "left"))), cell(sum(cats, "balance"))))));
 
-  // Phones get the same numbers as a compact list instead of a 4-column table (which needed
-  // headers that scrolled away and wrapped every name): name + Left on top, Spent · Bank labeled below.
-  const phoneRow = (c) => {
-    const note = inNote(c), cover = coverLink(c, m.ym);
-    return el("a.dl-row", { href: `#/cat/${c.id}/${m.ym}`, "data-cat": c.id },
-      el("div.dl-name", {}, statusIcon(c, m.pace), el("span", {}, c.name)),
-      el("div.dl-left.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
-      el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(c.spent)), " · Bank ",
-        el("span.num", { class: bankClass(c) }, money(c.balance)), owedNote(c) ? ` (${owedNote(c)})` : null),
-      el("div.dl-sub.r", {}, note ? el("span", {}, note) : null, note && cover ? " · " : null, cover));
-  };
-  const phoneList = el("div.card.dash-list", {},
-    el("div.dl-head", {}, el("span", {}, "Category"), el("span", {}, "Left")),
-    order.map((g) => [
-      el("div.dl-grp", {}, el("span", {}, g),
-        el("span.num", { class: leftClass(sum(groups[g], "left"), sum(groups[g], "balance")) }, money(sum(groups[g], "left")))),
-      groups[g].map(phoneRow)]).flat(2),
-    el("div.dl-total", {},
-      el("div.dl-name", {}, "Total"),
-      el("div.dl-left.num", { class: leftClass(sum(cats, "left"), sum(cats, "balance")) }, money(sum(cats, "left"))),
-      el("div.dl-sub", {}, "Spent ", el("span.num", {}, money(sum(cats, "spent"))), " · Bank ",
-        el("span.num", { class: sum(cats, "balance") < 0 ? "neg" : null }, money(sum(cats, "balance"))))));
+  function tile(c) {
+    const mk = markOf(c), on = open === c.id, amt = money(c.balance), line = monthLine(c);
+    return [el("button.slot", { type: "button", "data-cat": c.id, "aria-expanded": String(on),
+      class: [on && "sel", !c.balance && !mk && "zero"].filter(Boolean).join(" ") || null,
+      title: markText(c), "aria-label": `${c.name}, bank ${amt}, ${line}` + (markText(c) ? `. ${markText(c)}` : ""),
+      onclick: () => toggle(c.id) },
+      mk ? el("span.slot-mark", { class: mk, "aria-hidden": "true" }) : null,
+      el("span.slot-ic", { "aria-hidden": "true" }, GROUP_GLYPH[groupOf(c)] || "■"),
+      el("span.slot-amt.num", { class: [bankTone(c.balance), amt.length > 10 && "long"].filter(Boolean).join(" ") }, amt),
+      el("span.slot-nm", {}, c.name),
+      el("span.slot-mo.num", { class: payback(c) ? null : catLeftClass(c) }, line)),
+      on ? detail(c) : null];
+  }
 
-  // Goals that need attention (past due, or behind) come first; the rest keep their usual order.
+  function listView(gs, all) {
+    const rows = [];
+    for (const g of gs) {
+      const gc = groups[g];
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, `${GROUP_GLYPH[g] || "■"} ${g}`), el("td", {}),
+        el("td.r.num", { class: bankTone(bankOf(gc)) }, money(bankOf(gc)))));
+      for (const c of gc) {
+        const mk = markOf(c), on = open === c.id;
+        rows.push(el("tr.click", { "data-cat": c.id, tabindex: "0", "aria-expanded": String(on), class: on ? "sel" : null,
+          title: markText(c), onclick: () => toggle(c.id),
+          onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(c.id); } } },
+          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), c.name, payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
+          el("td.r.num", { class: payback(c) ? "faint" : catLeftClass(c) }, payback(c) ? "–" : money(c.left)),
+          el("td.r.num.b", { class: bankTone(c.balance) }, money(c.balance))));
+        if (on) rows.push(el("tr.det", {}, el("td", { colspan: "3" }, detail(c))));
+      }
+    }
+    const shown = gs.flatMap((g) => groups[g]);
+    return el("div.card.table-wrap", {}, el("table.t.bank-list", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "This month"), el("th.r", {}, "Bank"))),
+      el("tbody", {}, rows),
+      el("tfoot", {}, el("tr", {}, el("td", {}, "Total"),
+        el("td.r.num", { class: leftClass(shown.reduce((a, c) => a + c.left, 0), bankOf(shown)) }, money(shown.reduce((a, c) => a + c.left, 0))),
+        el("td.r.num", { class: bankTone(bankOf(shown)) }, money(bankOf(shown)))))));
+  }
+
+  function draw() {
+    const name = tabs.tab, all = name === "All", gs = all ? order : [name];
+    if (!order.length) return content.replaceChildren(el("div.empty", {}, "No categories yet. Add some in Settings → Categories."));
+    content.replaceChildren(...(view === "list" ? [listView(gs, all)] : gs.flatMap((g) => [
+      all ? el("div.bank-sep", {}, `${GROUP_GLYPH[g] || "■"} ${g} `, el("span.num", { class: bankTone(bankOf(groups[g])) }, money(bankOf(groups[g])))) : null,
+      el("div.slots", {}, groups[g].map(tile))]).filter(Boolean)));
+  }
+
+  const tabs = groupTabs({ order, groups, storageKey: "banktab.bankTab",
+    amount: (arr) => [bankOf(arr), bankTone(bankOf(arr))],
+    dot: worst,
+    title: (name, arr, d) => `${name}: ${money(bankOf(arr))} in the bank` + (d === "bad" ? " · something's bank is below $0" : d ? " · something is over or spending fast" : ""),
+    onPick: () => { open = null; draw(); } });
+
+  const viewBtns = [["tiles", "Tiles"], ["list", "List"]].map(([k, l]) => el("button", { type: "button", "data-v": k,
+    class: view === k ? "on" : null, "aria-pressed": String(view === k), onclick: () => {
+      view = k;
+      try { localStorage.setItem("banktab.bankView", k); } catch { /* fine */ }
+      for (const b of viewBtns) { b.classList.toggle("on", b.dataset.v === k); b.setAttribute("aria-pressed", String(b.dataset.v === k)); }
+      draw();
+    } }, l));
+
+  $app.replaceChildren(shell("bank",
+    monthHeader("#/bank", monthAction()),
+    howItWorks(), banner, overIncomeBanner(m),
+    el("div.bank-total", {}, el("span.lbl", {}, "The Bank"),
+      el("span.num", { class: bankTone(m.bank_total), title: "Everything your categories have saved up, over all months" }, money(m.bank_total))),
+    tabs.bar,
+    el("div.bank-bar", {}, el("div.seg.mini", { role: "group", "aria-label": "View" }, viewBtns)),
+    content,
+    el("p.small.faint", {}, "The big number is each category's bank: everything saved up in it so far (gold, or red below $0). ",
+      "The small line is what's left of this month's budget. A red corner means the bank is below $0; amber means over this month ",
+      "(the bank still covers it) or spending fast. Tap a category to see how its bank adds up.")));
+  tabs.pick(tabs.tab, false);
+}
+
+// Savings goals, the ones that need attention (past due, or behind) first; on Reports.
+function savingsGoals(m) {
   const goalRank = { due: 0, behind: 1 };
   const withGoals = m.categories.filter((c) => c.goal && !c.archived)
     .map((c, i) => [c, i]).sort(([a, i], [b, j]) => (goalRank[a.goal.status] ?? 2) - (goalRank[b.goal.status] ?? 2) || i - j).map(([c]) => c);
-  const goals = withGoals.length ? [
+  return withGoals.length ? el("div", {},
     el("div.section-h", {}, el("h2", {}, "Savings goals")),
-    el("div.card.goals", {}, withGoals.map((c) => el("a.goal-link", { href: `#/cat/${c.id}/${m.ym}` }, goalBlock(c))))] : null;
-
-  const dueWrap = el("div", {});
-  $app.replaceChildren(shell("dash",
-    monthHeader("#/dash", monthAction()),
-    intro, banner, stats, attention, dueWrap, table, phoneList, goals,
-    statusLegend(m.pace),
-    el("p.small.faint", {}, "Spent is purchases only; money moved between categories or added shows under Left. Tap a category for its entries and history. “mo” under Bank = how many months of budget it holds.",
-      withGoals.length ? null : " Saving up for something? Open a category and set a goal.")));
-  if (m.status === "open") fillDueCard(dueWrap, m.ym).catch(() => {});
+    el("div.card.goals", {}, withGoals.map((c) => el("a.goal-link", { href: `#/cat/${c.id}/${m.ym}` }, goalBlock(c))))) : null;
 }
 
 // ------------------------------------------------------------------ bills due this month (tap to log)
@@ -897,7 +993,7 @@ async function fillDueCard(wrap, ym) {
             : [el("button.btn.sm", { type: "button", onclick: () => skipBill(b, ym, true), title: "Not paying it this month" }, "Skip"),
               el("button.btn.sm.primary", { type: "button", onclick: () => logBillDialog(b, ym) }, "Log")]));
   };
-  // Keep the dashboard table (the quick view) near the top: show a few, the rest on request.
+  // Keep the card short: show a few, the rest on request.
   const SHOW = 3;
   const moreList = el("div", { hidden: true }, todo.slice(SHOW).map(row));
   const more = todo.length > SHOW ? el("button.link-btn", { type: "button" }, `Show ${todo.length - SHOW} more`) : null;
@@ -981,7 +1077,7 @@ async function renderMonth(ym) {
   // Category list grouped like the sheet.
   const groups = {};
   for (const c of m.categories) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
-  const order = [...GROUPS, "Other", "Retired"].filter((g) => groups[g]);
+  const order = groupOrder(groups, ["Retired"]);
   const blocks = {};
   const lists = order.map((g) => {
     const cats = groups[g];
@@ -991,33 +1087,19 @@ async function renderMonth(ym) {
       el("div.card.cat-list", {}, cats.map(catRow))));
   });
 
-  // Bank tabs: one per group plus ∞ All, like the tabs along the top of a bank. A tab only hides
-  // other groups (and their entries) from view; no total changes. Each device remembers the last tab.
-  let tab = "All";
-  try { tab = localStorage.getItem("banktab.monthTab") || "All"; } catch { /* private mode etc. */ }
-  if (tab !== "All" && !groups[tab]) tab = "All";
-  const tabBtns = {};
+  // Group tabs (shared with the Bank page): here each shows what its group has left this month.
   const attention = (cats) => cats.some((c) => c.status === "over_bank") ? "bad" : cats.some((c) => c.status === "over" || c.status === "fast") ? "warn" : null;
-  const tabDef = (name, cats) => {
-    const left = cats.reduce((a, c) => a + c.left, 0), dot = attention(cats);
-    const b = el("button.btab", { type: "button", role: "tab", title: `${name}: ${money(left)} left` + (dot ? (dot === "bad" ? " · something is over with a negative bank" : " · something is spending fast or over") : ""),
-      onclick: () => pickTab(name) },
-      el("span.btab-ic", { "aria-hidden": "true" }, GROUP_GLYPH[name] || "■"),
-      el("span.btab-nm", {}, GROUP_SHORT[name] || name),
-      el("span.btab-lf.num", { class: left < 0 ? "neg" : null }, money(left)),
-      dot ? el("span.btab-dot", { class: dot }) : null);
-    return (tabBtns[name] = b);
-  };
-  const tabBar = order.length > 1 ? el("div.btabs", { role: "tablist", "aria-label": "Category groups" },
-    tabDef("All", order.flatMap((g) => groups[g])), order.map((g) => tabDef(g, groups[g]))) : null;
-  function pickTab(name) {
-    tab = name;
-    try { localStorage.setItem("banktab.monthTab", name); } catch { /* fine */ }
-    for (const [g, b] of Object.entries(blocks)) b.hidden = name !== "All" && g !== name;
-    for (const [n, b] of Object.entries(tabBtns)) { b.classList.toggle("on", n === name); b.setAttribute("aria-selected", n === name); }
-    entriesH.replaceChildren("Entries", name === "All" ? "" : el("span.entries-tab", {}, ` · ${name}`));
-    drawTx();
-  }
+  const leftOf = (cats) => cats.reduce((a, c) => a + c.left, 0);
+  const tabs = groupTabs({ order, groups, storageKey: "banktab.monthTab",
+    amount: (cats) => [leftOf(cats), leftOf(cats) < 0 ? "neg" : null],
+    dot: attention,
+    title: (name, cats, dot) => `${name}: ${money(leftOf(cats))} left` + (dot ? (dot === "bad" ? " · something is over with a negative bank" : " · something is spending fast or over") : ""),
+    onPick: (name) => {
+      for (const [g, b] of Object.entries(blocks)) b.hidden = name !== "All" && g !== name;
+      entriesH.replaceChildren("Entries", name === "All" ? "" : el("span.entries-tab", {}, ` · ${name}`));
+      drawTx();
+    } });
+  const tabBar = tabs.bar;
 
   // Under pace mid-month: if spending keeps its current rate, about this much rolls into the bank.
   // Only from a quarter of the way in, when the rate means something; rounded, since it's a projection.
@@ -1053,27 +1135,22 @@ async function renderMonth(ym) {
   let txs = null;
   function drawTx() {
     if (!txs) return;
-    const ids = tab === "All" ? null : new Set(groups[tab].map((c) => c.id));
+    const tab = tabs.tab, ids = tab === "All" ? null : new Set(groups[tab].map((c) => c.id));
     const shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
     txWrap.replaceChildren(...(shown.length ? shown.map((t) => txRow(t, { showCategory: true }))
       : [el("div.empty", {}, ids ? `Nothing logged in ${tab} yet this month.` : "Nothing logged yet this month.")]));
   }
-  pickTab(tab);
+  tabs.pick(tabs.tab, false);
   txs = await api("GET", `/api/transactions?ym=${m.ym}`);
   drawTx();
 }
 
-// The month's four numbers, the same words and order on Dashboard and Month:
+// The Month page's four numbers:
 // Left this month · Spent · Bank · Left to assign (or Budgeted, once the month is closed).
 // Left to assign is income minus budgets. A small positive amount is a deliberate buffer, so it stays
 // neutral; only a negative amount (budgets add up to more than income) is flagged.
 function monthStats(m) {
-  const over = m.status === "open" && m.unassigned < 0
-    ? el("div.banner.warn", {}, el("div.grow", {},
-        el("strong", {}, `Budgets add up to ${money(-m.unassigned)} more than income. `),
-        "Lower a category's monthly budget, or add the income, so every dollar you budget is one you have."),
-        el("a.btn.sm", { href: "#/settings?tab=categories" }, "Fix in Settings")) : null;
-  return el("div", {}, over, el("div.stats", {},
+  return el("div", {}, overIncomeBanner(m), el("div.stats", {},
     stat("Left this month", m.left),
     stat("Spent", m.spent, m.added ? `plus ${money(m.added)} added (gifts, refunds)` : null),
     stat("Bank", m.bank_total, "saved up in all categories"),
@@ -1135,7 +1212,7 @@ function assignDialog(m) {
       el("button.btn.primary", { type: "submit" }, "Add to budget"))));
 }
 
-// "How Banktab works": the method in five lines, on the Dashboard until it's dismissed; after that a
+// "How Banktab works": the method in five lines, on the Bank page until it's dismissed; after that a
 // small link brings it back. Remembered per device.
 function howItWorks() {
   let done = false;
@@ -1510,11 +1587,11 @@ async function renderEntryForm(params, editId) {
       coverCat.balance >= 0 ? `Its bank (${money(coverCat.balance)}) already covers that, so moving money in is optional.`
         : `Its bank is ${money(coverCat.balance)} too, so moving money in brings it back.`),
       coverCat.balance >= 0 ? el("button.btn.sm", { type: "button", style: "margin-left:auto",
-        onclick: () => (history.length > 1 ? history.back() : go("#/dash")) }, "Leave it, the bank covers it") : null) : null;
+        onclick: () => (history.length > 1 ? history.back() : go("#/bank")) }, "Leave it, the bank covers it") : null) : null;
     const covered = coverCat && coverCat.left >= 0 ? el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
       el("strong", {}, `${coverCat.name} isn't over anymore. `),
       `It has ${money(coverCat.left)} left this month, so it may already have been covered (maybe from another device). Nothing needs moving.`),
-      el("button.btn.sm", { type: "button", style: "margin-left:auto", onclick: () => (history.length > 1 ? history.back() : go("#/dash")) }, "Go back")) : null;
+      el("button.btn.sm", { type: "button", style: "margin-left:auto", onclick: () => (history.length > 1 ? history.back() : go("#/bank")) }, "Go back")) : null;
     return [banner, covered,
       el("div.field", {}, el("label", {}, "To"), catSelect(st.to, usable, (id) => { st.to = id; drawCats(); }, "Move money to")),
       el("div.field", {}, el("span.label-row", {}, "From"), ...rows, more, moveCheck)];
@@ -1838,7 +1915,7 @@ function trackerRow(t, tag) {
 async function renderBatch(params) {
   await loadState();
   const opens = openMonths();
-  if (!opens.length) { toast("No open month", true); return go("#/dash"); }
+  if (!opens.length) { toast("No open month", true); return go("#/bank"); }
   const cats = S.categories.filter((c) => !c.archived);
   const sug = await getSuggestions();
   const byDesc = new Map(sug.map((s) => [s.description.toLowerCase(), s.category_id]));
@@ -2076,8 +2153,15 @@ async function renderReports(params) {
     [["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]].map(([k, l]) =>
       el("button", { type: "button", class: kind === k ? "on" : null, onclick: () => go(nav(k, periodOf(k, lastDone))) }, l)));
 
+  // This month at a glance (moved here from the old Dashboard): bills due, then savings goals. Shown
+  // while the period on screen includes this month; browsing back in time hides them.
+  const openYm = S.summary.status === "open" ? S.summary.ym : null;   // the latest open month
+  const isNow = (start <= thisMonth && end >= thisMonth) || (openYm && start <= openYm && end >= openYm);
+  const dueWrap = el("div", {});
   const body = el("div", {}, el("div.empty", {}, "Loading…"));
-  $app.replaceChildren(shell("reports", header, seg, body));
+  $app.replaceChildren(shell("reports", header, seg, dueWrap, isNow ? savingsGoals(S.summary) : null,
+    isNow ? el("div.section-h", {}, el("h2", {}, "Spending")) : null, body));
+  if (isNow && openYm) fillDueCard(dueWrap, openYm).catch(() => {});
   if (n === 0 || start > thisMonth) { body.replaceChildren(el("div.empty", {}, "Nothing here yet.")); return; }
 
   const data = await api("GET", `/api/reports?start=${fetchStart}&end=${end}`);
@@ -2085,7 +2169,7 @@ async function renderReports(params) {
   // "Uncategorized" holds old sheet rows that never counted toward any envelope (e.g. travel paid with points).
   data.rows = data.rows.filter((r) => cat[r.category_id]?.name !== "Uncategorized");
   const isSaved = (id) => !!cat[id]?.is_investment;
-  // Spent includes investment categories, the same as the Dashboard and Month pages (money sent to a
+  // Spent includes investment categories, the same as the Month page (money sent to a
   // Roth IRA left the month's pool to do its job). "Invested" below is the part of it that was invested.
   const spendOnly = () => true;
   const tot = (a, b, key, pred = () => true) =>
@@ -2126,7 +2210,7 @@ async function renderReports(params) {
   };
   const prevName = kind === "year" ? "vs last year" : kind === "quarter" ? "vs last quarter" : "vs last month";
   const stats = el("div.stats", {},
-    tile("Spent", spent, "Every purchase in this period, investments included (the same Spent as the Dashboard). Arrows compare it with the period before and the same period a year ago: ▲ means more was spent.",
+    tile("Spent", spent, "Every purchase in this period, investments included (the same Spent as the Month page). Arrows compare it with the period before and the same period a year ago: ▲ means more was spent.",
       change(spent, prevSpent, prevName), kind !== "year" ? change(spent, lySpent, "vs a year ago") : null),
     // Budget alone understates what was available: added money (bonuses, paybacks, gifts) gets spent too.
     tile("Budgeted", budget, "What the categories were given in this period. Money added on top (gifts, bonuses, paybacks) is shown under it, since that got spent too.",
@@ -2208,7 +2292,7 @@ async function renderReports(params) {
     (groups[g] ||= { total: 0, cats: [] }).total += t.spent;
     groups[g].cats.push(t);
   }
-  const gOrder = [...GROUPS, "Other"].filter((g) => groups[g]);
+  const gOrder = groupOrder(groups);
   const gTotal = gOrder.reduce((a, g) => a + groups[g].total, 0);
   const NCOL = 5;   // group colors are .gc0-.gc4 in styles.css, chosen per theme so neighbors stay distinct
   const shareView = () => {
@@ -2340,10 +2424,11 @@ async function settingsCategories(body) {
       if (!name.value.trim()) { name.value = c.name; return toast("A category needs a name, so it was left as it was", true); }
       save(c.id, { name: name.value });
     });
-    const grp = el("select.input", { "aria-label": "Group", style: "min-width:120px" }, el("option", { value: "" }, "—"), GROUPS.map((g) => el("option", { value: g }, g)));
+    const grp = el("select.input", { "aria-label": "Group", style: "min-width:120px" }, el("option", { value: "" }, "—"), GROUPS.map((g) => el("option", { value: g }, g)),
+      c.grp && !GROUPS.includes(c.grp) ? el("option", { value: c.grp }, c.grp) : null);   // a group from an import keeps showing
     grp.value = c.grp || "";
     grp.addEventListener("change", () => save(c.id, { grp: grp.value || null }));
-    const track = el("select.input", { "aria-label": `${c.name}: how the dashboard judges it`, style: "min-width:110px", disabled: !!c.archived },
+    const track = el("select.input", { "aria-label": `${c.name}: how Banktab judges it`, style: "min-width:110px", disabled: !!c.archived },
       TRACKS.map(([v, label]) => el("option", { value: v }, label)));
     track.value = c.track || "spending";
     track.addEventListener("change", () => save(c.id, { track: track.value }));
@@ -2374,7 +2459,7 @@ async function settingsCategories(body) {
   body.append(
     assignSummary(),
     el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
-    el("p.muted", {}, "Track sets how the dashboard judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
+    el("p.muted", {}, "Track sets how Banktab judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
       el("strong", {}, "Bill"), " shows paid, partly paid or not paid yet. ", el("strong", {}, "Saving"), " is for money you're putting aside (trips, emergency fund), so not spending it is the plan. ",
       el("strong", {}, "Paid back"), " is for someone else's money that passes through (a partner's card, a fund a parent sends): spend from it, log their money coming in with Add money, Its Bank turns red while they owe you and gold when they've sent more than you've spent (say, a few months of a phone bill up front). It's never flagged as over or offered a Cover, since they settle it, not your budget."),
     el("div.card.table-wrap", {}, el("table.t.cat-settings", {},
@@ -3064,13 +3149,13 @@ async function renderStatement() {
 
 async function render() {
   draftSaver = null;
-  const raw = location.hash.replace(/^#/, "") || "/dash";
+  const raw = location.hash.replace(/^#/, "") || "/bank";
   const [path, query = ""] = raw.split("?");
   const params = new URLSearchParams(query);
   const parts = path.split("/").filter(Boolean);
   try {
     switch (parts[0]) {  // screens that work logged out
-      case "login": return S ? go("#/dash") : await renderLogin();
+      case "login": return S ? go("#/bank") : await renderLogin();
       case "signup": return await renderSignup();
       case "verify": return await renderVerify(params);
       case "forgot": return renderForgot();
@@ -3084,7 +3169,7 @@ async function render() {
       if (!S.household.setup_done) return await renderSetup();
     }
     switch (parts[0]) {
-      case "dash": return await renderDashboard(parts[1]);
+      case "bank": return await renderBank(parts[1]);
       case "month": return await renderMonth(parts[1]);
       case "cat": return await renderCategory(+parts[1], parts[2]);
       case "add": return await renderEntryForm(params);
@@ -3096,7 +3181,7 @@ async function render() {
       case "trackers": return await renderTrackers(params);
       case "tracker": return await renderTracker(+parts[1], params);
       case "settings": return await renderSettings(params);
-      default: return go("#/dash");
+      default: return go("#/bank");
     }
   } catch (x) {
     if (x.message !== "Please log in") toast(x.message, true);
@@ -3109,10 +3194,10 @@ window.addEventListener("hashchange", render);
 // only show numbers, so they include what anyone else in the household logged meanwhile. Screens you
 // type into (Add, a statement review, Settings) are left alone so nothing half-typed is lost.
 let hiddenAt = 0;
-const REFRESHABLE = ["dash", "month", "cat", "reports", "trackers", "tracker", "search"];
+const REFRESHABLE = ["bank", "month", "cat", "reports", "trackers", "tracker", "search"];
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
-  const route = (location.hash.replace(/^#\/?/, "") || "dash").split(/[/?]/)[0];
+  const route = (location.hash.replace(/^#\/?/, "") || "bank").split(/[/?]/)[0];
   if (S && hiddenAt && Date.now() - hiddenAt > 30_000 && REFRESHABLE.includes(route) && !document.querySelector(".modal-bg")) render();
 });
 render();

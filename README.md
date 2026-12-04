@@ -66,7 +66,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   another); it's saved all at once or not at all. A live check shows the sum, flags anything that doesn't
   add up (with a one-tap fix), and warns when a category will drop below zero. **Add money** for gifts and refunds.
 - **Bills drive budgets:** monthly, quarterly and yearly subscriptions roll up into a monthly amount.
-- **Due this month:** bills show up on the dashboard when they're due; one tap logs them (amount
+- **Due this month:** bills show up on Reports when they're due; one tap logs them (amount
   editable for bills that vary), or skip a month.
 
 **Entering spending**
@@ -86,11 +86,13 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   "COSTCO WHSE #1030") and the category you usually use with it.
 
 **Seeing where it went**
-- **Dashboard** with every envelope's budget, spending and balance in one table, and an icon for how each
-  one stands: on pace, under pace, spending fast or over for everyday spending; paid or not yet for bills;
-  saving for money you're putting aside. Spent always means purchases; moved or added money is shown separately.
-  A line at the top names anything over budget or spending fast and jumps to it. On a phone the table becomes
-  a compact list: name and what's left, with spent and bank underneath.
+- **The Bank**, the home page: what every category has saved up, as item slots like a game's bank (or a
+  list), under the same group tabs as the Month page, with each tab showing its group's total. The big number
+  on each tile is its bank, gold or red below $0; the small line is what's left of this month's budget. A red
+  corner means the bank is below $0, so spending more there digs deeper even if the month still shows money
+  left; amber means over this month (the bank covers it) or spending fast. Tap a tile to see how its bank adds
+  up: carried in + this month − spent.
+- **Month** is the working page: every category's bar against the month, the entries, and the statement check.
 - **Every number explains itself:** tap a label like Spent or Bank for one plain sentence on what it means,
   and a short "How Banktab works" card walks a new household through the method.
 - **Month view** with a bar per category: a ▼ marks what it spent last month (something to beat), and a
