@@ -1568,7 +1568,7 @@ async function renderEntryForm(params, editId) {
   // Sent to / came from the emergency fund kept outside the budget. The budget maths is the same
   // either way; it only feeds the Emergency fund page's estimate and Reports' Saved & invested tile.
   const fundBox = el("input", { type: "checkbox", id: "fund-flag", checked: !!existing?.fund });
-  const fundTitle = el("strong", {}), fundHint = el("span.small.faint.fund-hint", {});
+  const fundTitle = el("span", {});
   const err = el("p.err", { role: "alert" });
 
   const datalist = el("datalist", { id: "desc-list" });
@@ -1766,11 +1766,12 @@ async function renderEntryForm(params, editId) {
   const extras = el("details.more", { open: !!(existing && (existing.intent || existing.tag_ids.length || existing.notes || existing.fund)) || st.tags.size > 0 },
     el("summary", {}, "More: notes, type, trackers, emergency fund"),
     el("div.form", {},
-      el("label.check.fund-field", { for: "fund-flag" }, fundBox, el("span", {}, fundTitle, fundHint)),
       el("div.field", {}, el("label", {}, "Notes"), notes),
       el("div.field.intent-field", {}, el("span.label-row", {}, "This is a… (optional)"), intentChips),
       el("div.field.tags-field", {}, el("span.label-row", {}, "Trackers (for taxes or projects)"), tagChips),
-      el("label.check", {}, reimbursed, "Reimbursed (HSA etc.)")));
+      el("div.check-row", {},
+        el("label.check", {}, reimbursed, "Reimbursed (HSA etc.)"),
+        el("label.check.fund-field", { for: "fund-flag" }, fundBox, fundTitle))));
   const monthField = el("div.field", {}, el("label", {}, "Counts toward"), month);
 
   function drawSeg() {
@@ -1788,10 +1789,10 @@ async function renderEntryForm(params, editId) {
     extras.querySelector(".tags-field").classList.toggle("hidden", st.kind === "move");
     reimbursed.parentElement.classList.toggle("hidden", st.kind === "move");
     extras.querySelector(".fund-field").classList.toggle("hidden", st.kind !== "spend" && st.kind !== "add");
-    fundTitle.textContent = st.kind === "add" ? "Came from my emergency fund" : "Sent to my emergency fund";
-    fundHint.textContent = st.kind === "add"
-      ? "Money brought back from savings kept outside the budget. It's added here as usual; the Emergency fund page takes it off your balance."
-      : "Money put into savings kept outside the budget. It's spent from this category as usual; the Emergency fund page adds it to your balance and Reports counts it as saved.";
+    fundTitle.textContent = st.kind === "add" ? "From emergency fund" : "Send to emergency fund";
+    extras.querySelector(".fund-field").title = st.kind === "add"
+      ? "Money brought back from savings kept outside the budget: added here as usual, and taken off the Emergency fund page's balance."
+      : "Money put into savings kept outside the budget: spent from this category as usual, added to the Emergency fund page's balance, and counted as saved in Reports.";
     desc.placeholder = st.kind === "add" ? "e.g. birthday money from mom" : st.kind === "record" ? "e.g. flights on points" : "e.g. costco";
   }
 
