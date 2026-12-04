@@ -11,7 +11,7 @@ const groupOrder = (groups, last = []) => {
   return [...GROUPS, "Other", ...Object.keys(groups).filter((g) => !known.includes(g)).sort(), ...last].filter((g) => groups[g]);
 };
 // Month page bank tabs: a symbol and a short name per group.
-const GROUP_GLYPH = { All: "∞", Needs: "⌂", Fun: "★", "Investing - Long": "▲", "Investing - Short": "◆", Other: "■", Retired: "○" };
+const GROUP_GLYPH = { All: "∞", Needs: "☗", Fun: "★", "Investing - Long": "▲", "Investing - Short": "◆", Other: "■", Retired: "○" };
 const GROUP_SHORT = { "Investing - Long": "Long", "Investing - Short": "Short" };
 const INTENTS = [["want", "Want"], ["need", "Need"], ["necessity", "Necessity"], ["impulse", "Impulse"]];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
