@@ -759,3 +759,39 @@ tr.add-row td.e-cat .input { min-width: 130px; }
 .add-form .input { font-size: 16px; width: 100%; }
 .add-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
 .add-form .btn { width: 100%; }
+
+/* ---------- Emergency fund page */
+.fund-card { margin-bottom: 14px; }
+.fund-hy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.fund-hy .btn { margin-left: auto; }
+.fund-big { font-size: clamp(28px, 6vw, 36px); font-weight: 800; color: var(--accent); letter-spacing: -.01em; }
+.fund-covers { margin: 6px 0 10px; color: var(--ink-2); }
+.fund-covers strong { color: var(--ink); }
+.fund-goal { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.fund-goal .r { text-align: right; }
+.fund-goal .hbar { grid-column: 1 / -1; margin-top: 4px; height: 8px; }
+.fund-goal .hbar i { background: var(--accent); }
+table.fund-grp .g { color: var(--ink-3); margin-right: 6px; }
+table.fund-grp tfoot td { font-weight: 700; border-top: 1px solid var(--line); border-bottom: 0; }
+table.fund-grp td, table.fund-scen td { white-space: nowrap; }
+@media (max-width: 639px) {
+  table.fund-grp .opt { display: none; }
+  table.fund-grp { font-size: 13px; }
+  table.fund-grp th, table.fund-grp td { padding: 8px 4px; }
+  table.fund-grp td:first-child { white-space: normal; }
+  /* Each scenario becomes a small block: name and monthly on top, then 3 months / 6 months / covers. */
+  table.fund-scen thead { display: none; }
+  table.fund-scen tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.fund-scen tr:last-child { border-bottom: 0; }
+  table.fund-scen td { padding: 0; border: 0; text-align: left; }
+  table.fund-scen td:first-child { grid-column: 1 / 3; font-weight: 600; }
+  table.fund-scen td:nth-child(2) { text-align: right; font-weight: 600; }
+  table.fund-scen td:nth-child(2)::after { content: "/mo"; font-weight: 400; color: var(--ink-3); font-size: 12px; }
+  table.fund-scen td:nth-child(n+3)::before { content: attr(data-l); display: block; font-size: 11px; color: var(--ink-3); }
+  table.fund-scen td:last-child { text-align: right; }
+}
+@media (max-width: 380px) {
+  table.fund-grp { font-size: 12px; }
+  table.fund-grp th, table.fund-grp td { padding: 7px 2px; }
+  table.fund-grp .g { margin-right: 3px; }
+}

@@ -232,6 +232,31 @@ def test_household_buffer_setting(client):
     assert client.patch("/api/household", headers=H, json={"buffer_cents": -5}).status_code == 422
 
 
+
+def test_emergency_fund_balance(client):
+    login(client)
+    hh = lambda: client.get("/api/state").json()["household"]
+    assert hh()["fund_cents"] is None and hh()["fund_as_of"] is None
+    r = client.patch("/api/household/fund", headers=H, json={"fund_cents": 1420000})
+    assert r.status_code == 200 and r.json() == {"fund_cents": 1420000, "fund_as_of": dt.date.today().isoformat()}
+    assert hh()["fund_cents"] == 1420000 and hh()["fund_as_of"] == dt.date.today().isoformat()
+    client.patch("/api/household", headers=H, json={"buffer_cents": 2500})        # other settings leave it alone
+    assert hh()["fund_cents"] == 1420000
+    assert client.patch("/api/household/fund", headers=H, json={"fund_cents": 0}).status_code == 200   # $0 is a real balance
+    assert hh()["fund_cents"] == 0
+    for bad in (-1, 10**10, 12.5, "100", True):
+        assert client.patch("/api/household/fund", headers=H, json={"fund_cents": bad}).status_code == 422, bad
+    assert client.patch("/api/household/fund", headers=H, json={}).status_code == 422          # must say what to set
+    assert client.patch("/api/household/fund", json={"fund_cents": 5}).status_code == 403     # CSRF header required
+    assert hh()["fund_cents"] == 0
+    client.patch("/api/household/fund", headers=H, json={"fund_cents": None})                  # clear
+    assert hh()["fund_cents"] is None and hh()["fund_as_of"] is None
+    # never touches the budget
+    s = client.get("/api/state").json()["summary"]
+    client.patch("/api/household/fund", headers=H, json={"fund_cents": 999})
+    assert client.get("/api/state").json()["summary"] == s
+
+
 def test_batch_entries(client):
     login(client)
     ym = client.get("/api/state").json()["summary"]["ym"]

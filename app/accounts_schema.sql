@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS households (
     setup_done  INTEGER NOT NULL DEFAULT 0,   -- 0 = show the first-run setup screen
     currency    TEXT NOT NULL DEFAULT 'USD',  -- ISO 4217 code, display only
     buffer_cents INTEGER,                     -- usual Left to assign buffer (optional; above it gets a nudge)
+    fund_cents  INTEGER,                      -- emergency fund balance kept outside the budget (optional)
+    fund_as_of  TEXT,                         -- date that balance was last entered
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

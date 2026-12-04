@@ -55,6 +55,9 @@ def test_households_are_isolated(env):
     assert p.get(f"/api/entries/{tid}").json()["amount_cents"] == 4321
     # and the household endpoint only lists your own members
     assert [m["display_name"] for m in f.get("/api/household").json()["members"]] == ["Friend"]
+    # the emergency fund balance is per household
+    assert p.patch("/api/household/fund", headers=H, json={"fund_cents": 777700}).status_code == 200
+    assert f.get("/api/state").json()["household"]["fund_cents"] is None
 
 
 def test_signup_closed_by_default(env):
@@ -83,7 +86,8 @@ def test_signup_verify_setup(env, monkeypatch):
     assert c.post("/api/verify", headers=H, json={"token": link_token(sent[-1][2])}).status_code == 400  # one use
 
     st = c.get("/api/state").json()   # verify logged them in
-    assert st["household"] == {"id": st["household"]["id"], "name": "Sam & Alex", "setup_done": False, "currency": "USD", "buffer_cents": None}
+    assert st["household"] == {"id": st["household"]["id"], "name": "Sam & Alex", "setup_done": False, "currency": "USD", "buffer_cents": None,
+                                  "fund_cents": None, "fund_as_of": None}
     assert st["user"]["role"] == "owner"
     r = c.post("/api/setup", headers=H, json={"categories": [{"name": "Groceries", "grp": "Needs", "budget_cents": 60000},
                                                              {"name": "Roth IRA", "grp": "Investing - Long", "budget_cents": 50000,
@@ -157,6 +161,9 @@ def test_invite_join_and_members(env, monkeypatch):
     # only owners manage the household
     assert anon.post("/api/household/invites", headers=H, json={}).status_code == 403
     assert anon.patch("/api/household", headers=H, json={"name": "Hacked"}).status_code == 403
+    # but any member can update the emergency fund balance, and everyone sees it
+    assert anon.patch("/api/household/fund", headers=H, json={"fund_cents": 50000}).status_code == 200
+    assert p.get("/api/state").json()["household"]["fund_cents"] == 50000
     # invite links are one-use
     assert anon.post("/api/join", headers=H, json={"token": token, "name": "X", "email": "x@example.com",
                                                    "password": "another passphrase"}).status_code == 400
@@ -252,7 +259,8 @@ def test_migrate_legacy(env):
     main.DATA_DIR = dest  # restored by the fixture's monkeypatch
     c = client_for("sam")
     st = c.get("/api/state").json()
-    assert st["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None}
+    assert st["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None,
+                                  "fund_cents": None, "fund_as_of": None}
     tx = c.get(f"/api/transactions?q=old").json()[0]
     assert tx["entered_by_name"] == "Sam" and tx["amount_cents"] == 250
     h = core.connect(accounts.household_path(dest, hid))
@@ -373,7 +381,8 @@ def test_first_run_claims_orphan_household(env):
     r = c.post("/api/first-run", headers=H, json={"code": main._setup_code, "name": "Sam", "login": "sam",
                                                   "password": "sams passphrase"})
     assert r.status_code == 200
-    assert c.get("/api/state").json()["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None}
+    assert c.get("/api/state").json()["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None,
+                                  "fund_cents": None, "fund_as_of": None}
 
 
 def test_theme_currency_backup_health(env):

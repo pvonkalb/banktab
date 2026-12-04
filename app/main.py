@@ -177,7 +177,7 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 USER_SQL = """SELECT u.id, u.username, u.email, u.email_verified_at, u.display_name, u.household_id, u.role,
                      u.theme, u.accent, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency,
-                     h.buffer_cents
+                     h.buffer_cents, h.fund_cents, h.fund_as_of
               FROM users u JOIN households h ON h.id = u.household_id"""
 
 
@@ -722,6 +722,19 @@ def rename_household(body: HouseholdPatch, user=Depends(owner), conn=Depends(acc
     return {"ok": True}
 
 
+class FundPatch(BaseModel):
+    fund_cents: StrictInt | None = Field(..., ge=0, lt=10**10)   # null clears it
+
+
+@app.patch("/api/household/fund")
+def set_fund(body: FundPatch, user=Depends(current_user), conn=Depends(acct)):
+    """The emergency fund balance kept outside the budget (e.g. a savings account). Any member
+    can update it; it only feeds the Emergency fund page and never touches the budget."""
+    as_of = None if body.fund_cents is None else dt.date.today().isoformat()
+    conn.execute("UPDATE households SET fund_cents=?, fund_as_of=? WHERE id=?", (body.fund_cents, as_of, user["household_id"]))
+    return {"fund_cents": body.fund_cents, "fund_as_of": as_of}
+
+
 @app.get("/api/household/backup")
 def household_backup(user=Depends(owner)):
     """The whole budget as one SQLite file (a consistent copy, safe while in use)."""
@@ -1036,7 +1049,8 @@ def state(ym: str | None = None, user=Depends(current_user), conn=Depends(db)):
         "user": {**{k: user[k] for k in ("id", "username", "email", "display_name", "role", "theme", "accent")},
                  "twofa": bool(user["totp_on_at"])},
         "household": {"id": user["household_id"], "name": user["household_name"], "setup_done": bool(user["setup_done"]),
-                      "currency": user["currency"], "buffer_cents": user["buffer_cents"]},
+                      "currency": user["currency"], "buffer_cents": user["buffer_cents"],
+                      "fund_cents": user["fund_cents"], "fund_as_of": user["fund_as_of"]},
         "today": dt.date.today().isoformat(),
         "months": months,
         "summary": core.month_summary(conn, ym),

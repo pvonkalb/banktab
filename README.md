@@ -106,6 +106,9 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   it went by group, then one table with every category's spent, what it had (budget plus money moved in
   or added), how much of that it used, and last period's spending with the change. Every number is on
   screen; nothing hides behind a hover.
+- **Emergency fund**: what your budget costs over 3, 6 and 12 months by group, and (if you enter the
+  balance of savings kept outside the budget) how many months it covers for Needs only, Needs + Fun, or
+  everything, with progress toward 3 and 6 months of Needs.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
 
@@ -130,6 +133,10 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   <tr>
     <td><img src="docs/screenshots/bills-due.png" alt="Reports opening with Due this month (bills with Skip and Log buttons) and Savings goals"><br><sub><b>Bills due.</b> One tap logs this month's bills; skip the ones you didn't pay.</sub></td>
     <td><img src="docs/screenshots/goals.png" alt="Savings goals card: progress bars for Travel, Gifts, Car maintenance and Emergency fund with on-track and monthly-needed notes"><br><sub><b>Savings goals.</b> Progress, what's left, and the monthly amount to get there on time.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fund.png" alt="Emergency fund page: a savings balance with months of Needs covered and progress toward 3 and 6 months, then what Needs only, Needs + Fun and everything cost over 3 and 6 months"><br><sub><b>Emergency fund.</b> How long your savings last, and what 3, 6 or 12 months of the budget costs.</sub></td>
+    <td></td>
   </tr>
 </table>
 

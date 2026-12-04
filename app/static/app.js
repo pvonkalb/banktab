@@ -59,6 +59,7 @@ const ICONS = {
   back: "M19 12H5M12 19l-7-7 7-7",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
   lock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
+  shield: "M12 3l8 3v6c0 4.6-3.4 8.3-8 9-4.6-.7-8-4.4-8-9V6l8-3z",
 };
 function logo() {
   const s = document.createElementNS(SVG_NS, "svg");
@@ -226,13 +227,14 @@ const reportsHref = () => `#/reports?by=${viewing.kind}&p=${periodOf(viewing.kin
 // ------------------------------------------------------------------ chrome
 
 // Navigation: a left sidebar on a laptop; on a phone a bottom bar of Bank, Month, the round + Add in the
-// middle, Reports, and More (Trackers and Settings, in a small pop-up menu).
+// middle, Reports, and More (Trackers, Emergency fund and Settings, in a small pop-up menu).
 function shell(active, ...content) {
   const link = (href, name, label, key, extra) =>
     el("a", { href, class: (active === key ? "on " : "") + (extra || "") },
       extra === "add-btn" ? el("span.plus", {}, icon(name)) : icon(name), el("span", {}, label));
   const menu = el("div.more-menu", { role: "menu", hidden: true },
     el("a", { href: "#/trackers", role: "menuitem", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"),
+    el("a", { href: "#/fund", role: "menuitem", class: active === "fund" ? "on" : null }, icon("shield"), "Emergency fund"),
     el("a", { href: "#/settings", role: "menuitem", class: active === "settings" ? "on" : null }, icon("gear"), "Settings"));
   const closeMenu = (e) => { if (e.type === "keydown" && e.key !== "Escape") return; setMenu(false); };
   const setMenu = (show) => {
@@ -242,7 +244,7 @@ function shell(active, ...content) {
     else { document.removeEventListener("click", closeMenu); document.removeEventListener("keydown", closeMenu); }
   };
   const moreBtn = el("button.more-btn", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
-    class: active === "trackers" || active === "settings" ? "on" : null, onclick: () => setMenu(menu.hidden) },
+    class: ["trackers", "fund", "settings"].includes(active) ? "on" : null, onclick: () => setMenu(menu.hidden) },
     icon("more"), el("span", {}, "More"));
   return el("div.shell", {},
     el("nav.nav", { "aria-label": "Main" },
@@ -254,6 +256,7 @@ function shell(active, ...content) {
       link("#/add", "plus", "Add", "add", "add-btn"),
       link(reportsHref(), "chart", "Reports", "reports"),
       link("#/trackers", "tag", "Trackers", "trackers", "wide-only"),
+      link("#/fund", "shield", "Emergency fund", "fund", "wide-only"),
       link("#/settings", "gear", "Settings", "settings", "wide-only"),
       moreBtn, menu,
     ),
@@ -1913,6 +1916,115 @@ async function renderSearch(q) {
   wrap.replaceChildren(...(rows.length ? rows.map((t) => txRow(t, { showCategory: true, showMonth: true })) : [el("div.empty", {}, "No matches.")]));
 }
 
+// ------------------------------------------------------------------ emergency fund
+
+// What this month's budgets cost over 3, 6 and 12 months, and how long an emergency fund kept outside
+// the budget (a savings account) would last. Budgets come from the current month, not the Settings
+// defaults, since bills-based categories can differ from their default. All maths is in cents.
+async function renderFund() {
+  await loadState();
+  if (S.summary.ym !== currentYm()) await loadState(currentYm());
+  const ym = S.summary.ym, bal = S.household.fund_cents;
+  const per = {};
+  for (const c of S.summary.categories) {
+    if (c.track === "payback" || !c.budget) continue;
+    const g = c.grp || "Other";
+    per[g] = (per[g] || 0) + c.budget;
+  }
+  const order = [...GROUPS, ...Object.keys(per).filter((g) => !GROUPS.includes(g))].filter((g) => per[g] > 0);
+  const total = order.reduce((s, g) => s + per[g], 0), need = per.Needs || 0, fun = per.Fun || 0;
+  // Rounded down, so "3.0 months" never shows while 3 months still has money to go.
+  const covers = (m) => `${(Math.floor((bal * 10) / m) / 10).toFixed(1)} mo`;
+  const glyph = (g) => el("span.g", { "aria-hidden": "true" }, GROUP_GLYPH[g] || "■");
+
+  let savings;
+  if (bal == null) {
+    savings = el("div.card.pad.fund-card", {},
+      el("div.section-title", {}, el("span", {}, "Your emergency savings")),
+      el("div.fund-hy", {}, el("p.muted", { style: "margin:0" }, "Add your savings account balance to see how many months it covers."),
+        el("button.btn.primary", { onclick: fundDialog }, "Add balance")));
+  } else {
+    const goal = (m) => {
+      const target = need * m, done = bal >= target, pct = Math.min(100, Math.floor((bal / target) * 100));
+      return el("div.fund-goal", {},
+        el("span", {}, `${m} months of Needs`), el("span.num.r", {}, money(target)),
+        el("span.small.faint", {}, done ? "" : `${pct}% there`),
+        el("span.num.r", { class: done ? "good-text" : "faint" }, done ? "✓ covered" : `${money(target - bal)} to go`),
+        el("span.hbar", { role: "img", "aria-label": `${done ? 100 : pct}% of ${m} months` }, el("i", { style: `width:${done ? 100 : pct}%` })));
+    };
+    savings = el("div.card.pad.fund-card", {},
+      el("div.section-title", {}, el("span", {}, "Your emergency savings"),
+        S.household.fund_as_of ? el("span.small.faint", {}, `updated ${dateLabel(S.household.fund_as_of)}`) : null),
+      el("div.fund-hy", {}, el("span.fund-big.num", {}, money(bal)), el("button.btn", { onclick: fundDialog }, "Update balance")),
+      need > 0 ? el("p.fund-covers", {}, "Covers ", el("strong", {}, `${covers(need).replace(" mo", " months")}`), " of Needs",
+        fun > 0 ? [" · ", el("strong", {}, `${covers(need + fun).replace(" mo", " months")}`), " of Needs + Fun"] : null) : null,
+      need > 0 ? [goal(3), goal(6)] : null);
+  }
+
+  const scen = [["Needs only", need], ["Needs + Fun", fun > 0 ? need + fun : 0], ["Everything", total]]
+    .filter(([, c], i, a) => c > 0 && a.findIndex(([, x]) => x === c) === i);
+  const scenCard = scen.length ? el("div.card.pad", { style: "margin-bottom:14px" },
+    el("div.section-title", {}, el("span", {}, "If the paychecks stopped")),
+    el("table.t.fund-scen", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Keep paying"), el("th.r", {}, "Monthly"), el("th.r", {}, "3 months"),
+        el("th.r", {}, "6 months"), el("th.r", {}, "Savings covers"))),
+      el("tbody", {}, scen.map(([n, c]) => el("tr", {},
+        el("td", {}, n), el("td.r.num", { "data-l": "Monthly" }, money(c)), el("td.r.num", { "data-l": "3 months" }, money(c * 3)),
+        el("td.r.num", { "data-l": "6 months" }, money(c * 6)), el("td.r.num", { "data-l": "Covers" }, bal == null ? "–" : covers(c)))))),
+    el("p.small.faint", { style: "margin:8px 0 0" }, "Needs only is the bare minimum; Needs + Fun keeps everyday life going but stops investing.")) : null;
+
+  const row = (label, c, tag = "td") => el("tr", {},
+    el(tag, {}, label), el(`${tag}.r.num`, {}, money(c)), el(`${tag}.r.num.opt`, {}, total ? `${((c / total) * 100).toFixed(2)}%` : "–"),
+    el(`${tag}.r.num`, {}, money(c * 3)), el(`${tag}.r.num`, {}, money(c * 6)), el(`${tag}.r.num.opt`, {}, money(c * 12)));
+  const groupCard = el("div.card.pad", {},
+    el("div.section-title", {}, el("span", {}, "Monthly budget by group")),
+    order.length ? el("table.t.fund-grp", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Group"), el("th.r", {}, "Monthly"), el("th.r.opt", {}, "Share"),
+        el("th.r", {}, "3 months"), el("th.r", {}, "6 months"), el("th.r.opt", {}, "12 months"))),
+      el("tbody", {}, order.map((g) => row([glyph(g), g], per[g]))),
+      el("tfoot", {}, row(el("strong", {}, "Total"), total))) : el("div.empty", {}, `No budgets in ${ymLabel(ym)} yet.`),
+    el("p.small.faint", { style: "margin:8px 0 0" },
+      `From ${ymLabel(ym)}'s budgets. Change a budget on the Month page or in Settings and these update. ` +
+      "Amounts are exact multiples of the budgets in cents."));
+
+  $app.replaceChildren(shell("fund",
+    topBar("Emergency fund", null),
+    el("p.muted", { style: "margin-top:0" }, "What your budget costs over 3, 6 and 12 months, and how long the money in your " +
+      "emergency savings (kept outside the budget, like a savings account) would last if the paychecks stopped. " +
+      "The balance you enter here never changes the budget."),
+    savings, scenCard, groupCard));
+}
+
+function fundDialog() {
+  const had = S.household.fund_cents;
+  const input = tidyMoneyInput(el("input.input.num", { id: "fund-amt", inputmode: "decimal", autocomplete: "off", placeholder: "0.00",
+    value: had == null ? "" : centsToGrouped(had) }));
+  const err = el("p.small", { class: "neg", style: "margin:0;min-height:1.2em", role: "alert" });
+  const save = async (cents, msg) => {
+    await api("PATCH", "/api/household/fund", { fund_cents: cents });
+    close(); toast(msg); await renderFund();
+  };
+  const close = modal("Emergency fund balance", el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const raw = input.value.trim(), c = parseMoney(raw);
+      err.textContent = !raw ? "Enter the balance, or use Clear to remove it."
+        : c === null || c < 0 ? "Enter a plain amount like 14,200.00 (no minus sign)."
+        : c > MAX_CENTS ? "That's more than Banktab can store. Check the amount." : "";
+      if (err.textContent) return input.focus();
+      try { await save(c, `Emergency fund set to ${money(c)}`); } catch (x) { err.textContent = x.message; }
+    },
+  },
+    el("p.small.muted", { style: "margin:0" }, "What's in the account today. It's only used on this page and never changes the budget."),
+    el("label", { for: "fund-amt" }, "Balance"), input, err,
+    el("div.actions", {},
+      had != null ? el("button.btn", { type: "button", onclick: () => { close(); confirmBox("Clear the emergency fund balance?",
+        "The page will go back to showing just the budget amounts. You can add the balance again any time.", "Clear",
+        () => save(null, "Emergency fund balance cleared")); } }, "Clear") : null,
+      el("button.btn", { type: "button", onclick: () => close() }, "Cancel"),
+      el("button.btn.primary", { type: "submit" }, "Save"))));
+}
+
 // ------------------------------------------------------------------ trackers
 
 async function renderTrackers(params) {
@@ -3289,6 +3401,7 @@ async function render() {
       case "reports": return await renderReports(params);
       case "trackers": return await renderTrackers(params);
       case "tracker": return await renderTracker(+parts[1], params);
+      case "fund": return await renderFund();
       case "settings": return await renderSettings(params);
       default: return go("#/bank");
     }
@@ -3303,7 +3416,7 @@ window.addEventListener("hashchange", render);
 // only show numbers, so they include what anyone else in the household logged meanwhile. Screens you
 // type into (Add, a statement review, Settings) are left alone so nothing half-typed is lost.
 let hiddenAt = 0;
-const REFRESHABLE = ["bank", "month", "cat", "reports", "trackers", "tracker", "search"];
+const REFRESHABLE = ["bank", "month", "cat", "reports", "trackers", "tracker", "fund", "search"];
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   const route = (location.hash.replace(/^#\/?/, "") || "bank").split(/[/?]/)[0];
