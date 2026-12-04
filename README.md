@@ -13,7 +13,7 @@
   <img alt="No build step" src="https://img.shields.io/badge/front%20end-no%20build%20step-0f766e">
 </p>
 
-<p align="center"><img src="docs/screenshots/dashboard.png" alt="Dashboard: every category's budget, spending, what's left this month and its running balance" width="900"></p>
+<p align="center"><img src="docs/screenshots/bank.png" alt="The Bank page: every category's bank as a tile under group tabs, with Fun money's breakdown open (carried in + budget − moved out − spent = bank)" width="900"></p>
 
 ## The method
 
@@ -120,16 +120,16 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   </tr>
   <tr>
     <td><img src="docs/screenshots/import.png" alt="Statement check sorting a card CSV into not logged yet, already logged, payments, and not on the statement"><br><sub><b>Check a statement.</b> What's new, what's logged, and what the card never charged.</sub></td>
-    <td><img src="docs/screenshots/theme-paper.png" alt="Dashboard in the Paper theme"><br><sub><b>Themes.</b> Bank for dark, Paper for light, or follow your device.</sub></td>
+    <td><img src="docs/screenshots/theme-paper.png" alt="The Bank page as a list, in the Paper theme"><br><sub><b>Themes.</b> Bank for dark, Paper for light, or follow your device.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/bills-due.png" alt="Dashboard with a Due this month card listing bills, each with Skip and Log buttons"><br><sub><b>Bills due.</b> One tap logs this month's bills; skip the ones you didn't pay.</sub></td>
+    <td><img src="docs/screenshots/bills-due.png" alt="Reports opening with Due this month (bills with Skip and Log buttons) and Savings goals"><br><sub><b>Bills due.</b> One tap logs this month's bills; skip the ones you didn't pay.</sub></td>
     <td><img src="docs/screenshots/goals.png" alt="Savings goals card: progress bars for Travel, Gifts, Car maintenance and Emergency fund with on-track and monthly-needed notes"><br><sub><b>Savings goals.</b> Progress, what's left, and the monthly amount to get there on time.</sub></td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/screenshots/phone-dashboard.png" alt="Dashboard on a phone" width="230">
+  <img src="docs/screenshots/phone-bank.png" alt="The Bank page on a phone: tiles three across, with the bottom bar and the round Add button" width="230">
   <img src="docs/screenshots/phone-add.png" alt="Adding an entry on a phone" width="230">
   <img src="docs/screenshots/phone-month.png" alt="Month view on a phone" width="230">
 </p>
