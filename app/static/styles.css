@@ -177,6 +177,8 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 .cat .left { text-align: right; font-weight: 600; }
 .cat .sub { font-size: 12px; color: var(--ink-3); }
 .cat .sub.r { text-align: right; }
+.group-h { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); margin: 18px 4px 6px; }
+.group-h .small { text-transform: none; letter-spacing: 0; font-weight: 500; }
 .bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: 5px 0 2px; }
 .bar > i { display: block; height: 100%; background: var(--bar); border-radius: 3px; }
 .bar.over > i { background: var(--bar-over); }
@@ -295,8 +297,19 @@ table.t input.input { min-height: 34px; padding: 5px 8px; }
 .hist a.col:hover i { opacity: 1; filter: brightness(1.1); }
 .hbar { position: relative; height: 10px; background: var(--surface-2); border-radius: 3px; min-width: 60px; }
 .hbar i { display: block; height: 100%; background: var(--bar); border-radius: 3px; }
-.hbar b { position: absolute; top: -3px; bottom: -3px; border-left: 2px solid var(--ink-2); }
-table.rep .barcell { width: 32%; }
+/* Reports' By category: every bar the same length, so they line up row to row */
+table.rep .used { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+table.rep .used .hbar { width: 120px; flex: none; min-width: 0; }
+table.rep .used-pct { width: 3.2em; text-align: right; }
+table.rep td { white-space: nowrap; }
+/* fixed columns, so the Invested table lines up under the main one */
+table.rep { table-layout: fixed; }
+table.rep .c-sp, table.rep .c-had, table.rep .c-prev { width: 112px; }
+table.rep .c-used { width: 186px; }
+table.rep .c-chg { width: 78px; }
+table.rep .hbar i.over { background: var(--tile-bad); }
+table.rep .neg { color: var(--tile-bad); }
+table.rep td:first-child { white-space: normal; }
 table.rep td, table.rep th { padding: 7px 10px; }
 .rep-grid { display: grid; gap: 14px; margin-bottom: 4px; }
 @media (min-width: 900px) { .rep-grid.two { grid-template-columns: 1.3fr 1fr; align-items: start; } }
@@ -307,6 +320,9 @@ table.rep td, table.rep th { padding: 7px 10px; }
   table.rep .opt { display: none; }
   table.rep td, table.rep th { padding: 7px 6px; font-size: 13px; }
   table.rep td:first-child, table.rep th:first-child { padding-left: 10px; }
+  table.rep .used .hbar { width: 44px; }
+  table.rep .c-sp { width: 84px; } table.rep .c-used { width: 96px; } table.rep .c-chg { width: 56px; }
+  table.rep .used { gap: 6px; }
 }
 
 /* Narrow phones: the Close/Reopen button already implies the status, so drop the pill to keep the month name readable. */
@@ -497,23 +513,6 @@ a.cover:hover { text-decoration: underline; }
 /* ---------- reports: spent vs what each category had (Bars) and share by group (Share) */
 .seg.mini { display: inline-flex; width: auto; padding: 2px; }
 .seg.mini button { padding: 4px 12px; font-size: 13px; }
-.plan { display: grid; gap: 2px; }
-.plan-row { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0, 1fr) minmax(0, max-content) 48px; gap: 12px; align-items: center;
-  padding: 6px 4px; border-radius: 8px; color: inherit; text-decoration: none; font-size: 14px; }
-.plan-row:hover { background: var(--surface-2); }
-.plan-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plan-track { position: relative; height: 10px; border-radius: 5px; background: var(--surface-2); }
-.plan-track > i { position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--bar); }
-.plan-track > i.warn { background: color-mix(in srgb, var(--warn) 45%, var(--bad)); }
-.plan-track > i.over { background: var(--bar-over); }
-.plan-track > b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .7; border-radius: 1px; }
-.plan-amt { text-align: right; white-space: nowrap; font-size: 13px; }
-.plan-pct { text-align: right; font-weight: 650; }
-@media (max-width: 640px) {
-  .plan-row { grid-template-columns: minmax(0, 1fr) 44px; gap: 4px 10px; }
-  .plan-track { grid-column: 1 / -1; grid-row: 2; }
-  .plan-amt { display: none; }
-}
 .share { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 22px; align-items: center; }
 .share svg { width: 100%; height: auto; display: block; }
 .share .donut-total { font: 700 19px var(--font); fill: var(--ink); }

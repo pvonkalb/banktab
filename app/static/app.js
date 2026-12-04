@@ -2288,16 +2288,19 @@ async function renderReports(params) {
   const prevSpent = prevFrom >= firstYm ? tot(prevFrom, prevTo, "spent", spendOnly) : null;
   const lySpent = lyFrom >= firstYm ? tot(lyFrom, lyTo, "spent", spendOnly) : null;
 
-  // Per category for this period, plus the previous period for the change column.
+  // Per category for this period: spent, budget, and what it had (budget + money moved in + added, so a
+  // covered overspend isn't "over"); plus the same months of the previous period for Last month / Change.
+  // A category that only spent last period is listed too, so the tables' totals add up to the tiles.
   const byCat = {};
+  const catRow = (id) => (byCat[id] ||= { id, spent: 0, budget: 0, had: 0, prev: 0 });
   for (const r of data.rows) {
-    if (r.ym < start || r.ym > lastDone) continue;
-    const t = (byCat[r.category_id] ||= { id: r.category_id, spent: 0, budget: 0, prev: 0 });
-    t.spent += r.spent; t.budget += r.budget;
+    if (r.ym < effStart || r.ym > lastDone) continue;
+    const t = catRow(r.category_id);
+    t.spent += r.spent; t.budget += r.budget; t.had += r.budget + r.moved + r.added;
   }
   if (prevSpent !== null) for (const r of data.rows)
-    if (r.ym >= prevFrom && r.ym <= prevTo && byCat[r.category_id]) byCat[r.category_id].prev += r.spent;
-  const list = Object.values(byCat).filter((t) => t.spent || t.budget);
+    if (r.ym >= prevFrom && r.ym <= prevTo && r.spent) catRow(r.category_id).prev += r.spent;
+  const list = Object.values(byCat).filter((t) => t.spent || t.had || t.prev);
 
   // Spending going up is shown in the "bad" color, down in the "good" color, always with an arrow + number.
   const change = (now, before, label) => {
@@ -2340,55 +2343,41 @@ async function renderReports(params) {
         el("i", { style: `height:${(Math.max(0, x.spent) / max) * 100}%` })))),
     el("div.hist-x", {}, perMonth.map((x) => el("span", {}, ymLabel(x.ym, true).split(" ")[0]))));
 
+  // ---- By category: everything on screen, nothing behind a hover. Used = spent ÷ what it had; the bar is
+  // red only when it spent more than it had. Last month / Change compare the same months one period back.
+  const prevCol = kind === "year" ? "Last year" : kind === "quarter" ? "Last quarter" : "Last month";
+  const hasPrev = prevSpent !== null;
+  const usedCell = (spentC, had) => {
+    if (had <= 0) return el("td.r", {}, spentC > 0 ? el("span.neg", {}, "no budget") : el("span.faint", {}, "–"));
+    const u = Math.max(0, spentC) / had, over = spentC > had;
+    return el("td.r", {}, el("div.used", {},
+      el("span.hbar", {}, el("i", { class: over ? "over" : null, style: `width:${Math.min(100, u * 100).toFixed(1)}%` })),
+      el("span.num.used-pct", { class: over ? "neg" : null }, `${Math.round(u * 100)}%`)));
+  };
+  const changeCell = (now, before) => {
+    if (!hasPrev) return null;
+    const c = pctChange(now, before), r = c === null ? 0 : Math.round(c * 100);
+    return el("td.r.num", { class: c === null || r === 0 ? "faint" : c > 0 ? "neg" : "pos-text" }, c === null ? "–" : `${c > 0 ? "+" : ""}${r}%`);
+  };
   const catTable = (rows) => {
-    rows.sort((a, b) => b.spent - a.spent);
-    // Each bar is scaled to its own budget (full = all of it spent), so one big category can't
-    // flatten the rest. Red = spent more than its budget.
-    const total = rows.reduce((a, t) => a + t.spent, 0);
+    rows.sort((a, b) => b.spent - a.spent || (cat[a.id]?.name || "").localeCompare(cat[b.id]?.name || ""));
+    const sum = (k) => rows.reduce((a, t) => a + t[k], 0);
     return el("div.card.table-wrap", {}, el("table.t.rep", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Spent"), el("th.opt", {}, ""),
-        el("th.r.opt", {}, "Budget"), el("th.r", {}, "Share"), el("th.r", {}, prevSpent === null ? "" : "Change"))),
-      el("tbody", {}, rows.map((t) => {
-        const c = prevSpent === null ? null : pctChange(t.spent, t.prev);
-        return el("tr.click", { onclick: () => go(`#/cat/${t.id}/${lastDone}`), title: prevSpent === null ? null : `${prevName}: ${money(t.prev)}` },
-          el("td", {}, cat[t.id]?.name || "?"),
-          el("td.r.num", {}, money(t.spent)),
-          el("td.opt.barcell", {}, (() => {
-            const used = t.budget > 0 ? Math.max(0, t.spent) / t.budget : t.spent > 0 ? Infinity : 0;
-            return el("div.hbar", { title: t.budget > 0 ? `${Math.round(used * 100)}% of its ${money(t.budget)} budget` : t.spent > 0 ? "No budget for this period" : null },
-              el("i", { class: used > 1 ? "over" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }));
-          })()),
-          el("td.r.num.opt", {}, money(t.budget)),
-          el("td.r.num.faint", {}, total > 0 ? `${Math.round((t.spent / total) * 100)}%` : ""),
-          el("td.r.num", { class: c === null || Math.round(c * 100) === 0 ? "faint" : c > 0 ? "neg" : "pos-text" }, c === null ? "–" : `${c > 0 ? "+" : ""}${(c * 100).toFixed(0)}%`));
-      })),
-      el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num", {}, money(total)), el("td.opt", {}),
-        el("td.r.num.opt", {}, money(rows.reduce((a, t) => a + t.budget, 0))), el("td", {}), el("td", {})))));
+      el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r.c-sp", {}, "Spent"), el("th.r.opt.c-had", {}, "Had"), el("th.r.c-used", {}, "Used"),
+        hasPrev ? el("th.r.opt.c-prev", {}, prevCol) : null, hasPrev ? el("th.r.c-chg", {}, "Change") : null)),
+      el("tbody", {}, rows.map((t) => el("tr.click", { tabindex: 0, onclick: () => go(`#/cat/${t.id}/${lastDone}`),
+        onkeydown: (e) => { if (e.key === "Enter") go(`#/cat/${t.id}/${lastDone}`); } },
+        el("td", {}, cat[t.id]?.name || "?"),
+        el("td.r.num", {}, money(t.spent)),
+        el("td.r.num.opt", {}, money(t.had)),
+        usedCell(t.spent, t.had),
+        hasPrev ? el("td.r.num.opt.faint", {}, money(t.prev)) : null,
+        changeCell(t.spent, t.prev)))),
+      el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num", {}, money(sum("spent"))), el("td.r.num.opt", {}, money(sum("had"))),
+        usedCell(sum("spent"), sum("had")), hasPrev ? el("td.r.num.opt", {}, money(sum("prev"))) : null, changeCell(sum("spent"), sum("prev"))))));
   };
 
-  // ---- Main card: each category against its money for the period (Bars), or the share of spending by
-  // group (Share). A category's money = budget + moved in + added, so a covered overspend isn't "over".
-  const planRows = Object.values(data.rows.reduce((acc, r) => {
-    if (r.ym < effStart || r.ym > lastDone || isSaved(r.category_id)) return acc;
-    const t = (acc[r.category_id] ||= { id: r.category_id, spent: 0, money: 0 });
-    t.spent += r.spent; t.money += r.budget + r.moved + r.added;
-    return acc;
-  }, {})).filter((t) => t.spent || t.money);
-  const order = Object.fromEntries(S.categories.map((c, i) => [c.id, i]));
-  planRows.sort((a, b) => (order[a.id] ?? 999) - (order[b.id] ?? 999));
-  const monthPace = kind === "month" && p === thisMonth && S.summary.ym === p ? S.summary.pace : null;   // today marker, this month only
-  const barsView = () => el("div.plan", {}, planRows.map((t) => {
-    const used = t.money > 0 ? t.spent / t.money : (t.spent > 0 ? 2 : 0);
-    const c = cat[t.id], hot = used > 1 || (monthPace !== null && c?.track === "spending" && used > monthPace + 0.1);
-    return el("a.plan-row", { href: `#/cat/${t.id}/${lastDone}`, title: `${c?.name}: spent ${money(t.spent)} of ${money(t.money)}` },
-      el("span.plan-name", {}, c?.name || "?"),
-      el("span.plan-track", {},
-        el("i", { class: used > 1 ? "over" : hot ? "warn" : null, style: `width:${Math.min(100, used * 100).toFixed(1)}%` }),
-        monthPace !== null && c?.track === "spending" ? el("b", { style: `left:${(monthPace * 100).toFixed(1)}%` }) : null),
-      el("span.plan-amt.num", {}, money(t.spent), el("span.faint", {}, ` of ${money(t.money)}`)),
-      el("span.plan-pct.num", { class: used > 1 ? "neg" : null }, t.money > 0 ? `${Math.round(used * 100)}%` : "–"));
-  }));
-  // Share: spending by group as a donut, with each group's categories listed under it.
+  // ---- Where it went: spending by group as a donut, with each group's categories listed under it.
   const groups = {};
   for (const t of list) if (!isSaved(t.id) && t.spent > 0) {
     const g = cat[t.id]?.grp || "Other";
@@ -2421,21 +2410,9 @@ async function renderReports(params) {
         el("span.num.faint", {}, `${Math.round((groups[g].total / gTotal) * 100)}%`), el("span.num", {}, money(groups[g].total))), sub];
     })));
   };
-  let view = "bars";
-  const planBody = el("div", {});
-  const viewSeg = el("div.seg.mini", { role: "tablist" });
-  const planTitle = el("span", {}), planNote = el("p.small.faint", { style: "margin:10px 0 0" });
-  const drawPlan = () => {
-    planTitle.textContent = view === "bars" ? "Spent vs what each category had" : "Where it went";
-    planNote.textContent = view === "bars" ? "What each category had = its budget plus money moved in or added." +
-      (monthPace !== null ? " The line marks today on everyday-spending categories." : "") : "Tap a group to see its categories. Investments aren't included.";
-    viewSeg.replaceChildren(...[["bars", "Bars"], ["share", "Share"]].map(([k, l]) => el("button", { type: "button", role: "tab",
-      class: view === k ? "on" : null, "aria-selected": view === k, onclick: () => { view = k; drawPlan(); } }, l)));
-    planBody.replaceChildren(view === "bars" ? barsView() : shareView());
-  };
-  drawPlan();
-  const planCard = el("div.card.pad", { style: "margin-bottom:14px" },
-    el("div.section-title", {}, planTitle, viewSeg), planBody, planNote);
+  const shareCard = gTotal > 0 ? el("div.card.pad", { style: "margin-bottom:14px" },
+    el("div.section-title", {}, el("span", {}, "Where it went"), el("span.small.faint", {}, "by group, investments not included")),
+    shareView(), el("p.small.faint", { style: "margin:10px 0 0" }, "Tap a group to see its categories.")) : null;
 
   // ---- The bank over the 12 months shown in the monthly chart.
   const bankPts = (data.bank || []).filter((x) => x.ym >= chartStart && x.ym <= lastDone);
@@ -2467,13 +2444,18 @@ async function renderReports(params) {
     el("div.chips", {}, tagged.map((x) => el("span.chip", {}, `${INTENT[x.intent] || x.intent}: `, el("span.num", {}, money(x.spent)), el("span.faint", {}, ` (${x.n})`)))),
     untagged ? el("p.small.faint", { style: "margin:8px 0 0" }, `${untagged.n} entries (${money(untagged.spent)}) aren't tagged.`) : null) : null;
 
+  const main = list.filter((t) => !isSaved(t.id)), inv = list.filter((t) => isSaved(t.id));
   body.replaceChildren(...[
-    stats, planCard, chart, bankCard, intentCard,
-    el("div.group-h", {}, el("span", {}, "Spending by category")),
-    catTable(list.filter((t) => !isSaved(t.id))),
-    list.some((t) => isSaved(t.id)) ? [el("div.group-h", {}, el("span", {}, "Invested (part of Spent)")), catTable(list.filter((t) => isSaved(t.id)))] : null,
-    el("p.small.faint", {}, "Spent counts purchases only (not the old Uncategorized rows): moving money between categories isn't spending, money added (gifts, bonuses, paybacks) is shown separately, and categories marked Investment in Settings are listed under Invested (they still count in Spent, so the two tables add up to it). " +
-      "Change compares with the same number of months in the previous period. Tap a month bar or a category to dig in."),
+    stats, chart, bankCard, shareCard,
+    el("div.group-h", {}, el("span", {}, "By category"), hasPrev ? el("span.small.faint", {}, `${prevName}`) : null),
+    main.length ? catTable(main) : el("div.empty", {}, "No spending in this period."),
+    inv.length ? [el("div.group-h", {}, el("span", {}, "Invested (part of Spent)")), catTable(inv)] : null,
+    el("p.small.faint", {}, "Had is what each category had to spend in this period: its budget plus money moved in or added. " +
+      "Used is Spent ÷ Had; red means it spent more than it had. " +
+      (hasPrev ? `${prevCol} is the same months of the period before, and Change compares with it. ` : "") +
+      "Spent counts purchases only: moving money between categories isn't spending, the old Uncategorized rows aren't counted, " +
+      "and Invested is part of Spent, so the two tables add up to it. Tap a month bar or a category to dig in."),
+    intentCard,
   ].flat().filter(Boolean));
 }
 

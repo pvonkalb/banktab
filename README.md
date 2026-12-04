@@ -102,9 +102,10 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   and a short "How Banktab works" card walks a new household through the method.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
   and the monthly amount needed to get there on time.
-- **Reports** by month, quarter or year: each category's spending against what it had (budget plus
-  money moved in or added), or switch to a donut of where it went by group; a line of the bank growing
-  month by month; trends versus the previous period and the same period last year.
+- **Reports** by month, quarter or year: spending by month, a line of the bank growing, a donut of where
+  it went by group, then one table with every category's spent, what it had (budget plus money moved in
+  or added), how much of that it used, and last period's spending with the change. Every number is on
+  screen; nothing hides behind a hover.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
 
@@ -120,7 +121,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/add-several.png" alt="Add several: a grid with descriptions, amounts and auto-filled categories"><br><sub><b>Add several.</b> Catch up a week of spending in one go.</sub></td>
-    <td width="50%"><img src="docs/screenshots/reports.png" alt="Reports: monthly spending chart, spending by group and category"><br><sub><b>Reports.</b> Month, quarter or year, against budget.</sub></td>
+    <td width="50%"><img src="docs/screenshots/reports.png" alt="Reports: the By category table with spent, had, used, last month and change for each category"><br><sub><b>Reports.</b> Month, quarter or year, against budget.</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/import.png" alt="Statement check sorting a card CSV into not logged yet, already logged, payments, and not on the statement"><br><sub><b>Check a statement.</b> What's new, what's logged, and what the card never charged.</sub></td>
