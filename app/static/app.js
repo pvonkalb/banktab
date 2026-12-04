@@ -1577,20 +1577,21 @@ async function renderEntryForm(params, editId) {
   const balances = Object.fromEntries(S.summary.categories.map((c) => [c.id, c.left]));
   const activeCats = S.categories.filter((c) => !c.archived || c.id === st.cat || c.id === st.from || c.id === st.to);
 
-  // The ones used most in the last 90 days come first (for this kind of entry), labelled, then
+  // The ones used most in the last 90 days come first (for this kind of entry), as their own group, then
   // everything else in the usual order. Fewer than 3 frequent ones isn't worth reordering.
   let frequent = { spend: [], add: [] };
   getFrequent().then((f) => { frequent = f; if (st.kind !== "move" && !existing) drawCats(); });
-  function catChips(selected, onPick) {
-    const chip = (c) => el("button.chip", {
-      type: "button", class: selected === c.id ? "on" : null, "aria-pressed": selected === c.id,
-      "aria-label": balances[c.id] !== undefined ? `${c.name}, ${money(balances[c.id])} left` : c.name,
-      onclick: () => onPick(c.id),
-    }, c.name, balances[c.id] !== undefined ? el("span.bal.num", {}, money(balances[c.id])) : null);
+  // A dropdown: the frequent ones in their own group at the top, each option showing what's left this month.
+  function catPicker(selected, onPick) {
+    const opt = (c) => el("option", { value: c.id }, catLabel(c));
     const top = existing ? [] : (frequent[st.kind] || []).map((id) => activeCats.find((c) => c.id === id)).filter(Boolean);
-    if (top.length < 3) return el("div.chips", {}, activeCats.map(chip));
-    return el("div.chips", {}, el("span.chips-label", {}, "Used most lately"), top.map(chip),
-      el("span.chips-label.chips-break", {}, "Everything else"), activeCats.filter((c) => !top.includes(c)).map(chip));
+    const sel = el("select.input", { id: "add-cat", onchange: (e) => onPick(e.target.value ? +e.target.value : null) },
+      el("option", { value: "" }, "Pick a category"),
+      top.length < 3 ? activeCats.map(opt)
+        : [el("optgroup", { label: "Used most lately" }, top.map(opt)),
+           el("optgroup", { label: "Everything else" }, activeCats.filter((c) => !top.includes(c)).map(opt))]);
+    sel.value = selected ?? "";
+    return sel;
   }
 
   // Move money: one "To" and one or more "From" rows. With one row the whole amount comes from it;
@@ -1724,7 +1725,7 @@ async function renderEntryForm(params, editId) {
     } else if (st.kind === "record") {
       catArea.replaceChildren();
     } else {
-      catArea.replaceChildren(el("div.field", {}, el("span.label-row", {}, "Category"), catChips(st.cat, (id) => { st.cat = id; st.autoCat = false; drawCats(); })));
+      catArea.replaceChildren(el("div.field", {}, el("label", { for: "add-cat" }, "Category"), catPicker(st.cat, (id) => { st.cat = id; st.autoCat = false; })));
     }
   }
 

@@ -545,8 +545,6 @@ a.cover:hover { text-decoration: underline; }
 :root[data-theme="paper"] .share circle.gc3 { stroke: #8a4f9e; } :root[data-theme="paper"] .share-g i.gc3 { background: #8a4f9e; }
 
 /* Add form: most-used categories first, then a hairline, then the rest */
-.chips-label { flex-basis: 100%; font-size: 12px; color: var(--ink-3); margin: 0 2px -2px; }
-.chips-break { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
 
 /* Month page bank tabs: square tabs on a gold rail; the open one lifts and joins the rail */
 .btabs { display: flex; gap: 4px; overflow-x: auto; padding: 8px 2px 0; margin: 8px 0 12px; border-bottom: 2px solid var(--accent); scrollbar-width: none; }
