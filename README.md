@@ -108,8 +108,9 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   screen; nothing hides behind a hover.
 - **Budget check** (on Reports): each category's average budget against what it really spent over the
   last 6, 12 or 24 finished months, a dot per month for over or under, and a suggested "typical month"
-  when a budget is clearly too high or too low. One tap sets it, after showing the change to Left to
-  assign. The AI connector's `budget_vs_actual` uses the same numbers.
+  when a budget is clearly too high or too low (off by 10%, or small but steady in 3 of every 4
+  months). One tap sets it, after showing the change to Left to assign. The AI connector's
+  `budget_vs_actual` uses the same numbers.
 - **Emergency fund**: what your budget costs over 3, 6 and 12 months by group, and (if you enter the
   balance of savings kept outside the budget) how many months it covers for Needs only, Needs + Fun, or
   everything, with progress toward 3 and 6 months of Needs. Mark an entry as sent to (or brought back

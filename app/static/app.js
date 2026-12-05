@@ -2714,8 +2714,8 @@ async function renderBudgetCheck(params) {
         el("span", {}, el("i"), "exactly on budget"), el("span", {}, "Oldest month on the left."))),
     el("p.small.faint", { style: "max-width:720px" },
       "Budget and Avg spent are each category's averages over the months it had a budget or spending in this range. ",
-      "Typical month is the average spent, rounded up to the next $5. It's only suggested when a category was off by at least $10 and 10% on average, ",
-      "the same way in most months, over at least 3 months. Categories that save up and paybacks aren't judged. A suggestion is a starting point: ",
+      "Typical month is the average spent, rounded up to the next $5. It's only suggested when a category was off by at least $10 on average, ",
+      "over at least 3 months, and either by 10% or more, or the same way in at least 3 of every 4 months (small but steady, like an extra mortgage payment). Categories that save up and paybacks aren't judged. A suggestion is a starting point: ",
       "a one-off big month can pull an average up. Tap a category to see its months."));
 }
 

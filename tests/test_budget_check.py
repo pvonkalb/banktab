@@ -130,3 +130,35 @@ def test_other_household_sees_only_its_own(client, tmp_path):
     names = {c["name"] for c in pat.get("/api/budget-check").json()["categories"]}
     assert "Food/Drink" not in names or all(c["total_spent"] == 0 for c in pat.get("/api/budget-check").json()["categories"])
     assert "Pat only" not in {c["name"] for c in client.get("/api/budget-check").json()["categories"]}
+
+
+def test_small_but_steady(tmp_path):
+    """Off by under 10% but the same way in 3 of every 4 months (a mortgage's extra payment): suggested."""
+    make_household(tmp_path, "Hand", "sam")
+    conn = accounts.open_household(tmp_path, 1)
+    conn.execute("UPDATE categories SET default_budget_cents=172163 WHERE id=1")
+    six = ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+    four = six[:4]
+    food = lambda: {c["name"]: c for c in core.budget_vs_actual(conn, six[0], six[-1])}["Food/Drink"]
+    # House-like: $1,721.63 budget, $1,865.11 spent every month (8.3% over)
+    setup(conn, six, {1: [(172163, 186511)] * 6})
+    f = food()
+    assert (f["over"], f["avg_diff"], f["status"], f["suggested"]) == (6, 14348, "suggest", 187000)
+    # 3 of 4 over, small: suggested; but only within the 4 months that count
+    setup(conn, six, {1: [(172163, 186511)] * 3 + [(172163, 172163)] + [(None, 0)] * 2})
+    f = food()
+    assert (f["months"], f["over"], f["exact"], f["status"], f["suggested"]) == (4, 3, 1, "suggest", 183000)   # (3 x 1,865.11 + 1,721.63) / 4 = 1,829.24 -> 1,830
+    # 4 of 6 over (under 3 in 4), small: still fits
+    setup(conn, six, {1: [(172163, 186511)] * 4 + [(172163, 172163)] * 2})
+    assert food()["status"] == "fits"
+    # steady but under $10 a month: fits
+    setup(conn, six, {1: [(172163, 172963)] * 6})
+    assert food()["status"] == "fits"
+    # steady and under budget works the same way: 5% under every month
+    setup(conn, six, {1: [(172163, 163555)] * 6})
+    f = food()
+    assert (f["under"], f["status"], f["suggested"]) == (6, "suggest", 164000)
+    # 10% or more still needs only "most months": over in 4 of 6 by a lot
+    setup(conn, six, {1: [(100000, 150000)] * 4 + [(100000, 90000)] * 2})
+    assert food()["status"] == "suggest"
+    conn.close()

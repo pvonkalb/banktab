@@ -838,7 +838,8 @@ def _avg(total: int, n: int) -> int:
 
 
 SUGGEST_MIN_CENTS = 1000      # off by at least $10 a month...
-SUGGEST_MIN_SHARE = 0.10      # ...and at least 10% of the budget...
+SUGGEST_MIN_SHARE = 0.10      # ...and at least 10% of the budget, or off the same way in 3 of every 4 months
+SUGGEST_STEADY = 0.75         #    (steady, like a mortgage's extra payment: small but every month)...
 SUGGEST_MIN_MONTHS = 3        # ...over at least 3 months, the same way in most of them
 SUGGEST_STEP = 500            # suggestions are rounded up to the next $5
 
@@ -861,8 +862,8 @@ def budget_vs_actual(conn, start: str, end: str) -> list[dict]:
     """Each category's budget against what it really spent, month by month, for start..end (cents).
     A month counts for a category when it had a budget or spending then. The suggestion ("typical
     month") is the average spent rounded up to the next $5, offered only for spending and bill
-    categories that were off by at least $10 and 10% on average, the same way in most months, over at
-    least 3 months; it's compared with the category's current monthly budget (what Settings would change)."""
+    categories that were off by at least $10 on average and either by 10% or the same way in at least
+    3 of every 4 months (always the same way in most months), over at least 3 months; it's compared with the category's current monthly budget (what Settings would change)."""
     cats = {r["id"]: dict(r) for r in conn.execute(
         """SELECT id, name, grp, sort, archived, track, is_investment, budget_from_bills, default_budget_cents
            FROM categories""")}
@@ -898,8 +899,8 @@ def budget_vs_actual(conn, start: str, end: str) -> list[dict]:
             d["status"] = c["track"]
         elif n < SUGGEST_MIN_MONTHS:
             d["status"] = "few"
-        elif abs(diff) >= SUGGEST_MIN_CENTS and abs(diff) >= SUGGEST_MIN_SHARE * ab \
-                and (over if diff > 0 else under) * 2 > n:
+        elif abs(diff) >= SUGGEST_MIN_CENTS and (same := over if diff > 0 else under) * 2 > n \
+                and (abs(diff) >= SUGGEST_MIN_SHARE * ab or same >= SUGGEST_STEADY * n):
             sug = -(-asp // SUGGEST_STEP) * SUGGEST_STEP
             if sug != c["default_budget_cents"]:
                 d["suggested"] = sug

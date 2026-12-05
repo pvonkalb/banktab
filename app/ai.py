@@ -353,7 +353,8 @@ def t_budget_vs_actual(ctx: Ctx, args: dict) -> dict:
                      "Reports → Budget check in the app). average_over_or_under is spent minus budget (positive = spent more). "
                      "months_short_after_moves_and_adds counts months where even money moved in or added didn't cover the "
                      "spending. A suggested_budget is the average spent rounded up to the next $5, offered when a category was "
-                     "off by $10 and 10% in the same direction most months. "
+                     "off by at least $10 on average over at least 3 months, the same direction in most months, and either by 10% or "
+                     "the same direction in at least 3 of every 4 months. "
                      + ("The current month is included, so far." if e == this else "The current month isn't included (it isn't over).")}
 
 
