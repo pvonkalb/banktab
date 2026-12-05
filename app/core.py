@@ -722,7 +722,9 @@ def get_tx(conn, tx_id: int) -> sqlite3.Row:
 def update_entry(conn, tx_id: int, **fields) -> None:
     """Edit an entry. Moves edit both halves together (amount, notes, date)."""
     row = get_tx(conn, tx_id)
-    if row["ym"]:
+    # Reimbursed only feeds trackers (an HSA pays back long after the month closed), never the budget,
+    # so it can be ticked on an entry in a closed month. Anything else there needs the month reopened.
+    if row["ym"] and set(fields) != {"reimbursed"}:
         require_open(conn, row["ym"])
     if row["kind"] == "record" and "tag_ids" in fields and not fields["tag_ids"]:
         raise BudgetError("Pick at least one tracker. A tracking-only record counts toward its trackers, so without one it would count toward nothing")

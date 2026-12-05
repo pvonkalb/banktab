@@ -1634,7 +1634,9 @@ function fundTag(t) {
   return el("span.fund-tag", { title: to ? "Sent to the emergency fund" : "Came from the emergency fund" }, to ? "→ EF" : "EF →");
 }
 
-function txRow(t, { showCategory = false, showMonth = false } = {}) {
+// asCost: show amounts the way a tracker totals them (spending and records as costs, a refund as minus),
+// instead of the Month page's money-in/money-out signs. hideTag: the tracker whose page this is.
+function txRow(t, { showCategory = false, showMonth = false, asCost = false, hideTag = null } = {}) {
   const locked = t.ym && monthStatus(t.ym) === "closed";
   let desc = t.description || (t.kind === "add" ? "Added money" : "(no description)");
   const metaBits = [];
@@ -1642,15 +1644,15 @@ function txRow(t, { showCategory = false, showMonth = false } = {}) {
   if (t.date) metaBits.push(dateLabel(t.date));
   if (showCategory && t.category) metaBits.push(t.category);
   if (t.notes) metaBits.push(t.notes);
-  const amt = t.kind === "record" ? t.amount_cents : -t.amount_cents; // spending shows as negative
+  const amt = t.kind === "record" || asCost ? t.amount_cents : -t.amount_cents; // spending shows as negative
   return el("div.tx", {
     class: locked ? "locked" : null,
     role: "button", tabindex: "0",
     onclick: () => locked ? toast(`${ymLabel(t.ym)} is closed`) : go(`#/edit/${t.id}`),
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } },
   },
-    el("div.d", {}, desc, fundTag(t), t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
-    el("div.a.num", { class: t.kind === "record" ? null : amt > 0 ? "pos" : null }, (amt > 0 && t.kind !== "record" ? "+" : "") + money(amt)),
+    el("div.d", {}, desc, fundTag(t), t.tag_ids.map((id) => id !== hideTag && tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
+    el("div.a.num", { class: t.kind === "record" || asCost ? null : amt > 0 ? "pos" : null }, (amt > 0 && t.kind !== "record" && !asCost ? "+" : "") + money(amt)),
     el("div.m", {}, metaBits.join(" · ")),
     el("div.m2", {}, [t.kind === "move" ? "move" : t.kind === "add" ? "added" : null, t.intent, t.entered_by_name, locked ? "🔒" : null].filter(Boolean).join(" · ")));
 }
@@ -2325,26 +2327,32 @@ async function renderTrackers(params) {
 }
 
 function tagDialog(tag) {
-  const name = el("input.input", { value: tag?.name || "", maxlength: 60, placeholder: "e.g. Bathroom remodel" });
-  const kind = el("select.input", {}, el("option", { value: "project" }, "Project / one-off"), el("option", { value: "tax" }, "Taxes / HSA"));
+  const name = el("input.input", { id: "tag-name", value: tag?.name || "", maxlength: 60, placeholder: "e.g. Bathroom remodel", autocomplete: "off" });
+  const kind = el("select.input", { id: "tag-kind" }, el("option", { value: "project" }, "Project / one-off"), el("option", { value: "tax" }, "Taxes / HSA"));
   kind.value = tag?.kind || "project";
   const archived = el("input", { type: "checkbox", checked: tag?.archived });
+  const err = el("p.small", { class: "neg", style: "margin:0;min-height:1.2em", role: "alert" });
+  const saveBtn = el("button.btn.primary", { type: "submit" }, "Save");
   const close = modal(tag ? "Edit tracker" : "New tracker", el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
+      if (saveBtn.disabled) return;   // a double tap: the first save is still going
+      if (!name.value.trim()) { err.textContent = "Give the tracker a name."; return name.focus(); }
+      err.textContent = ""; saveBtn.disabled = true;
       try {
-        const body = { name: name.value, kind: kind.value, archived: archived.checked };
+        const body = { name: name.value.trim(), kind: kind.value, archived: archived.checked };
         if (tag) await api("PUT", `/api/tags/${tag.id}`, body); else await api("POST", "/api/tags", body);
-        close(); toast("Saved"); render();
-      } catch (x) { toast(x.message, true); }
+        close(); toast(tag ? "Saved" : `Tracker “${body.name}” added`); render();
+      } catch (x) { err.textContent = x.message; saveBtn.disabled = false; name.focus(); }
     },
   },
-    el("div.field", {}, el("label", {}, "Name"), name),
-    el("div.field", {}, el("label", {}, "Kind"), kind),
+    el("div.field", {}, el("label", { for: "tag-name" }, "Name"), name),
+    el("div.field", {}, el("label", { for: "tag-kind" }, "Kind"), kind),
     tag ? el("label.check", {}, archived, "Closed (finished; hidden from the Add screen, totals kept)") : null,
+    err,
     el("div.actions", {},
       tag ? el("button.btn.danger", { type: "button", style: "margin-right:auto", onclick: () => { close(); deleteTagDialog(tag); } }, "Delete…") : null,
-      el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), el("button.btn.primary", { type: "submit" }, "Save"))));
+      el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
 }
 
 function deleteTagDialog(tag) {
@@ -2375,7 +2383,7 @@ async function renderTracker(id, params) {
   const rows = await api("GET", `/api/transactions?tag_id=${id}`);
   const yearOf = (t) => (t.date || t.ym || String(t.year || "")).slice(0, 4) || "No date";
   const shown = year ? rows.filter((t) => yearOf(t) === year) : rows;
-  const total = shown.reduce((a, t) => a + (t.kind === "record" ? t.amount_cents : t.amount_cents), 0);
+  const total = shown.reduce((a, t) => a + t.amount_cents, 0);   // spending and records add, refunds take away
   const reimbursed = shown.filter((t) => t.reimbursed).reduce((a, t) => a + t.amount_cents, 0);
   shown.sort((a, b) => (b.date || b.ym || "").localeCompare(a.date || a.ym || ""));
 
@@ -2397,13 +2405,16 @@ async function renderTracker(id, params) {
       el("a.btn.sm", { href: `/api/tags/${id}/export.csv${year ? "?year=" + year : ""}` }, "Download CSV"),
       el("a.btn.sm", { href: `#/add?kind=record&tag=${id}&back=1` }, "Add tracking-only record"),
       tag.archived ? null : el("button.btn.sm", { onclick: () => setTagClosed(tag, true) }, "Close tracker")),
-    el("div.card.tx-list", {}, shown.length ? shown.map((t) => trackerRow(t, tag)) : el("div.empty", {}, "Nothing here yet."))));
+    el("div.card.tx-list", {}, shown.length ? shown.map((t) => trackerRow(t, tag)) : el("div.empty", {}, "Nothing here yet.")),
+    shown.length ? el("p.small.faint", { style: "margin:8px 0 0;max-width:720px" },
+      "Each amount is what it adds to this tracker's total; a refund shows with a minus and takes away. ",
+      tag.kind === "tax" ? "Tick reimbursed when your HSA or insurance pays you back. It works on closed months too, and never changes the budget." : "") : null));
   // replace the placeholder entry-count stat
   $app.querySelectorAll(".stat")[1].querySelector(".value").replaceChildren(el("span.num", {}, String(shown.length)));
 }
 
 function trackerRow(t, tag) {
-  const row = txRow(t, { showCategory: true, showMonth: !t.date });
+  const row = txRow(t, { showCategory: true, showMonth: !t.date, asCost: true, hideTag: tag.id });
   if (tag.kind === "tax") {
     const box = el("input", {
       type: "checkbox", checked: t.reimbursed, "aria-label": "Reimbursed",

@@ -925,3 +925,26 @@ def test_paid_back_track_owed_is_not_over(client):
     client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cid, "amount_cents": 90000, "kind": "add", "description": "paid back"})
     c = status(); assert c["status"] == "holding" and c["balance"] == 9721
     assert client.patch(f"/api/categories/{cid}", headers=H, json={"track": "nope"}).status_code == 422
+
+
+def test_reimbursed_on_a_closed_month(client):
+    """Trackers: an HSA pays back after the month closed. Ticking reimbursed works there; nothing else does."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    tag = client.post("/api/tags", headers=H, json={"name": "HSA", "kind": "tax"}).json()["id"]
+    tid = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 4200,
+                                                       "description": "Pharmacy", "tag_ids": [tag]}).json()["id"]
+    assert client.post(f"/api/months/{ym}/close", headers=H).status_code == 200
+    before = client.get(f"/api/state?ym={ym}").json()["summary"]
+    assert client.patch(f"/api/entries/{tid}", headers=H, json={"reimbursed": True}).status_code == 200
+    assert client.get(f"/api/entries/{tid}").json()["reimbursed"]
+    t = next(x for x in client.get("/api/tags").json() if x["id"] == tag)
+    assert t["years"][0]["reimbursed"] == 4200
+    assert client.get(f"/api/state?ym={ym}").json()["summary"] == before          # the budget is untouched
+    for change in ({"amount_cents": 1}, {"reimbursed": False, "amount_cents": 1}, {"reimbursed": False, "description": "x"},
+                   {"tag_ids": []}, {"notes": "x"}):
+        r = client.patch(f"/api/entries/{tid}", headers=H, json=change)
+        assert r.status_code == 400 and "closed" in r.json()["detail"], change
+    e = client.get(f"/api/entries/{tid}").json()
+    assert (e["amount_cents"], e["reimbursed"], e["description"], e["tag_ids"]) == (4200, True, "Pharmacy", [tag])
+    assert client.patch(f"/api/entries/{tid}", headers=H, json={"reimbursed": False}).status_code == 200
