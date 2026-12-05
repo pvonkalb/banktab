@@ -869,3 +869,8 @@ td.bc-sum { display: none; }
   table.bc td.bc-dt, table.bc td.bc-sg { grid-column: 1 / -1; }
   .bc-dots { max-width: none; }
 }
+
+/* Tapping an entry in a closed month: its details, read-only */
+.closed-entry { padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.closed-entry .ce-top { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; }
+.closed-entry .ce-top strong { min-width: 0; overflow-wrap: anywhere; }

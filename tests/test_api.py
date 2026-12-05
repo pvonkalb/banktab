@@ -942,9 +942,50 @@ def test_reimbursed_on_a_closed_month(client):
     assert t["years"][0]["reimbursed"] == 4200
     assert client.get(f"/api/state?ym={ym}").json()["summary"] == before          # the budget is untouched
     for change in ({"amount_cents": 1}, {"reimbursed": False, "amount_cents": 1}, {"reimbursed": False, "description": "x"},
-                   {"tag_ids": []}, {"notes": "x"}):
+                   {"tag_ids": [], "notes": "x"}, {"notes": "x"}, {"category_id": 2}, {"date": "2020-01-01"}):
         r = client.patch(f"/api/entries/{tid}", headers=H, json=change)
         assert r.status_code == 400 and "closed" in r.json()["detail"], change
     e = client.get(f"/api/entries/{tid}").json()
     assert (e["amount_cents"], e["reimbursed"], e["description"], e["tag_ids"]) == (4200, True, "Pharmacy", [tag])
     assert client.patch(f"/api/entries/{tid}", headers=H, json={"reimbursed": False}).status_code == 200
+
+
+def test_trackers_on_a_closed_month(client):
+    """At tax time an old repair turns out to belong on a tracker: trackers can change on a closed month's
+    entry (alone or with reimbursed), and the budget doesn't move."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    a = client.post("/api/tags", headers=H, json={"name": "House repairs", "kind": "tax"}).json()["id"]
+    b = client.post("/api/tags", headers=H, json={"name": "Trip"}).json()["id"]
+    tid = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 9900, "description": "Faucet"}).json()["id"]
+    add = client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 500, "kind": "add", "description": "Rebate"}).json()["id"]
+    mv = client.post("/api/moves", headers=H, json={"ym": ym, "from_id": 1, "to_id": 2, "amount_cents": 100}).status_code
+    assert mv == 200
+    move = next(t for t in client.get(f"/api/transactions?ym={ym}").json() if t["kind"] == "move")
+    assert client.post(f"/api/months/{ym}/close", headers=H).status_code == 200
+    before = client.get(f"/api/state?ym={ym}").json()["summary"]
+    tags = lambda i: client.get(f"/api/entries/{i}").json()["tag_ids"]
+    assert client.patch(f"/api/entries/{tid}", headers=H, json={"tag_ids": [a]}).status_code == 200 and tags(tid) == [a]
+    assert client.patch(f"/api/entries/{tid}", headers=H, json={"tag_ids": [a, b], "reimbursed": True}).status_code == 200
+    assert sorted(tags(tid)) == sorted([a, b]) and client.get(f"/api/entries/{tid}").json()["reimbursed"]
+    assert client.patch(f"/api/entries/{add}", headers=H, json={"tag_ids": [a]}).status_code == 200   # a refund nets out
+    t = next(x for x in client.get("/api/tags").json() if x["id"] == a)
+    assert (t["total"], t["n"]) == (9400, 2)
+    assert client.patch(f"/api/entries/{tid}", headers=H, json={"tag_ids": []}).status_code == 200 and tags(tid) == []
+    r = client.patch(f"/api/entries/{tid}", headers=H, json={"tag_ids": [999]})
+    assert r.status_code == 400 and tags(tid) == []
+    r = client.patch(f"/api/entries/{move['id']}", headers=H, json={"tag_ids": [a]})
+    assert r.status_code == 400 and "Moves" in r.json()["detail"]
+    assert client.patch(f"/api/entries/{tid}", headers=H, json={"tag_ids": [a], "amount_cents": 1}).status_code == 400
+    assert tags(tid) == [] and client.get(f"/api/entries/{tid}").json()["amount_cents"] == 9900
+    assert client.get(f"/api/state?ym={ym}").json()["summary"] == before          # the budget is untouched
+
+
+def test_offline_copy_matches_the_page():
+    """sw.js stores the same file versions index.html loads, so the offline copy is the current app."""
+    import re
+    from pathlib import Path
+    static = Path(main.__file__).parent / "static"
+    page = set(re.findall(r"/static/[\w.]+\?v=\d+", (static / "index.html").read_text(encoding="utf-8")))
+    shell = set(re.findall(r"/static/[\w.]+\?v=\d+", (static / "sw.js").read_text(encoding="utf-8")))
+    assert page and page == shell, (page ^ shell)

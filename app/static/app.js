@@ -1373,7 +1373,7 @@ async function renderMonth(ym) {
 
   function entryRow(t) {
     const label = kindLabel(t), money_in = t.amount_cents < 0;
-    const open = () => isOpen ? go(`#/edit/${t.id}`) : toast(`${ymLabel(m.ym)} is closed`);
+    const open = () => isOpen ? go(`#/edit/${t.id}`) : closedEntrySheet(t);
     return el("tr.click.entry", { tabindex: "0", "data-id": t.id, class: t.id === justAdded ? "flash" : null, onclick: open,
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } },
       el("td.e-date", {}, t.date ? dateLabel(t.date) : el("span.faint", { title: "No date" }, "—")),
@@ -1525,7 +1525,7 @@ async function renderMonth(ym) {
         isOpen ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
     allMonths, listHolder,
     el("p.small.faint", {}, "Oldest first, like a statement. Click Date or Amount to sort; click an entry to change or delete it.",
-      isOpen ? "" : ` ${ymLabel(m.ym)} is closed; reopen it to add or change entries.`)));
+      isOpen ? "" : ` ${ymLabel(m.ym)} is closed; reopen it to add or change entries. You can still tap an entry to change its trackers or reimbursed.`)));
   build();
   txs = await api("GET", `/api/transactions?ym=${m.ym}`);
   drawEntries();
@@ -1655,13 +1655,58 @@ function txRow(t, { showCategory = false, showMonth = false, asCost = false, hid
   return el("div.tx", {
     class: locked ? "locked" : null,
     role: "button", tabindex: "0",
-    onclick: () => locked ? toast(`${ymLabel(t.ym)} is closed`) : go(`#/edit/${t.id}`),
+    onclick: () => locked ? closedEntrySheet(t) : go(`#/edit/${t.id}`),
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } },
   },
     el("div.d", {}, desc, fundTag(t), t.tag_ids.map((id) => id !== hideTag && tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
     el("div.a.num", { class: t.kind === "record" || asCost ? null : amt > 0 ? "pos" : null }, (amt > 0 && t.kind !== "record" && !asCost ? "+" : "") + money(amt)),
     el("div.m", {}, metaBits.join(" · ")),
     el("div.m2", {}, [t.kind === "move" ? "move" : t.kind === "add" ? "added" : null, t.intent, t.entered_by_name, locked ? "🔒" : null].filter(Boolean).join(" · ")));
+}
+
+// Tapping an entry in a closed month: its details, read-only, plus the two things that never touch the
+// budget and so can still change: its trackers (an old repair found at tax time) and reimbursed (an HSA
+// paying back after the month closed). Anything else needs the month reopened. Moves have neither.
+function closedEntrySheet(t) {
+  const month = ymLabel(t.ym);
+  if (t.kind === "move") return toast(`${month} is closed. Reopen it from its Month page to change this move.`);
+  const tags = new Set(t.tag_ids);
+  const chips = el("div.chips", {});
+  const drawChips = () => {
+    const list = S.tags.filter((g) => !g.archived || tags.has(g.id));
+    chips.replaceChildren(...(list.length ? list.map((g) => el("button.chip", {
+      type: "button", class: tags.has(g.id) ? "on" : null, "aria-pressed": String(tags.has(g.id)),
+      onclick: () => { tags.has(g.id) ? tags.delete(g.id) : tags.add(g.id); drawChips(); },
+    }, g.name, g.archived ? " (closed)" : "")) : [el("span.small.muted", {}, "No trackers yet. Make one under Trackers.")]));
+  };
+  drawChips();
+  const reimbursed = el("input", { type: "checkbox", checked: t.reimbursed });
+  const err = el("p.small", { class: "neg", style: "margin:0;min-height:1.2em", role: "alert" });
+  const saveBtn = el("button.btn.primary", { type: "submit" }, "Save");
+  const same = (a, b) => a.size === b.length && b.every((x) => a.has(x));
+  const amt = t.kind === "add" ? `+${money(-t.amount_cents)} added` : money(t.amount_cents);
+  const close = modal(`${month} is closed`, el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (saveBtn.disabled) return;
+      const body = {};
+      if (!same(tags, t.tag_ids)) body.tag_ids = [...tags];
+      if (reimbursed.checked !== !!t.reimbursed) body.reimbursed = reimbursed.checked;
+      if (!Object.keys(body).length) return close();
+      saveBtn.disabled = true; err.textContent = "";
+      try { await api("PATCH", `/api/entries/${t.id}`, body); close(); toast("Saved"); render(); }
+      catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
+    },
+  },
+    el("div.closed-entry", {},
+      el("div.ce-top", {}, el("strong", {}, t.description || (t.kind === "add" ? "Added money" : "(no description)")), el("span.num", {}, amt)),
+      el("div.small.muted", {}, [t.date ? dateLabel(t.date) : null, t.category, t.notes, t.entered_by_name].filter(Boolean).join(" · "))),
+    el("div.field", {}, el("span.label-row", {}, "Trackers (for taxes or projects)"), chips),
+    el("label.check", {}, reimbursed, "Reimbursed (your HSA or insurance paid you back)"),
+    el("p.small.muted", { style: "margin:0" }, `Trackers and reimbursed never change the budget, so they can change here. `,
+      `To change the amount, category, description or date, reopen ${month} from its Month page.`),
+    err,
+    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
 }
 
 function closeMonthDialog(ym) {
