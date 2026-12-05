@@ -24,6 +24,13 @@ let suggestionCache = null;
 
 // ------------------------------------------------------------------ helpers
 
+// append() for building a section piece by piece: like el()'s children, lists are flattened and
+// null/false (a part that doesn't apply) are skipped. Plain append() would print them as "null".
+function fill(parent, ...kids) {
+  parent.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+  return parent;
+}
+
 function el(tag, props, ...kids) {
   const [name, ...classes] = tag.split(".");
   const n = document.createElement(name || "div");
@@ -771,7 +778,7 @@ async function renderSetup() {
   const rows = [];
   const body = el("div", {});
   for (const [grp, cats] of STARTER) {
-    body.append(el("div.group-h", {}, el("span", {}, grp)));
+    fill(body, el("div.group-h", {}, el("span", {}, grp)));
     const card = el("div.card.setup-list", {});
     for (const [name, cents, invest] of cats) {
       const on = el("input", { type: "checkbox", checked: true, "aria-label": `Use ${name}` });
@@ -780,7 +787,7 @@ async function renderSetup() {
       rows.push({ on, nm, amt, grp, invest: !!invest });
       card.append(el("div.setup-row", {}, on, nm, amt));
     }
-    body.append(card);
+    fill(body, card);
   }
   const income = el("input.input.num", { inputmode: "decimal", placeholder: "e.g. 5000", style: "max-width:180px" });
   const total = el("strong.num", {});
@@ -1420,7 +1427,7 @@ async function renderMonth(ym) {
       el("tbody", {}, shown.length ? shown.map(entryRow) : el("tr", {}, el("td.empty", { colspan: "5" }, empty))),
       isOpen && !narrow.matches ? el("tfoot", {}, addRow.row) : null);
     listHolder.replaceChildren(isOpen && narrow.matches ? addRow.block : "", el("div.card.table-wrap.entries-card", {}, table),
-      isOpen ? addRow.hint : null);
+      isOpen ? addRow.hint : "");
   }
 
   // The add row: the "I see it on the bank's site but not here" path, without leaving the page.
@@ -2474,7 +2481,7 @@ async function renderBatch(params) {
     for (const k of COLS) r[k].addEventListener("keydown", (e) => keyNav(e, r, k));
     r[COLS[0]].addEventListener("paste", (e) => pasteInto(e, r, "desc"));
     r.amount.addEventListener("paste", (e) => pasteInto(e, r, "amount"));
-    rows.push(r); body.append(r.tr);
+    rows.push(r); fill(body, r.tr);
     return r;
   }
   const filled = (r) => r.desc.value.trim() || r.amount.value.trim();
@@ -3078,7 +3085,7 @@ async function settingsCategories(body) {
   const newName = el("input.input", { placeholder: "New category", maxlength: 60, "aria-label": "New category name" });
   const newGrp = el("select.input", { "aria-label": "New category's group" }, GROUPS.map((g) => el("option", { value: g }, g)));
   const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal", "aria-label": "New category's monthly budget" });
-  body.append(
+  fill(body,
     assignSummary(),
     el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
     el("p.muted", {}, "Track sets how Banktab judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
@@ -3112,11 +3119,11 @@ async function settingsBills(body) {
   const billCats = S.categories.filter((c) => c.budget_from_bills);
   const groups = [...billCats.map((c) => [c, bills.filter((b) => b.category_id === c.id)]),
     [null, bills.filter((b) => !billCats.some((c) => c.id === b.category_id))]];
-  body.append(el("p.muted", { style: "margin-top:0" }, "Bills set the budget of the category they belong to: monthly bills as they are, quarterly ÷ 3, yearly ÷ 12. Leftover cents are spread across the year, so twelve months always add up to exactly what the bills cost. Inactive bills stay listed but don't count."));
+  fill(body, el("p.muted", { style: "margin-top:0" }, "Bills set the budget of the category they belong to: monthly bills as they are, quarterly ÷ 3, yearly ÷ 12. Leftover cents are spread across the year, so twelve months always add up to exactly what the bills cost. Inactive bills stay listed but don't count."));
   for (const [cat, list] of groups) {
     if (!cat && !list.length) continue;
     const total = list.filter((b) => b.active).reduce((a, b) => a + perMonth(b), 0);
-    body.append(
+    fill(body,
       el("div.group-h", {}, el("span", {}, cat ? cat.name : "Not linked to a category"), el("span.num", {}, money(Math.round(total)) + " / month")),
       el("div.card.table-wrap", {}, el("table.t", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Bill"), el("th.r", {}, "Amount"), el("th.r", {}, "Per month"))),
@@ -3126,7 +3133,7 @@ async function settingsBills(body) {
           el("td.r", {}, moneyEl(b.amount_cents)),
           el("td.r", {}, moneyEl(Math.round(perMonth(b)))))) : el("tr", {}, el("td.faint", { colspan: 3 }, "No bills"))))));
   }
-  body.append(el("div.actions", { style: "margin-top:12px" }, el("button.btn.primary", { onclick: () => billDialog() }, "Add bill")));
+  fill(body, el("div.actions", { style: "margin-top:12px" }, el("button.btn.primary", { onclick: () => billDialog() }, "Add bill")));
 }
 
 function dueLabel(b) {
@@ -3207,7 +3214,7 @@ async function settingsIncome(body) {
       el("td", {}, i ? el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${i.name}?`, "", "Remove", async () => { await api("DELETE", `/api/income/${i.id}`); render(); }, true) }, "Remove")
         : el("button.btn.sm.primary", { onclick: saveIt }, "Add")));
   };
-  body.append(
+  fill(body,
     el("p.muted", { style: "margin-top:0" }, "Monthly take-home income. Settings → Categories subtracts your category budgets from it to show what's left to assign."),
     el("div.card.table-wrap", {}, el("table.t", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Source"), el("th.r", {}, "Per month"), el("th", {}))),
@@ -3250,7 +3257,7 @@ async function settingsHousehold(body) {
     try { await api("PATCH", `/api/household/members/${m.id}`, { role: m.role === "owner" ? "member" : "owner" }); render(); } catch (x) { toast(x.message, true); }
   };
 
-  body.append(
+  fill(body,
     el("div.card.pad.form", { style: "max-width:620px;margin-bottom:14px" },
       el("div.field", {}, el("label", {}, "Household name"), name,
         el("div.small.faint", {}, "Shown in the menu. Everyone in the household shares one budget.")),
@@ -3265,7 +3272,7 @@ async function settingsHousehold(body) {
   if (isOwner) {
     const email = el("input.input", { type: "email", placeholder: "Their email (optional)", maxlength: 254, style: "flex:1;min-width:200px" });
     const out = el("div", {});
-    body.append(
+    fill(body,
       el("div.group-h", {}, el("span", {}, "Invite someone")),
       el("form.card.pad.form", {
         style: "max-width:620px",
@@ -3297,7 +3304,7 @@ async function settingsHousehold(body) {
     loadInvites();
 
     const pw = el("input.input", { type: "password", autocomplete: "current-password", placeholder: "Your password", style: "flex:1;min-width:180px" });
-    body.append(
+    fill(body,
       el("div.group-h", { style: "margin-top:28px" }, el("span", {}, "Danger zone")),
       el("form.card.pad.form.danger-card", {
         style: "max-width:620px",
@@ -3346,7 +3353,7 @@ function settingsAppearance(body) {
       el("p.small.faint", {}, "Saved to your account, so it follows you to every device. Each person in the household picks their own."));
   }
   draw();
-  body.append(wrap);
+  fill(body, wrap);
 }
 
 function settingsAccount(body) {
@@ -3364,7 +3371,7 @@ function settingsAccount(body) {
   } }, "Save email");
   const cur = el("input.input", { type: "password", autocomplete: "current-password", "aria-label": "Current password" });
   const nw = el("input.input", { type: "password", autocomplete: "new-password", minlength: 10, "aria-label": "New password" });
-  body.append(
+  fill(body,
     el("div.card.pad.form", { style: "max-width:520px;margin-bottom:14px" },
       el("div.field", {}, el("label", {}, "Your name"), name, el("div.small.faint", {}, "Shown on entries you add.")),
       el("div.field", {}, el("label", {}, "Email"), el("div.actions", { style: "flex-wrap:nowrap" }, email, saveEmail),
@@ -3472,7 +3479,7 @@ function aiCreateDialog(d) {
   const name = el("input.input", { maxlength: 60, value: "Claude Code", "aria-label": "Key name", required: true });
   const body = el("div", {});
   const close = modal("New AI key", body, { onClose: () => render() });
-  body.append(el("form.form", {
+  fill(body, el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
       let k;
@@ -3532,7 +3539,7 @@ function twofaSetupDialog() {
   const body = el("div", {});
   const close = modal("Turn on two-step login", body);
   // Step 1: password
-  body.append(el("form.form", {
+  fill(body, el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
       let r;
@@ -3660,7 +3667,7 @@ function moneyLoose(s) {
 async function renderImport(body) {
   const file = el("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Bank CSV file" });
   const area = el("div", {});
-  body.append(
+  fill(body,
     el("p.muted", { style: "margin-top:0;max-width:680px" },
       "Download recent transactions from your bank's website as a CSV file (US Bank, Capital One and most others offer this), then pick it here. ",
       "You'll review every row before anything is added, and rows that look already logged are left unticked."),
