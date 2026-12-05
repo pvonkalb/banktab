@@ -2965,13 +2965,14 @@ async function renderReports(params) {
         usedCell(sum("spent"), sum("had")), hasPrev ? el("td.r.num.opt", {}, money(sum("prev"))) : null, changeCell(sum("spent"), sum("prev"))))));
   };
 
-  // ---- Where it went: spending by group as a donut, with each group's categories listed under it.
+  // ---- Where it went: every purchase by group as a donut, with each group's categories listed under it.
+  // Investments and emergency fund transfers are included (in their own groups), so the donut adds up to
+  // the Spent tile; the Invested tile shows the saving part on its own.
   const groups = {};
-  // Emergency fund transfers are saving, so they're left out here like investments.
-  for (const t of list) if (!isSaved(t.id) && t.spent - t.toFund > 0) {
+  for (const t of list) if (t.spent > 0) {
     const g = cat[t.id]?.grp || "Other";
-    (groups[g] ||= { total: 0, cats: [] }).total += t.spent - t.toFund;
-    groups[g].cats.push({ id: t.id, spent: t.spent - t.toFund });
+    (groups[g] ||= { total: 0, cats: [] }).total += t.spent;
+    groups[g].cats.push({ id: t.id, spent: t.spent });
   }
   const gOrder = groupOrder(groups);
   const gTotal = gOrder.reduce((a, g) => a + groups[g].total, 0);
@@ -3000,7 +3001,7 @@ async function renderReports(params) {
     })));
   };
   const shareCard = gTotal > 0 ? el("div.card.pad", { style: "margin-bottom:14px" },
-    el("div.section-title", {}, el("span", {}, "Where it went"), el("span.small.faint", {}, toFund ? "by group, investments and emergency fund not included" : "by group, investments not included")),
+    el("div.section-title", {}, el("span", {}, "Where it went"), el("span.small.faint", {}, "by group, the same total as Spent")),
     shareView(), el("p.small.faint", { style: "margin:10px 0 0" }, "Tap a group to see its categories.")) : null;
 
   // ---- The bank over the 12 months shown in the monthly chart.
