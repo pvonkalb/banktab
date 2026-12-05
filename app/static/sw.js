@@ -1,6 +1,6 @@
 // Caches the app shell so it opens instantly. Budget data (/api/) is never cached.
-const VERSION = "banktab-v81";
-const SHELL = ["/", "/static/styles.css?v=51", "/static/app.js?v=74", "/static/theme.js?v=7", "/static/icon.svg?v=2", "/manifest.webmanifest"];
+const VERSION = "banktab-v82";
+const SHELL = ["/", "/static/styles.css?v=52", "/static/app.js?v=75", "/static/theme.js?v=7", "/static/icon.svg?v=2", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -2624,7 +2624,112 @@ function periodLabel(kind, p) {
 const pctChange = (now, before) => (before > 0 ? (now - before) / before : null);
 const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5)) - Number(a.slice(5)) + 1;
 
+// ------------------------------------------------------------------ reports: budget check
+// Each category's average budget against what it really spent over the last 6, 12 or 24 finished
+// months, a dot per month (over / under), and a "typical month" suggestion where a budget is clearly
+// off. The same numbers the AI connector's budget_vs_actual gives (core.budget_vs_actual).
+const CHECK_RANGES = [6, 12, 24];
+function reportsSeg(active) {
+  return el("div.seg", { style: "margin-bottom:14px;max-width:480px" },
+    [["month", "Month"], ["quarter", "Quarter"], ["year", "Year"], ["check", "Budget check"]].map(([k, l]) =>
+      el("button", { type: "button", class: active === k ? "on" : null, onclick: () => go(k === "check"
+        ? `#/reports?by=check&n=${checkMonths()}` : `#/reports?by=${k}&p=${periodOf(k, viewing.ym || currentYm())}`) }, l)));
+}
+function checkMonths(v) {
+  let n = Number(v);
+  if (!CHECK_RANGES.includes(n)) { try { n = Number(localStorage.getItem("banktab.checkMonths")); } catch { n = 0; } }
+  return CHECK_RANGES.includes(n) ? n : 12;
+}
+
+async function renderBudgetCheck(params) {
+  await loadState();
+  const n = checkMonths(params.get("n"));
+  try { localStorage.setItem("banktab.checkMonths", String(n)); } catch { /* fine */ }
+  const body = el("div", {}, el("div.empty", {}, "Loading…"));
+  $app.replaceChildren(shell("reports", el("header.top", {}, el("h1", {}, "Budget check")), reportsSeg("check"), body));
+  const d = await api("GET", `/api/budget-check?months=${n}`);
+  const chips = el("div.chips", {}, CHECK_RANGES.map((k) =>
+    el("button.chip", { type: "button", class: k === n ? "on" : null, "aria-pressed": String(k === n), onclick: () => go(`#/reports?by=check&n=${k}`) }, `${k} months`)));
+  const range = el("div.bc-range", {}, el("span.muted.small", {}, "Average of the last"), chips,
+    d.start ? el("span.small.faint", {}, `${ymLabel(d.start, true)} – ${ymLabel(d.end, true)}`,
+      d.counted < n ? ` · the budget only goes back to ${ymLabel(d.start, true)}, so ${d.counted} month${d.counted === 1 ? "" : "s"}` : "",
+      d.end < todayISO().slice(0, 7) ? " · this month isn't over, so it isn't counted" : "") : null);
+  if (!d.categories.length) {
+    body.replaceChildren(range, el("div.empty", {}, "Nothing to compare yet. Budget check needs at least one finished month."));
+    return;
+  }
+  const cs = d.categories;
+  const tb = cs.reduce((a, c) => a + c.avg_budget, 0), ts = cs.reduce((a, c) => a + c.avg_spent, 0);
+  const sugg = cs.filter((c) => c.status === "suggest");
+  const delta = sugg.reduce((a, c) => a + c.suggested - c.current_budget, 0);
+  const [h3, tip3] = statHead("Using every suggestion", "If you set every category with a Set budget button to its typical month. More budgeted means Left to assign goes down by the same amount each month.");
+  const stats = el("div.stats.bc-stats", {},
+    stat("Budgeted, a typical month", tb, null, "Each category's average monthly budget over these months, added up."),
+    stat("Spent, a typical month", ts, ts > tb ? `${money(ts - tb)} over budget` : ts < tb ? `${money(tb - ts)} under budget` : "right on budget",
+      "Each category's average monthly spending over these months, added up. Investments and emergency fund transfers count, as on the Month page."),
+    el("div.card.stat", {}, h3, el("div.value", {}, el("span.num", {}, sugg.length ? `${delta > 0 ? "+" : delta < 0 ? "−" : ""}${money(Math.abs(delta))}` : "—")),
+      el("div.small.faint", {}, !sugg.length ? "No budgets look off" : delta > 0 ? "a month more budgeted (Left to assign goes down)"
+        : delta < 0 ? "a month less budgeted (Left to assign goes up)" : "no change in total"), tip3));
+
+  const dotsOf = (c) => {
+    const hint = c.over >= c.under && c.over ? `over ${c.over} of ${c.months}` : c.under ? `under ${c.under} of ${c.months}` : `on budget every month`;
+    return el("div", {}, el("div.bc-dots", { role: "img", "aria-label": `${hint}, oldest month first` },
+      c.series.map((m) => el("i", { class: m.spent > m.budget ? "o" : m.spent < m.budget ? "u" : null,
+        title: `${ymLabel(m.ym, true)}: spent ${money(m.spent)} of ${money(m.budget)}` }))),
+      el("div.small.faint", {}, hint));
+  };
+  const suggestion = (c) => {
+    if (c.status === "suggest") return el("div.bc-sug", {}, el("div.small", {}, "Typical month ", el("b.num", {}, money(c.suggested))),
+      el("button.btn.sm", { type: "button", "data-noRow": "1", onclick: (e) => { e.stopPropagation(); setBudgetTo(c); } }, `Set budget to ${money(c.suggested)}`));
+    if (c.status === "bills") return el("div.bc-sug", {}, el("div.small", {}, "Typical month ", el("b.num", {}, money(c.suggested))),
+      el("a.small", { href: "#/settings?tab=bills", onclick: (e) => e.stopPropagation() }, "Budget comes from bills: update them in Settings → Bills"));
+    const why = { fits: "Fits", few: "Not enough months yet", saving: "Saving up: big months are expected", payback: "Not judged (payback)", retired: "Retired" };
+    return el("span.small.faint", {}, why[c.status] || "");
+  };
+  const groups = {};
+  for (const c of cs) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
+  const order = [...GROUPS, ...Object.keys(groups).filter((g) => !GROUPS.includes(g) && g !== "Retired"), "Retired"].filter((g) => groups[g]);
+  const diffEl = (v) => el("span.num", { class: v > 0 ? "neg" : v < 0 ? "pos-text" : null }, `${v > 0 ? "+" : v < 0 ? "−" : ""}${money(Math.abs(v))}`);
+  const table = el("table.bc", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Budget"), el("th.r", {}, "Avg spent"), el("th.r", {}, "Difference"),
+      el("th", {}, "Each month"), el("th", {}, "Suggestion"))),
+    el("tbody", {}, order.map((g) => [
+      el("tr.bc-g", {}, el("td", { colspan: 6 }, el("span", { "aria-hidden": "true" }, `${GROUP_GLYPH[g] || "■"} `), g)),
+      groups[g].map((c) => el("tr.bc-r", { tabindex: 0, role: "link", "aria-label": `${c.name}: open its page`,
+        onclick: () => go(`#/cat/${c.id}`), onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) go(`#/cat/${c.id}`); } },
+        el("td.bc-name", {}, c.name),
+        el("td.r.bc-b", {}, moneyEl(c.avg_budget)), el("td.r.bc-s", {}, moneyEl(c.avg_spent)), el("td.r.bc-d", {}, diffEl(c.avg_diff)),
+        el("td.bc-sum", {}, `${money(c.avg_budget)} budget · ${money(c.avg_spent)} avg spent`),
+        el("td.bc-dt", {}, dotsOf(c)), el("td.bc-sg", {}, suggestion(c))))])));
+  body.replaceChildren(range, stats,
+    el("div.card.bc-card", {}, table,
+      el("div.bc-legend", {}, el("span", {}, el("i.o"), "spent more than budget"), el("span", {}, el("i.u"), "spent less"),
+        el("span", {}, el("i"), "exactly on budget"), el("span", {}, "Oldest month on the left."))),
+    el("p.small.faint", { style: "max-width:720px" },
+      "Budget and Avg spent are each category's averages over the months it had a budget or spending in this range. ",
+      "Typical month is the average spent, rounded up to the next $5. It's only suggested when a category was off by at least $10 and 10% on average, ",
+      "the same way in most months, over at least 3 months. Categories that save up and paybacks aren't judged. A suggestion is a starting point: ",
+      "a one-off big month can pull an average up. Tap a category to see its months."));
+}
+
+function setBudgetTo(c) {
+  const v = c.suggested, m = S.summary;
+  const now = m.categories.find((x) => x.id === c.id)?.budget ?? c.current_budget;
+  const after = m.status === "open" ? m.unassigned - (v - now) : null;
+  confirmBox(`Set ${c.name} to ${money(v)} a month?`,
+    `${c.name}: ${money(c.current_budget)} → ${money(v)} a month. ` +
+      (after === null ? "" : `Left to assign for ${ymLabel(m.ym)}: ${money(m.unassigned)} → ${money(after)}. `) +
+      "Every open month and the months after use it; closed months keep what they had. You can change it back in Settings → Categories.",
+    `Set to ${money(v)}`, async () => {
+      await api("PATCH", `/api/categories/${c.id}`, { default_budget_cents: v });
+      toast(`${c.name} is now ${money(v)} a month`);
+      await loadState();
+      render();
+    });
+}
+
 async function renderReports(params) {
+  if (params.get("by") === "check") return renderBudgetCheck(params);
   await loadState();
   const thisMonth = todayISO().slice(0, 7);
   // Opens on the month being looked at elsewhere (Bank, Month), in the last Month / Quarter / Year chosen.
@@ -2661,9 +2766,7 @@ async function renderReports(params) {
       (() => { const now = currentYm(); return now >= start && now <= end ? null
         : el("a.btn.sm.now-btn", { href: nav(kind, periodOf(kind, now)) }, kind === "year" ? "This year" : kind === "quarter" ? "This quarter" : "This month"); })()),
     start <= thisMonth && end >= thisMonth ? el("span.pill.open", {}, "So far") : null);
-  const seg = el("div.seg", { style: "margin-bottom:14px;max-width:360px" },
-    [["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]].map(([k, l]) =>
-      el("button", { type: "button", class: kind === k ? "on" : null, onclick: () => go(nav(k, periodOf(k, viewing.ym))) }, l)));
+  const seg = reportsSeg(kind);
 
   // This month at a glance (moved here from the old Dashboard): bills due, then savings goals. Shown
   // while the period on screen includes this month; browsing back in time hides them.

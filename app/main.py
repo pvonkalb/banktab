@@ -1408,25 +1408,26 @@ def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
     Also the total bank at the end of each month in the range."""
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
-    rows = conn.execute(
-        """SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added,
-                  sum(moved) AS moved, sum(to_fund) AS to_fund FROM (
-             SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added, 0 AS moved, 0 AS to_fund
-               FROM month_budgets WHERE ym BETWEEN ?1 AND ?2
-             UNION ALL
-             SELECT ym, category_id, 0,
-                    sum(CASE WHEN kind='spend' THEN amount_cents ELSE 0 END),
-                    -sum(CASE WHEN kind='add' THEN amount_cents ELSE 0 END),
-                    -sum(CASE WHEN kind='move' THEN amount_cents ELSE 0 END),
-                    sum(CASE WHEN kind='spend' AND fund=1 THEN amount_cents ELSE 0 END)
-               FROM transactions WHERE ym BETWEEN ?1 AND ?2 AND kind IN ('spend','add','move')
-               GROUP BY ym, category_id)
-           GROUP BY ym, category_id ORDER BY ym""", (start, end)).fetchall()
+    rows = core.report_rows(conn, start, end)
     intents = conn.execute(
         """SELECT COALESCE(intent, '') AS intent, sum(amount_cents) AS spent, count(*) AS n FROM transactions
            WHERE ym BETWEEN ? AND ? AND kind='spend' GROUP BY 1""", (start, end)).fetchall()
     bank = [{"ym": ym, "bank": cents} for ym, cents in core.bank_history(conn) if start <= ym <= end]
-    return {"rows": [dict(r) for r in rows], "intents": [dict(r) for r in intents], "bank": bank}
+    return {"rows": rows, "intents": [dict(r) for r in intents], "bank": bank}
+
+
+@app.get("/api/budget-check")
+def budget_check(months: int = 12, user=Depends(current_user), conn=Depends(db)):
+    """Reports → Budget check: each category's average budget against its average spending over the
+    last `months` finished months, with a suggested budget where it's clearly off (core.budget_vs_actual).
+    Read-only; using a suggestion goes through PATCH /api/categories like Settings does."""
+    months = max(1, min(120, months))
+    rng = core.budget_check_range(conn, months)
+    if rng is None:
+        return {"start": None, "end": None, "months": months, "counted": 0, "categories": []}
+    start, end = rng
+    return {"start": start, "end": end, "months": months, "counted": core.months_between(start, end) + 1,
+            "categories": core.budget_vs_actual(conn, start, end)}
 
 
 # ---------------------------------------------------------------- settings: categories, bills, income

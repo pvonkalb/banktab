@@ -803,3 +803,107 @@ def delete_entry(conn, tx_id: int) -> None:
         conn.execute("DELETE FROM transactions WHERE move_id=?", (row["move_id"],))
     else:
         conn.execute("DELETE FROM transactions WHERE id=?", (tx_id,))
+
+
+# ---------------------------------------------------------------- reports: budget vs actual
+
+UNCATEGORIZED = "Uncategorized"   # old sheet rows that never counted toward an envelope (left out of Reports)
+
+
+def report_rows(conn, start: str, end: str) -> list[dict]:
+    """Per month and category, months start..end: the month's budget, purchases ('spend'), money added
+    ('add', positive = in), money moved ('move', positive = in), and the part of spent that went to the
+    emergency fund. The numbers behind Reports, Budget check and the AI connector."""
+    rows = conn.execute(
+        """SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added,
+                  sum(moved) AS moved, sum(to_fund) AS to_fund FROM (
+             SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added, 0 AS moved, 0 AS to_fund
+               FROM month_budgets WHERE ym BETWEEN ?1 AND ?2
+             UNION ALL
+             SELECT ym, category_id, 0,
+                    sum(CASE WHEN kind='spend' THEN amount_cents ELSE 0 END),
+                    -sum(CASE WHEN kind='add' THEN amount_cents ELSE 0 END),
+                    -sum(CASE WHEN kind='move' THEN amount_cents ELSE 0 END),
+                    sum(CASE WHEN kind='spend' AND fund=1 THEN amount_cents ELSE 0 END)
+               FROM transactions WHERE ym BETWEEN ?1 AND ?2 AND kind IN ('spend','add','move')
+               GROUP BY ym, category_id)
+           GROUP BY ym, category_id ORDER BY ym""", (start, end)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _avg(total: int, n: int) -> int:
+    """total / n to the nearest cent, halves away from zero (so the same on every machine)."""
+    q, r = divmod(abs(total) * 2 + n, 2 * n)
+    return q if total >= 0 else -q
+
+
+SUGGEST_MIN_CENTS = 1000      # off by at least $10 a month...
+SUGGEST_MIN_SHARE = 0.10      # ...and at least 10% of the budget...
+SUGGEST_MIN_MONTHS = 3        # ...over at least 3 months, the same way in most of them
+SUGGEST_STEP = 500            # suggestions are rounded up to the next $5
+
+
+def budget_check_range(conn, months: int, today: dt.date | None = None, include_current: bool = False,
+                       end: str | None = None) -> tuple[str, str] | None:
+    """The last `months` months ending with the last finished one (or `end`), clipped to the months the
+    budget has. None if there's nothing to compare yet."""
+    have = [r[0] for r in conn.execute("SELECT ym FROM months ORDER BY ym")]
+    if not have:
+        return None
+    this = ym_of(today or dt.date.today())
+    last = end or (this if include_current else add_months(this, -1))
+    last = min(last, have[-1])
+    start = max(add_months(last, -(months - 1)), have[0])
+    return (start, last) if start <= last else None
+
+
+def budget_vs_actual(conn, start: str, end: str) -> list[dict]:
+    """Each category's budget against what it really spent, month by month, for start..end (cents).
+    A month counts for a category when it had a budget or spending then. The suggestion ("typical
+    month") is the average spent rounded up to the next $5, offered only for spending and bill
+    categories that were off by at least $10 and 10% on average, the same way in most months, over at
+    least 3 months; it's compared with the category's current monthly budget (what Settings would change)."""
+    cats = {r["id"]: dict(r) for r in conn.execute(
+        """SELECT id, name, grp, sort, archived, track, is_investment, budget_from_bills, default_budget_cents
+           FROM categories""")}
+    per: dict[int, list[dict]] = {}
+    for r in report_rows(conn, start, end):
+        c = cats.get(r["category_id"])
+        if c is None or c["name"] == UNCATEGORIZED or not (r["budget"] or r["spent"]):
+            continue
+        per.setdefault(r["category_id"], []).append(r)
+    out = []
+    for cid, rs in per.items():
+        c = cats[cid]
+        n = len(rs)
+        tb, ts = sum(r["budget"] for r in rs), sum(r["spent"] for r in rs)
+        ab, asp = _avg(tb, n), _avg(ts, n)
+        over = sum(r["spent"] > r["budget"] for r in rs)
+        under = sum(r["spent"] < r["budget"] for r in rs)
+        d = {
+            "id": cid, "name": c["name"], "grp": c["grp"], "sort": c["sort"], "archived": c["archived"],
+            "track": c["track"], "is_investment": c["is_investment"], "budget_from_bills": c["budget_from_bills"],
+            "current_budget": c["default_budget_cents"], "months": n,
+            "total_budget": tb, "total_spent": ts, "avg_budget": ab, "avg_spent": asp, "avg_diff": asp - ab,
+            "over": over, "under": under, "exact": n - over - under,
+            "short": sum(r["spent"] > r["budget"] + r["moved"] + r["added"] for r in rs),
+            "biggest": max(({"ym": r["ym"], "spent": r["spent"]} for r in rs), key=lambda x: x["spent"]),
+            "series": [{"ym": r["ym"], "budget": r["budget"], "spent": r["spent"]} for r in rs],
+            "status": "fits", "suggested": None,
+        }
+        diff = d["avg_diff"]
+        if c["archived"]:
+            d["status"] = "retired"
+        elif c["track"] in ("saving", "payback"):
+            d["status"] = c["track"]
+        elif n < SUGGEST_MIN_MONTHS:
+            d["status"] = "few"
+        elif abs(diff) >= SUGGEST_MIN_CENTS and abs(diff) >= SUGGEST_MIN_SHARE * ab \
+                and (over if diff > 0 else under) * 2 > n:
+            sug = -(-asp // SUGGEST_STEP) * SUGGEST_STEP
+            if sug != c["default_budget_cents"]:
+                d["suggested"] = sug
+                d["status"] = "bills" if c["budget_from_bills"] else "suggest"
+        out.append(d)
+    out.sort(key=lambda x: (x["archived"], x["sort"], x["name"]))
+    return out
