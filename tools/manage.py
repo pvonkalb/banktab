@@ -13,6 +13,8 @@
     python tools/manage.py display-key <household id> "<name>"       # read-only key for a wall display
     python tools/manage.py display-keys
     python tools/manage.py revoke-display-key <number from display-keys>
+    python tools/manage.py ai-keys                                   # AI connector keys (made in Settings)
+    python tools/manage.py revoke-ai-key <number from ai-keys>
 
 Data folder: BUDGET_DATA_DIR (default ./data). Passwords are read from a hidden prompt
 (or BUDGET_PASSWORD for scripted setups).
@@ -123,6 +125,14 @@ def main(argv: list[str]) -> None:
     elif cmd == "revoke-display-key" and len(args) == 1:
         n = conn.execute("DELETE FROM display_keys WHERE rowid=?", (int(args[0]),)).rowcount
         print("Revoked" if n else f"No display key {args[0]}")
+    elif cmd == "ai-keys":
+        for r in conn.execute("""SELECT k.id, k.name, k.created_at, k.last_used_at, u.username, h.name AS household
+                                 FROM ai_keys k JOIN users u ON u.id = k.user_id JOIN households h ON h.id = k.household_id
+                                 ORDER BY k.id"""):
+            print(f"{r['id']:4} {r['household']:24} {r['username']:28} {r['name']:24} created {r['created_at']}  last used {r['last_used_at'] or 'never'}")
+    elif cmd == "revoke-ai-key" and len(args) == 1:
+        n = conn.execute("DELETE FROM ai_keys WHERE id=?", (int(args[0]),)).rowcount
+        print("Revoked" if n else f"No AI key {args[0]}")
     elif cmd == "logout-all":
         conn.execute("DELETE FROM sessions")
         print("Everyone signed out")

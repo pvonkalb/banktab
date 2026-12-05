@@ -96,3 +96,27 @@ CREATE TABLE IF NOT EXISTS debug_sessions (
     bytes         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_debug_user ON debug_sessions(user_id);
+
+-- AI connector: read-only keys an AI app (Claude, Codex, Gemini, Open WebUI) uses to look up one
+-- household's budget at /mcp. Made and revoked by the person in Settings → Account. Stored hashed.
+CREATE TABLE IF NOT EXISTS ai_keys (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash    TEXT NOT NULL UNIQUE,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    household_id  INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_ai_keys_user ON ai_keys(user_id);
+
+-- What each key looked up, shown in Settings so it's clear what an AI read. Kept 30 days.
+CREATE TABLE IF NOT EXISTS ai_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_id   INTEGER NOT NULL REFERENCES ai_keys(id) ON DELETE CASCADE,
+    tool     TEXT NOT NULL,
+    summary  TEXT NOT NULL DEFAULT '',
+    ok       INTEGER NOT NULL DEFAULT 1,
+    at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_ai_log_key ON ai_log(key_id, at);

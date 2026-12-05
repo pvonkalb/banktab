@@ -113,6 +113,12 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   those transfers as saved.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
+- **AI connector** (Settings → Account): ask Claude, Codex, Gemini or a local Ollama model about your
+  budget in plain words. Banktab is a read-only [MCP](https://modelcontextprotocol.io) server at `/mcp`:
+  month overviews, entry search with exact totals, category history, reports, budget vs actual, the
+  emergency fund, bills and trackers, all worked out by the same code as the app, so the AI explains
+  numbers instead of calculating them. Keys are per person, shown once, revocable, and every lookup is
+  listed in Settings. Setup for each app is shown when you make a key.
 - **Debug mode** (Settings → Account) for tracking down a problem: while it's on, a bar on every screen
   shows it's recording, and **Something's wrong** leaves a note where it happens. It records screens,
   taps, which fields changed and what each save sent and got back, plus errors. Off by default, one
@@ -212,6 +218,11 @@ Built to be exposed to the internet by someone who isn't a security expert:
 - **Strict Content-Security-Policy**, HSTS, COOP/CORP, Permissions-Policy. No third-party
   scripts, fonts, analytics or trackers.
 - CSV exports are **safe to open in Excel** (formula injection neutralized).
+- **AI connector keys** are read-only and scoped to one household: no tool can write, and tests check the
+  database is byte-for-byte unchanged after every tool. Keys are stored hashed, limited to 5 per person,
+  rate-limited (60 lookups a minute; wrong keys are throttled per IP), only accepted in the
+  `Authorization` header, and refused from web pages (Origin check). No emails, usernames or login data
+  are ever returned.
 - **Debug mode** only records when a person turns it on for themselves. Password, two-step and
   recovery fields are blanked in the browser and again on the server; login and password requests
   never record what was sent. Sessions are visible only to their owner, size-capped, kept in
@@ -250,6 +261,7 @@ python tools/manage.py display-key 1 "Kitchen screen"       # read-only key for 
 python tools/manage.py display-keys | revoke-display-key 3
 python tools/backup.py                                      # one-off backup of everything
 python tools/debug.py list | show [id] [--full]             # read debug mode sessions as a timeline
+python tools/manage.py ai-keys | revoke-ai-key 3            # AI connector keys (people make their own in Settings)
 python tools/demo.py --data demo-data                       # made-up demo household
 ```
 

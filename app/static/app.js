@@ -736,6 +736,8 @@ function renderPrivacy() {
         "Each household's budget is kept in its own separate file, so households can't see each other's data."),
       p("Only if you turn on Debug mode (Settings → Account): the screens you open, what you tap and what each save sends, kept on this server for 7 days to help fix a problem, then deleted. ",
         "It never records passwords or codes, turns itself off after an hour, and isn't in backups."),
+      p("Only if you make an AI connector key (Settings → Account): an AI app you connect can read your household's budget, never change it, and each lookup is listed in Settings for 30 days. ",
+        "With a cloud AI (Claude, Codex, Gemini), what it looks up is sent to that company to answer you; with a local one (Ollama) it stays on your network."),
       el("h2", {}, "Who can see it"),
       p("Everyone in your household, and the person who runs the server. They can technically open the files, the same as anyone hosting a website, ",
         "and only do so to fix problems or restore a backup."),
@@ -3259,6 +3261,7 @@ function settingsAccount(body) {
       el("div.row2", {}, el("div.field", {}, el("label", {}, "Current"), cur), el("div.field", {}, el("label", {}, "New (10+ characters)"), nw)),
       el("div.actions", {}, el("button.btn.primary", { type: "submit" }, "Change password"))),
     twofaCard(),
+    aiCard(),
     debugCard(),
     el("div.card.pad.form", { style: "max-width:520px" },
       el("div.actions", {},
@@ -3274,6 +3277,112 @@ function settingsAccount(body) {
       el("a", { href: "https://www.gnu.org/licenses/agpl-3.0.html", target: "_blank", rel: "noopener noreferrer" }, "AGPL-3.0"),
       CONFIG.source ? [" · ", el("a", { href: CONFIG.source, target: "_blank", rel: "noopener noreferrer" }, "Source code")] : "");
   });
+}
+
+// ------------------------------------------------------------------ AI connector (settings)
+// Read-only keys for AI apps (Claude Code, the Claude desktop app, Codex, Gemini CLI, Open WebUI + Ollama).
+// The app talks to Banktab's /mcp; every number comes from Banktab's own maths. See app/ai.py.
+const AI_TOOLS = [
+  ["Month overview", "Left to assign, bank, and each category's budget, spent, left and bank for a month"],
+  ["Search entries", "By words, category, month range, kind or amount, with exact totals; up to 200 at a time"],
+  ["Category history", "One category month by month: budget, spent, bank"],
+  ["Report", "Any range of months: spent by category and group, saved and invested"],
+  ["Budget vs actual", "Average spending against the budget per category, and how often it went over"],
+  ["Emergency fund", "The balance, transfers since, and months covered"],
+  ["Bills and trackers", "What's due this month, and tracker totals by year"],
+];
+function aiSetups(url, key) {
+  return [
+    ["Claude Code", "In a terminal:", `claude mcp add --transport http --scope user banktab ${url} --header "Authorization: Bearer ${key}"`],
+    ["Claude desktop app", "Settings → Developer → Edit config. Add this inside \"mcpServers\" (it needs Node.js), save, and restart the app:",
+      `"banktab": {\n  "command": "npx",\n  "args": ["-y", "mcp-remote", "${url}", "--header", "Authorization:\${BANKTAB_AUTH}"],\n  "env": { "BANKTAB_AUTH": "Bearer ${key}" }\n}`],
+    ["Codex", "Add to ~/.codex/config.toml, and set the environment variable BANKTAB_AI_KEY to the key:",
+      `[mcp_servers.banktab]\nurl = "${url}"\nbearer_token_env_var = "BANKTAB_AI_KEY"`],
+    ["Gemini CLI", "Add inside \"mcpServers\" in ~/.gemini/settings.json:",
+      `"banktab": {\n  "httpUrl": "${url}",\n  "headers": { "Authorization": "Bearer ${key}" }\n}`],
+    ["Open WebUI + Ollama", "Admin settings → External tools → add a connection of type MCP (Streamable HTTP), with Bearer auth. Pick a model that's good with tools (8B or larger). Everything stays on your network.",
+      `URL:  ${url}\nAuth: Bearer\nKey:  ${key}`],
+  ];
+}
+const copyBtn = (text, label = "Copy") => el("button.btn.sm", { type: "button", onclick: async () => {
+  try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Couldn't copy; select the text instead", true); }
+} }, label);
+
+function aiCard() {
+  const card = el("div.card.pad.form", { style: "max-width:520px;margin-bottom:14px" }, el("h2.card-title", {}, "AI connector"), el("p.faint.small", {}, "Loading…"));
+  api("GET", "/api/ai-keys").then((d) => {
+    const head = el("h2.card-title", {}, "AI connector ",
+      el("span.pill", { class: d.keys.length ? "open" : null }, d.keys.length ? `${d.keys.length} key${d.keys.length === 1 ? "" : "s"}` : "Off"));
+    const what = el("details.ai-what", {}, el("summary", {}, "What the AI can look up"),
+      el("ul.ai-tools", {}, AI_TOOLS.map(([n, t]) => el("li", {}, el("b", {}, n), el("span.muted", {}, t)))),
+      el("p.small.faint", { style: "margin:6px 0 0" }, "Never: passwords, emails, login details, or anything from another household. Each lookup is listed below the keys."));
+    const create = el("button.btn", { type: "button", class: d.keys.length ? null : "primary", onclick: () => aiCreateDialog(d) },
+      d.keys.length ? "Create another key" : "Create a key");
+    const when = (s) => s ? utcDate(s).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never";
+    const keys = d.keys.map((k) => el("div.dbg-sess", {},
+      el("div", {}, el("b", {}, k.name),
+        el("div.small.faint", {}, `Made ${utcDate(k.created_at).toLocaleDateString([], { month: "short", day: "numeric" })} · last used ${when(k.last_used_at)} · ${k.week} lookup${k.week === 1 ? "" : "s"} this week`)),
+      el("button.btn.sm.danger", { type: "button", onclick: () => confirmBox(`Revoke “${k.name}”?`, "The AI app using it stops getting answers straight away. Its lookups are removed from the list below.", "Revoke",
+        async () => { await api("DELETE", `/api/ai-keys/${k.id}`); toast("Revoked"); render(); }, true) }, "Revoke")));
+    card.replaceChildren(head,
+      el("p.muted", { style: "margin:0" }, "Ask an AI assistant about your budget in plain words, like “Which categories did we go over most this year?” Banktab works out every number with the same maths as the app, and the AI explains it."),
+      el("ul.small.muted", { style: "margin:4px 0 0;padding-left:18px" },
+        el("li", {}, el("b", {}, "Read-only."), " The AI can look, never add, change or delete anything."),
+        el("li", {}, "Works with Claude Code, the Claude desktop app, Codex, Gemini CLI, and Ollama through Open WebUI, on devices that can reach Banktab (home Wi-Fi or Tailscale). Not the Claude phone app or claude.ai, which connect from Anthropic's servers."),
+        el("li", {}, el("b", {}, "Where your data goes:"), " with Claude, Codex or Gemini, what the AI looks up is sent to that company to answer you. With Ollama it stays at home."),
+        el("li", {}, "Use it on its own: don't give the same AI chat tools that send things elsewhere (email, web posts), so nothing it reads gets passed on.")),
+      what, ...(keys.length ? [el("div", {}, keys)] : []),
+      d.keys.length < d.max_keys ? el("div.actions", {}, create) : el("p.small.faint", { style: "margin:0" }, `That's the most keys (${d.max_keys}). Revoke one to make another.`));
+    if (d.activity.length) {
+      const log = el("div.card.pad.form", { style: "max-width:520px;margin-bottom:14px" },
+        el("h2.card-title", {}, "What the AI looked up"),
+        el("p.small.faint", { style: "margin:0" }, `Every lookup by your keys, newest first, kept ${d.log_days} days.`),
+        el("ul.ai-log", {}, d.activity.map((a) => el("li", {},
+          el("span.faint.num", {}, when(a.at)),
+          el("span", {}, el("b", {}, a.key_name), ` · ${a.tool.replace(/_/g, " ")}`, a.summary ? `: ${a.summary}` : "",
+            a.ok ? "" : el("span.warn-text", {}, " (couldn't answer)"))))));
+      card.after(log);
+    }
+  }).catch((x) => card.replaceChildren(el("h2.card-title", {}, "AI connector"), el("p.err", {}, x.message)));
+  return card;
+}
+
+function aiCreateDialog(d) {
+  const name = el("input.input", { maxlength: 60, value: "Claude Code", "aria-label": "Key name", required: true });
+  const body = el("div", {});
+  const close = modal("New AI key", body, { onClose: () => render() });
+  body.append(el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      let k;
+      try { k = await api("POST", "/api/ai-keys", { name: name.value }); } catch (x) { return toast(x.message, true); }
+      showKey(k);
+    },
+  },
+    el("p.muted", { style: "margin:0" }, "Name it after where you'll use it, so you know which to revoke later."),
+    el("div.field", {}, el("label", {}, "Name"), name),
+    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), el("button.btn.primary", { type: "submit" }, "Create key"))));
+  name.select();
+
+  function showKey(k) {
+    const setups = aiSetups(k.url, k.key);
+    const pane = el("div", {});
+    const tabs = el("div.seg.ai-tabs", {}, setups.map(([label], i) => el("button", { type: "button", class: i ? null : "on", onclick: (e) => pick(i, e.currentTarget) }, label)));
+    function pick(i, btn) {
+      tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+      const [, how, code] = setups[i];
+      pane.replaceChildren(el("p.small.muted", { style: "margin:6px 0 4px" }, how), el("pre.ai-pre", {}, code), el("div.actions", {}, copyBtn(code, "Copy setup")));
+    }
+    body.replaceChildren(el("div.form.ai-form", {},
+      el("p.muted", { style: "margin:0" }, `Key for ${k.name}. Copy it now: it won't be shown again. If it's lost, revoke it and make a new one.`),
+      el("code.ai-key", { "data-secret": "1" }, k.key),
+      el("div.actions", {}, copyBtn(k.key, "Copy key")),
+      el("p.small.warn-text", { style: "margin:0" }, "Treat it like a password: anyone with it on your network can read your budget. Keep it out of shared files and chats."),
+      el("p.small.muted", { style: "margin:4px 0 0" }, "Then add Banktab to your AI app:"),
+      tabs, pane,
+      el("div.actions", {}, el("button.btn.primary", { type: "button", onclick: () => close() }, "Done"))));
+    pick(0, tabs.querySelector("button"));
+  }
 }
 
 // ------------------------------------------------------------------ two-step login (settings)

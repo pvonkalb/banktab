@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
-from . import accounts, core, totp
+from . import accounts, ai, core, totp
 from .accounts import check_password, hash_password, sha
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +128,7 @@ def _start_backups() -> None:
                         accounts.backup_all(DATA_DIR, dest, BACKUP_KEEP)
                 with _lock:
                     _debug_cleanup(_acct)
+                    _ai_cleanup(_acct)
             except Exception:
                 accounts.log.exception("Automatic backup failed")
             time.sleep(3600)
@@ -280,7 +281,7 @@ async def security_headers(request: Request, call_next):
     resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     if _https(request):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or request.url.path == "/mcp":
         resp.headers["Cache-Control"] = "no-store"
     elif request.url.path.startswith("/static/"):
         # Always revalidate (cheap 304 via ETag) so a normal refresh picks up new versions of the app.
@@ -2040,6 +2041,153 @@ def import_commit(body: ImportCommit, request: Request, user=Depends(current_use
                                  description=r.description, date=r.date, user_id=user["id"], source="csv")
             conn.execute("UPDATE transactions SET posted_date=date WHERE id=?", (tid,))
         return once.done({"added": len([r for r in body.rows if r.amount_cents])})
+
+
+# ---------------------------------------------------------------- AI connector (MCP)
+
+# Read-only access for AI apps to one household's budget: see app/ai.py for the tools. A key is
+# made by a person in Settings → Account and only ever reads their own household.
+AI_MAX_KEYS = 5
+AI_CALLS_PER_MIN = 60
+AI_LOG_DAYS = 30
+AI_MAX_REQUEST = 64 * 1024
+
+
+def _ai_cleanup(conn) -> None:
+    conn.execute("DELETE FROM ai_log WHERE at < datetime('now', ?)", (f"-{AI_LOG_DAYS} days",))
+
+
+def _mcp_url(request: Request) -> str:
+    return (BASE_URL or str(request.base_url).rstrip("/")) + "/mcp"
+
+
+def _rpc(id_, result=None, error=None, status=200):
+    body = {"jsonrpc": "2.0", "id": id_}
+    body.update({"error": error} if error else {"result": result})
+    return JSONResponse(body, status_code=status)
+
+
+@app.api_route("/mcp", methods=["GET", "DELETE", "PUT", "PATCH"])
+def mcp_other():
+    """Only POST: this server is stateless and never streams, so there's no session to open or close."""
+    return JSONResponse({"detail": "Use POST"}, status_code=405, headers={"Allow": "POST"})
+
+
+@app.post("/mcp")
+async def mcp(request: Request):
+    ip = _ip(request)
+    # A web page can't use this: browsers send Origin, and only Banktab's own is accepted (no DNS rebinding).
+    origin = request.headers.get("origin")
+    if origin and origin.rstrip("/") not in {str(request.base_url).rstrip("/"), BASE_URL}:
+        return JSONResponse({"detail": "Not allowed from a web page"}, status_code=403)
+    if int(request.headers.get("content-length") or 0) > AI_MAX_REQUEST:
+        return JSONResponse({"detail": "Too big"}, status_code=413)
+    raw = await request.body()
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_mcp_locked, request, ip, raw)
+
+
+def _mcp_locked(request: Request, ip: str, raw: bytes):
+    with _lock:   # one request at a time, like every other endpoint (see _locked)
+        return _mcp_handle(request, ip, raw)
+
+
+def _mcp_handle(request: Request, ip: str, raw: bytes):
+    if _limited(f"ai:{ip}", 20, 300):
+        return JSONResponse({"detail": "Too many tries with a wrong key. Wait a few minutes."}, status_code=429)
+    auth = request.headers.get("authorization", "")
+    key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    conn = acct(None)
+    row = conn.execute("SELECT id, user_id, household_id, name FROM ai_keys WHERE token_hash=?", (sha(key),)).fetchone() if key else None
+    if row is None:
+        _hit(f"ai:{ip}")
+        return JSONResponse({"detail": "An AI connector key is needed (Settings → Account → AI connector)."},
+                            status_code=401, headers={"WWW-Authenticate": 'Bearer realm="Banktab"'})
+    if _limited(f"aikey:{row['id']}", AI_CALLS_PER_MIN, 60):
+        return JSONResponse({"detail": "Too many lookups this minute. Try again shortly."}, status_code=429)
+    try:
+        msg = json.loads(raw or b"null")
+    except ValueError:
+        return _rpc(None, error={"code": -32700, "message": "Parse error"}, status=400)
+    if isinstance(msg, list):
+        return _rpc(None, error={"code": -32600, "message": "Batches aren't supported; send one message at a time."}, status=400)
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+        return _rpc(None, error={"code": -32600, "message": "Invalid request"}, status=400)
+    if "id" not in msg or "method" not in msg:          # a notification or a response: nothing to answer
+        return Response(status_code=202)
+    id_, method, params = msg["id"], msg["method"], msg.get("params") or {}
+    if not isinstance(params, dict):
+        return _rpc(id_, error={"code": -32602, "message": "params must be an object"})
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        return _rpc(id_, {"protocolVersion": asked if asked in ai.PROTOCOL_VERSIONS else ai.PROTOCOL_VERSIONS[0],
+                          "capabilities": {"tools": {"listChanged": False}},
+                          "serverInfo": ai.SERVER_INFO, "instructions": ai.INSTRUCTIONS})
+    if method == "ping":
+        return _rpc(id_, {})
+    if method == "tools/list":
+        return _rpc(id_, {"tools": ai.tool_list()})
+    if method != "tools/call":
+        return _rpc(id_, error={"code": -32601, "message": f"Method not found: {method}"})
+    name, args = params.get("name"), params.get("arguments") or {}
+    _hit(f"aikey:{row['id']}")
+    user = conn.execute(USER_SQL + " WHERE u.id=?", (row["user_id"],)).fetchone()
+    if user is None or user["household_id"] != row["household_id"]:   # moved household: the key no longer applies
+        return JSONResponse({"detail": "This key is no longer valid."}, status_code=401)
+    ctx = ai.Ctx(household_conn(row["household_id"]), dict(user))
+    try:
+        result, err = ai.call(ctx, str(name), args)
+    except Exception:
+        accounts.log.exception("AI tool %s failed", name)
+        result, err = None, "Banktab hit an error looking that up."
+    conn.execute("UPDATE ai_keys SET last_used_at=datetime('now') WHERE id=?", (row["id"],))
+    conn.execute("INSERT INTO ai_log(key_id, tool, summary, ok) VALUES (?,?,?,?)",
+                 (row["id"], str(name)[:60], ai.summarize(str(name), args if isinstance(args, dict) else {}), int(err is None)))
+    if err is not None:
+        return _rpc(id_, ai.error_content(err))
+    return _rpc(id_, ai.result_content(result))
+
+
+class AIKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+def _ai_keys_out(conn, user) -> list[dict]:
+    rows = conn.execute(
+        """SELECT k.id, k.name, k.created_at, k.last_used_at,
+                  (SELECT count(*) FROM ai_log l WHERE l.key_id = k.id AND l.at >= datetime('now', '-7 days')) AS week
+           FROM ai_keys k WHERE k.user_id=? ORDER BY k.id""", (user["id"],)).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/ai-keys")
+def ai_keys(request: Request, user=Depends(current_user), conn=Depends(acct)):
+    _ai_cleanup(conn)
+    activity = conn.execute(
+        """SELECT l.at, l.tool, l.summary, l.ok, k.name AS key_name FROM ai_log l JOIN ai_keys k ON k.id = l.key_id
+           WHERE k.user_id=? ORDER BY l.id DESC LIMIT 100""", (user["id"],)).fetchall()
+    return {"keys": _ai_keys_out(conn, user), "activity": [dict(r) for r in activity], "url": _mcp_url(request),
+            "max_keys": AI_MAX_KEYS, "log_days": AI_LOG_DAYS}
+
+
+@app.post("/api/ai-keys")
+def ai_key_create(body: AIKeyIn, request: Request, user=Depends(current_user), conn=Depends(acct)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Give the key a name, like the app you'll use it in")
+    if conn.execute("SELECT count(*) FROM ai_keys WHERE user_id=?", (user["id"],)).fetchone()[0] >= AI_MAX_KEYS:
+        raise HTTPException(400, f"You can have up to {AI_MAX_KEYS} keys. Revoke one you no longer use first.")
+    key = "btai_" + secrets.token_urlsafe(24)
+    kid = conn.execute("INSERT INTO ai_keys(token_hash, user_id, household_id, name) VALUES (?,?,?,?)",
+                       (sha(key), user["id"], user["household_id"], name)).lastrowid
+    return {"id": kid, "name": name, "key": key, "url": _mcp_url(request)}
+
+
+@app.delete("/api/ai-keys/{kid}")
+def ai_key_revoke(kid: int, user=Depends(current_user), conn=Depends(acct)):
+    if not conn.execute("DELETE FROM ai_keys WHERE id=? AND user_id=?", (kid, user["id"])).rowcount:
+        raise HTTPException(404, "That key isn't there any more.")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- debug mode
