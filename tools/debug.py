@@ -166,9 +166,11 @@ def cmd_show(conn, sid: str | None, full: bool, raw: bool) -> None:
     start, end = utc(r["started_at"]), utc(r["ended_at"] or r["ends_at"])
     if events:
         end = min(end, max(x[0] for x in rows) + dt.timedelta(minutes=1))
+    # Steps stay in the order they were saved (the browser's and server's clocks can differ by a
+    # moment); each server error goes in after the last step that happened before it.
     for when, text in journal(start, end):
-        rows.append((when, 10**9, "SERVER", text))
-    rows.sort(key=lambda x: (x[0], x[1]))
+        at = next((j for j, x in enumerate(rows) if x[0] > when), len(rows))
+        rows.insert(at, (when, -1, "SERVER", text))
     print(f"Debug session {r['id']} · {r['username']} · {r['device']}")
     print(f"{start.astimezone(tz):%a %b %d %Y %I:%M %p} to {end.astimezone(tz):%I:%M %p} ({tz}) · "
           f"{r['steps']} steps · {r['notes']} note{'' if r['notes'] == 1 else 's'}{' · still on' if r['ended_at'] is None and utc(r['ends_at']) > dt.datetime.now(dt.timezone.utc) else ''}\n")
