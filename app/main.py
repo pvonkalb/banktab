@@ -1299,6 +1299,7 @@ class BatchRow(BaseModel):
     amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)   # + = spending, - = money added (like the sheet)
     description: str = Field("", max_length=200)
     date: str | None = Field(None, max_length=10)
+    notes: str = Field("", max_length=1000)
 
 
 class BatchIn(BaseModel):
@@ -1319,7 +1320,7 @@ def create_batch(body: BatchIn, request: Request, user=Depends(current_user), co
             try:
                 ids.append(core.add_entry(conn, ym=core.valid_ym(r.ym), category_id=r.category_id,
                                           amount_cents=abs(r.amount_cents), kind="spend" if r.amount_cents > 0 else "add",
-                                          description=r.description, date=r.date, user_id=user["id"]))
+                                          description=r.description, notes=r.notes, date=r.date, user_id=user["id"]))
             except core.BudgetError as e:
                 raise core.BudgetError(f"Row {i}: {e}")
         return once.done({"ids": ids})

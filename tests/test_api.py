@@ -989,3 +989,24 @@ def test_offline_copy_matches_the_page():
     page = set(re.findall(r"/static/[\w.]+\?v=\d+", (static / "index.html").read_text(encoding="utf-8")))
     shell = set(re.findall(r"/static/[\w.]+\?v=\d+", (static / "sw.js").read_text(encoding="utf-8")))
     assert page and page == shell, (page ^ shell)
+
+
+def test_batch_rows_keep_notes(client):
+    """Add several: each row can carry notes; a row without them still works; too long is refused (all or nothing)."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    r = client.post("/api/entries/batch", headers=H, json={"rows": [
+        {"ym": ym, "category_id": 1, "amount_cents": 1234, "description": "Costco", "notes": "split with Sam"},
+        {"ym": ym, "category_id": 1, "amount_cents": -500, "description": "Refund"},
+        {"ym": ym, "category_id": 2, "amount_cents": 250, "description": "Coffee", "notes": "  trailing spaces  "}]})
+    assert r.status_code == 200
+    got = {e["id"]: e for e in client.get(f"/api/transactions?ym={ym}").json()}
+    a, b, c = (got[i] for i in r.json()["ids"])
+    assert (a["notes"], a["kind"], b["notes"], b["kind"], c["notes"]) == ("split with Sam", "spend", "", "add", "trailing spaces")
+    n = len(got)
+    bad = client.post("/api/entries/batch", headers=H, json={"rows": [
+        {"ym": ym, "category_id": 1, "amount_cents": 100, "notes": "ok"},
+        {"ym": ym, "category_id": 1, "amount_cents": 100, "notes": "x" * 1001}]})
+    assert bad.status_code == 422 and len(client.get(f"/api/transactions?ym={ym}").json()) == n
+    assert client.post("/api/entries/batch", headers=H, json={"rows": [
+        {"ym": ym, "category_id": 1, "amount_cents": 100, "notes": "x" * 1000}]}).status_code == 200

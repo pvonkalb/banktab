@@ -381,11 +381,13 @@ main.setup h1 { margin: 0 0 6px; font-size: 26px; }
 /* ---------- add several (batch grid) */
 table.batch td { padding: 4px 6px; vertical-align: top; }
 table.batch th { padding: 8px 6px; }
-table.batch td:first-child { width: 40%; }
+table.batch td:first-child { width: 30%; }
 table.batch .input { min-height: 36px; padding: 6px 8px; }
 table.batch td:nth-child(2) { width: 120px; }
 table.batch td:nth-child(3) { width: 190px; }
 table.batch td:nth-child(4) { width: 160px; }
+/* Notes take what's left; on a phone they sit under the description instead (see renderBatch) */
+table.batch td:first-child .batch-notes { margin-top: 4px; }
 table.batch td:last-child { width: 40px; }
 table.batch .icon-btn { width: 32px; height: 32px; color: var(--ink-3); }
 table.batch tr.bad td { background: var(--bad-soft); }

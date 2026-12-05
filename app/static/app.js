@@ -2492,7 +2492,9 @@ async function renderBatch(params) {
   const cats = S.categories.filter((c) => !c.archived);
   const sug = await getSuggestions();
   const byDesc = new Map(sug.map((s) => [s.description.toLowerCase(), s.category_id]));
-  const COLS = ["desc", "amount", "cat", "date"];
+  const COLS = ["desc", "amount", "cat", "date", "notes"];
+  // On a phone the Date and Notes columns don't fit; notes move under the description instead.
+  const phone = matchMedia("(max-width: 700px)");
 
   const month = el("select.input", { "aria-label": "Counts toward", style: "width:auto" }, opens.map((m) => el("option", { value: m }, ymLabel(m))));
   month.value = opens.includes(params.get("ym")) ? params.get("ym") : latestOpen();
@@ -2508,6 +2510,8 @@ async function renderBatch(params) {
     r.amount = el("input.input.num", { inputmode: "decimal", placeholder: rows.length ? "" : "12.34", "aria-label": "Amount" });
     r.cat = el("select.input", { "aria-label": "Category" }, el("option", { value: "" }, ""), cats.map((c) => el("option", { value: c.id }, c.name)));
     r.date = el("input.input", { type: "date", "aria-label": "Date (optional)" });
+    r.notes = el("input.input.batch-notes", { maxlength: 1000, "aria-label": "Notes (optional)" });
+    r.first = !rows.length;
     r.note = el("div.small.batch-note", {});
     r.catAuto = true;
     r.desc.addEventListener("input", () => {
@@ -2519,17 +2523,28 @@ async function renderBatch(params) {
     r.amount.addEventListener("input", () => { grow(); updateTotal(); recheck(r); });
     r.date.addEventListener("change", () => recheck(r));
     const del = el("button.icon-btn", { type: "button", "aria-label": "Remove row", tabindex: "-1", onclick: () => {
-      if (rows.length === 1) { r.desc.value = r.amount.value = r.date.value = ""; r.cat.value = ""; return; }
+      if (rows.length === 1) { r.desc.value = r.amount.value = r.date.value = r.notes.value = ""; r.cat.value = ""; return; }
       rows.splice(rows.indexOf(r), 1); r.tr.remove(); updateTotal();
     } }, "×");
-    r.tr = el("tr", {}, el("td", {}, r.desc, r.note), el("td", {}, r.amount), el("td", {}, r.cat), el("td.opt", {}, r.date), el("td", {}, del));
+    r.descTd = el("td", {}, r.desc, r.note); r.notesTd = el("td.opt", {});
+    r.tr = el("tr", {}, r.descTd, el("td", {}, r.amount), el("td", {}, r.cat), el("td.opt", {}, r.date), r.notesTd, el("td", {}, del));
+    placeNotes(r);
+    r.notes.addEventListener("input", () => grow());
     for (const k of COLS) r[k].addEventListener("keydown", (e) => keyNav(e, r, k));
     r[COLS[0]].addEventListener("paste", (e) => pasteInto(e, r, "desc"));
     r.amount.addEventListener("paste", (e) => pasteInto(e, r, "amount"));
+    r.notes.addEventListener("paste", (e) => pasteInto(e, r, "notes"));
     rows.push(r); fill(body, r.tr);
     return r;
   }
-  const filled = (r) => r.desc.value.trim() || r.amount.value.trim();
+  const filled = (r) => r.desc.value.trim() || r.amount.value.trim() || r.notes.value.trim();
+  // On a phone the notes box sits under the description, so every row's box says what it is.
+  function placeNotes(r) {
+    (phone.matches ? r.descTd : r.notesTd).append(r.notes);
+    r.notes.placeholder = phone.matches ? "Notes (optional)" : r.first ? "e.g. split with Sam" : "";
+  }
+  const onPhone = () => { if (!body.isConnected) return phone.removeEventListener("change", onPhone); rows.forEach(placeNotes); };
+  phone.addEventListener("change", onPhone);
   // Always keep a few empty rows at the bottom.
   function grow() { while (rows.slice(-3).some(filled) || rows.length < 6) makeRow(); }
 
@@ -2556,7 +2571,7 @@ async function renderBatch(params) {
       const start = COLS.indexOf(k);
       cells.forEach((v, j) => {
         const col = COLS[start + j];
-        if (col === "desc" || col === "amount") { rows[i][col].value = v.trim(); rows[i][col].dispatchEvent(new Event("input")); }
+        if (col === "desc" || col === "amount" || col === "notes") { rows[i][col].value = v.trim(); rows[i][col].dispatchEvent(new Event("input")); }
       });
       i++;
     }
@@ -2609,7 +2624,7 @@ async function renderBatch(params) {
       if (why) { problems.push({ r, i, why }); r.tr.classList.add("bad"); return; }
       const d = r.date.value || null;
       const ym = d && opens.includes(d.slice(0, 7)) ? d.slice(0, 7) : month.value;
-      ready.push({ r, row: { ym, category_id: +r.cat.value, amount_cents: cents, description: r.desc.value.trim(), date: d } });
+      ready.push({ r, row: { ym, category_id: +r.cat.value, amount_cents: cents, description: r.desc.value.trim(), date: d, notes: r.notes.value.trim() } });
     });
     if (problems.length) {
       const p = problems[0];
@@ -2650,7 +2665,7 @@ async function renderBatch(params) {
       el("span.small.faint", {}, "(rows with a date in another open month go there)")),
     list,
     el("div.card.table-wrap", {}, el("table.t.batch", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Description"), el("th", {}, "Amount"), el("th", {}, "Category"), el("th.opt", {}, "Date (optional)"), el("th", {}))),
+      el("thead", {}, el("tr", {}, el("th", {}, "Description"), el("th", {}, "Amount"), el("th", {}, "Category"), el("th.opt", {}, "Date (optional)"), el("th.opt", {}, "Notes (optional)"), el("th", {}))),
       body)),
     el("div.actions.batch-foot", {}, el("span", {}, status, total), saveBtn)));
   const draft = takeDraft();
@@ -2659,12 +2674,13 @@ async function renderBatch(params) {
     draft.rows.forEach((d, i) => {
       while (rows.length <= i) makeRow();
       Object.assign(rows[i].desc, { value: d.desc }); rows[i].amount.value = d.amount; rows[i].cat.value = d.cat; rows[i].date.value = d.date;
+      rows[i].notes.value = d.notes || "";
       rows[i].catAuto = false;
     });
     grow();
     $app.querySelector("table.batch")?.closest(".card").before(draftBanner());
   }
-  draftSaver = () => ({ ym: month.value, rows: rows.filter(filled).map((r) => ({ desc: r.desc.value, amount: r.amount.value, cat: r.cat.value, date: r.date.value })) });
+  draftSaver = () => ({ ym: month.value, rows: rows.filter(filled).map((r) => ({ desc: r.desc.value, amount: r.amount.value, cat: r.cat.value, date: r.date.value, notes: r.notes.value })) });
   updateTotal();
   rows[0].desc.focus();
 }
