@@ -472,8 +472,14 @@ function shell(active, ...content) {
   const moreBtn = el("button.more-btn", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
     class: ["trackers", "fund", "settings"].includes(active) ? "on" : null, onclick: () => setMenu(menu.hidden) },
     icon("more"), el("span", {}, "More"));
+  const toTop = (e) => {
+    const a = e.target.closest("a[href]");
+    if (!a) return;
+    if (location.hash === a.getAttribute("href")) { e.preventDefault(); setMenu(false); window.scrollTo(0, 0); }
+    else toTopNext = true;
+  };
   return el("div.shell", {},
-    el("nav.nav", { "aria-label": "Main" },
+    el("nav.nav", { "aria-label": "Main", onclick: toTop },
       el("a.brand", { href: "#/bank", "aria-label": "Banktab home" },
         logo(),
         el("span", {}, el("b", {}, S.household.name), el("small", {}, "Banktab"))),
@@ -1686,6 +1692,7 @@ function closeMonthDialog(ym) {
 // ------------------------------------------------------------------ category view
 
 async function renderCategory(id, ym) {
+  if (!/^\d{4}-\d{2}$/.test(ym || "")) { await loadState(); return go(`#/cat/${id}/${S.summary.ym}`); }   // no month in the link: use this one
   await loadState(ym);
   const c = S.summary.categories.find((x) => x.id === id);
   if (!c) { toast("That category isn't in this month (it may have been retired)", true); return go(`#/month/${S.summary.ym}`); }
@@ -2696,7 +2703,7 @@ async function renderBudgetCheck(params) {
     el("tbody", {}, order.map((g) => [
       el("tr.bc-g", {}, el("td", { colspan: 6 }, el("span", { "aria-hidden": "true" }, `${GROUP_GLYPH[g] || "■"} `), g)),
       groups[g].map((c) => el("tr.bc-r", { tabindex: 0, role: "link", "aria-label": `${c.name}: open its page`,
-        onclick: () => go(`#/cat/${c.id}`), onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) go(`#/cat/${c.id}`); } },
+        onclick: () => go(`#/cat/${c.id}/${d.end}`), onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) go(`#/cat/${c.id}/${d.end}`); } },
         el("td.bc-name", {}, c.name),
         el("td.r.bc-b", {}, moneyEl(c.avg_budget)), el("td.r.bc-s", {}, moneyEl(c.avg_spent)), el("td.r.bc-d", {}, diffEl(c.avg_diff)),
         el("td.bc-sum", {}, `${money(c.avg_budget)} budget · ${money(c.avg_spent)} avg spent`),
@@ -3859,7 +3866,21 @@ async function renderStatement() {
 
 // ------------------------------------------------------------------ router
 
+// A new screen starts at the top; redrawing the same one (after a save, switching Reports tabs, coming
+// back to the app) keeps your place. Tapping a menu link always goes to the top.
+let lastScreen = null, toTopNext = false;
 async function render() {
+  const screen = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0]) || "bank";
+  const toTop = toTopNext || screen !== lastScreen;
+  toTopNext = false;
+  await renderRoute();
+  const now = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0]) || "bank";
+  if (now !== screen) return;   // it sent us elsewhere; that render handles the scroll
+  lastScreen = screen;
+  if (toTop) window.scrollTo(0, 0);
+}
+
+async function renderRoute() {
   draftSaver = null;
   dbg.log("screen", { hash: location.hash || "#/bank" });
   const raw = location.hash.replace(/^#/, "") || "/bank";
