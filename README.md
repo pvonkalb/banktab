@@ -72,7 +72,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 **Entering spending**
 - **Quick add** with autocomplete: type "costco" and the category fills itself in. The categories you've
   used most lately come first, and amounts of $10,000 or more ask before saving (extra zeros happen).
-- **Add several**: a spreadsheet-style grid for catching up on a week of card statements.
+- **Add several**: a spreadsheet-style grid for catching up on a week of card statements. A blank date means today when adding to the current month.
   <kbd>Enter</kbd> moves down a column, so you can type all the places, then all the prices.
 - **Check a statement** (Month page): the weekly routine in one screen. Pick your card's CSV (US Bank,
   Capital One and most banks) and Banktab sorts it into *not logged yet* (categories guessed, ready to add),

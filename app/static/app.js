@@ -2538,6 +2538,10 @@ async function renderBatch(params) {
     return r;
   }
   const filled = (r) => r.desc.value.trim() || r.amount.value.trim() || r.notes.value.trim();
+  // A blank date means today when adding to this month (like adding one entry). For a catch-up
+  // into an earlier month today's date would be wrong, so it stays undated.
+  const isThisMonth = () => month.value === todayISO().slice(0, 7);
+  const dateOf = (r) => r.date.value || (isThisMonth() ? todayISO() : null);
   // On a phone the notes box sits under the description, so every row's box says what it is.
   function placeNotes(r) {
     (phone.matches ? r.descTd : r.notesTd).append(r.notes);
@@ -2597,11 +2601,11 @@ async function renderBatch(params) {
       if (!ask.length) return;
       try {
         const res = await api("POST", "/api/import/check", { rows: ask.map((q) => ({
-          date: q.x.date.value || `${month.value}-15`, description: q.x.desc.value, amount_cents: q.cents })) });
+          date: dateOf(q.x) || `${month.value}-15`, description: q.x.desc.value, amount_cents: q.cents })) });
         ask.forEach((q, i) => {
           const d = res[i].duplicate_of;
           // Without a date, only flag an undated or same-month match (the ±4 day window is a guess).
-          const hit = d && (q.x.date.value || d.ym === month.value);
+          const hit = d && (dateOf(q.x) || d.ym === month.value);
           q.x.note.replaceChildren(hit ? el("span.warn-text", {}, `already logged? “${d.description || "no description"}”${d.date ? " on " + dateLabel(d.date) : ""}`) : "");
         });
       } catch { /* hints only */ }
@@ -2622,7 +2626,7 @@ async function renderBatch(params) {
         : Math.abs(cents) > MAX_CENTS ? `can be at most ${money(MAX_CENTS)}`
         : !r.cat.value ? "needs a category" : null;
       if (why) { problems.push({ r, i, why }); r.tr.classList.add("bad"); return; }
-      const d = r.date.value || null;
+      const d = dateOf(r);
       const ym = d && opens.includes(d.slice(0, 7)) ? d.slice(0, 7) : month.value;
       ready.push({ r, row: { ym, category_id: +r.cat.value, amount_cents: cents, description: r.desc.value.trim(), date: d, notes: r.notes.value.trim() } });
     });
@@ -2656,13 +2660,18 @@ async function renderBatch(params) {
   }
 
   makeRow(); grow();
+  const dateHint = el("span.small.faint", {});
+  const showDateHint = () => {
+    dateHint.textContent = `(rows with a date in another open month go there; a blank date ${isThisMonth() ? "means today" : `stays blank, since ${ymLabel(month.value)} isn't this month`})`;
+  };
+  month.addEventListener("change", () => { showDateHint(); rows.filter(filled).forEach(recheck); });
+  showDateHint();
   const saveBtn = el("button.btn.primary", { type: "button", onclick: (e) => save(e.target) }, "Add all");
   $app.replaceChildren(shell("add",
     topBar("Add several", () => (history.length > 1 ? history.back() : go("#/month")), el("a.btn.sm", { href: "#/add" }, "Just one")),
     el("p.muted", { style: "margin-top:0" }, "Type all the places, then all the prices: ", el("kbd", {}, "Enter"), " moves down a column, ",
       el("kbd", {}, "Tab"), " moves across. A minus amount adds money to a category. You can also paste a list."),
-    el("div.actions", { style: "margin-bottom:10px;align-items:center" }, el("label.small.muted", {}, "Counts toward "), month,
-      el("span.small.faint", {}, "(rows with a date in another open month go there)")),
+    el("div.actions", { style: "margin-bottom:10px;align-items:center" }, el("label.small.muted", {}, "Counts toward "), month, dateHint),
     list,
     el("div.card.table-wrap", {}, el("table.t.batch", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Description"), el("th", {}, "Amount"), el("th", {}, "Category"), el("th.opt", {}, "Date (optional)"), el("th.opt", {}, "Notes (optional)"), el("th", {}))),
