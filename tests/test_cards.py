@@ -55,6 +55,12 @@ def test_import_and_summary_by_hand(client):
     assert top[0]["grocer_label"] is True and top[1]["grocer_label"] is False
     assert (top[0]["lost_cents"], top[0]["used_rate"], top[0]["best_rate"], top[0]["best_card_id"]) == (50, 1, 2, v)
     assert {c["name"]: (c["spent"], c["earned"]) for c in d["cards"]} == {"Savor": (16500, 395), "Venture X": (4000, 80)}
+    # Right card: Walmart (Savor) and Chipotle (Venture X) weren't; King Soopers, Amazon and 3 coffees were.
+    # Dollars are purchases only (the refund isn't counted): 100 + 30 + 15 right of 215.
+    assert d["right"] == {"purchases": 5, "of_purchases": 7, "cents": 14500, "of_cents": 21500}
+    assert {c["name"]: (c["right_purchases"], c["purchases"]) for c in d["cards"]} == {"Savor": (4, 5), "Venture X": (1, 2)}
+    assert {c["name"]: (c["right_cents"], c["bought"]) for c in d["categories"]} == {
+        "Grocery": (10000, 10000), "Merchandise": (3000, 8000), "Dining": (1500, 3500)}
 
     every = client.get("/api/cards/summary?months=0").json()
     assert every["start"] == "2025-01-15" and every["spent"] == 120500

@@ -936,3 +936,9 @@ table.cd-cats td { padding: 9px 6px; border-bottom: 1px solid var(--line); verti
   .cd-assign-row { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 380px) { .cd-rate { grid-template-columns: minmax(0, 1fr) 92px 40px; } }
+.cd-on { font-weight: 400; color: var(--ink-2); }
+.cd-bycard { margin-bottom: 14px; }
+.cd-bc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cd-bc-row:last-child { border-bottom: 0; }
+.cd-bc-row .num { font-weight: 700; }
+.cd-bc-row .small { grid-column: 1 / -1; }

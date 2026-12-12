@@ -180,13 +180,17 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
     cats: dict[str, dict] = {}
     spent_card = defaultdict(int)
     earned_card = defaultdict(float)
+    # "Right card": purchases (not refunds) on a card that pays at least as much as the best one there.
+    right = {"purchases": 0, "of_purchases": 0, "cents": 0, "of_cents": 0}
+    right_card = defaultdict(lambda: [0, 0])     # card id -> [right purchases, purchases]
     earned = 0.0
     misses = []
     for t in txns:
         cat = t["bank_category"] or UNCATEGORIZED
         card = cards[t["card_id"]]
         best = best_for(cat)
-        c = cats.setdefault(cat.lower(), {"name": cat, "spent": 0, "by_card": defaultdict(int), "missed": 0.0, "purchases": 0})
+        c = cats.setdefault(cat.lower(), {"name": cat, "spent": 0, "by_card": defaultdict(int), "missed": 0.0, "purchases": 0,
+                                          "bought": 0, "right_cents": 0})
         c["spent"] += t["amount_cents"]
         c["by_card"][card["id"]] += t["amount_cents"]
         c["purchases"] += t["amount_cents"] > 0
@@ -195,6 +199,16 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
         b = t["amount_cents"] * _value(best, cat) / 100
         earned += e
         earned_card[card["id"]] += e
+        if t["amount_cents"] > 0:
+            ok = b - e <= 1e-9
+            c["bought"] += t["amount_cents"]
+            c["right_cents"] += t["amount_cents"] if ok else 0
+            right["of_purchases"] += 1
+            right["of_cents"] += t["amount_cents"]
+            right["purchases"] += ok
+            right["cents"] += t["amount_cents"] if ok else 0
+            right_card[card["id"]][0] += ok
+            right_card[card["id"]][1] += 1
         if t["amount_cents"] > 0 and b - e > 1e-9:
             c["missed"] += b - e
             grocer = (not GROCERY_CAT.search(cat) and GROCER.search(t["description"] or "")
@@ -212,7 +226,7 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
         out_cats.append({"name": c["name"], "spent": c["spent"], "purchases": c["purchases"],
                          "by_card": {str(k): v for k, v in c["by_card"].items()},
                          "best_card_id": best["id"], "best_rate": _rate_in_units(best, c["name"]),
-                         "missed": round(c["missed"])})
+                         "missed": round(c["missed"]), "bought": c["bought"], "right_cents": c["right_cents"]})
 
     # "Use this card for": bonus lines first, then the card with the best everyday rate for the rest.
     everyday = max(order, key=lambda c: (c["base_rate"] if c["unit"] == "cash" else c["base_rate"] * c["point_cents"], -order.index(c)))
@@ -228,7 +242,9 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
 
     return {"start": start, "end": last, "months": months, "purchases": sum(1 for t in txns if t["amount_cents"] > 0),
             "cards": [{**{k: v for k, v in c.items() if k != "rates"}, "spent": spent_card[c["id"]],
-                       "earned": round(earned_card[c["id"]])} for c in order],
+                       "earned": round(earned_card[c["id"]]), "right_purchases": right_card[c["id"]][0],
+                       "purchases": right_card[c["id"]][1]} for c in order],
+            "right": right,
             # Missed counts purchases only (a refund on the "wrong" card isn't a loss), so best = earned + missed.
             "spent": sum(t["amount_cents"] for t in txns), "earned": round(earned), "best": round(earned + missed),
             "missed": round(missed), "categories": out_cats, "cheat": cheat,

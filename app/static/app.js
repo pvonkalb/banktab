@@ -2878,17 +2878,21 @@ async function cardsSpend(body, data, params) {
   const nudge = stat("Left on the table", d.missed, d.misses.count ? `${d.misses.count.toLocaleString()} purchase${d.misses.count === 1 ? "" : "s"} on the lower-paying card` : "every purchase was on the best card",
     "What you'd have earned extra by using the best card for every purchase, at the rates on Your cards.");
   if (d.missed > 0) nudge.classList.add("stat-nudge");
+  const pct = (a, b) => b > 0 ? `${Math.round(a / b * 100)}%` : "—";
+  const [rh, rtip] = statHead("Right card", "How many purchases went on a card that pays the most for its category (a tie counts as right), and the share of purchase dollars. Refunds aren't counted.");
+  const rightTile = el("div.card.stat", {}, rh, el("div.value", {}, el("span.num", {}, pct(d.right.purchases, d.right.of_purchases))),
+    el("div.small.faint", {}, `${d.right.purchases.toLocaleString()} of ${d.right.of_purchases.toLocaleString()} purchases · ${pct(d.right.cents, d.right.of_cents)} of the dollars`), rtip);
   const stats = el("div.stats", {},
     stat("Spent on cards", d.spent, "purchases less refunds", "Every purchase in these months, less refunds. Card payments, interest and fees aren't counted."),
-    stat("Rewards earned", d.earned, "estimated", "Each purchase times the rate you entered for its card and the bank's category. Points count at the value per point you set."),
-    stat("Best card every time", d.best, "same purchases", "The same purchases, each on whichever card pays the most for its category."),
+    stat("Rewards earned", d.earned, `estimated · ${money(d.best)} with the best card every time`, "Each purchase times the rate you entered for its card and the bank's category. Points count at the value per point you set. The best-card figure is the same purchases, each on whichever card pays the most for its category."),
+    rightTile,
     nudge);
 
   const total = Math.max(1, d.spent);
   const missEl = (c) => c.missed > 0 ? el("span.neg.num", {}, money(c.missed)) : el("span.faint", {}, "—");
   const table = el("table.cd-cats", {},
     el("thead", {}, el("tr", {}, el("th", {}, "Category (the bank's label)"), el("th.r", {}, "Spent"), el("th.r.cd-pct", {}, "Share"),
-      el("th", {}, "Which card"), el("th", {}, "Best card"), el("th.r", {}, "Missed"))),
+      el("th", {}, "Which card"), el("th", {}, "Best card · share on it"), el("th.r", {}, "Missed"))),
     el("tbody", {}, d.categories.map((c) => {
       const best = byId[c.best_card_id];
       return el("tr", {},
@@ -2899,6 +2903,7 @@ async function cardsSpend(body, data, params) {
           cards.map((k) => c.by_card[k.id] > 0 ? el("i", { class: cardKey(cards, k.id), style: `width:${c.by_card[k.id] / Math.max(1, c.spent) * 100}%`,
             title: `${k.name}: ${money(c.by_card[k.id])}` }) : null))),
         el("td.cd-best", {}, cardDot(cards, best.id), el("b", {}, `${best.name} ${rateText(best, c.best_rate)}`),
+          el("span.cd-on", {}, ` · ${pct(c.right_cents, c.bought)} on it`),
           c.missed > 0 ? el("span.cd-mob", {}, " · missed ", el("span.neg.num", {}, money(c.missed))) : null),
         el("td.r.cd-missed", {}, missEl(c)));
     })));
@@ -2913,6 +2918,12 @@ async function cardsSpend(body, data, params) {
         el("b", {}, cardDot(cards, k.id), `${k.name} ${rateText(k, l.rate)}`)];
     })));
 
+  const byCard = el("div.card.pad.cd-bycard", {}, el("h2.card-title", {}, "By card"),
+    el("p.small.faint", { style: "margin:4px 0 6px" }, "How often each card was the right one for what it bought."),
+    cards.filter((k) => k.purchases || k.spent).map((k) => el("div.cd-bc-row", {},
+      el("b", {}, cardDot(cards, k.id), k.name),
+      el("span.num", {}, pct(k.right_purchases, k.purchases)),
+      el("span.small.faint", {}, `right for ${k.right_purchases.toLocaleString()} of ${k.purchases.toLocaleString()} purchases · spent ${money(k.spent)} · earned ${money(k.earned)}`))));
   const missRow = (m) => {
     const used = byId[m.card_id], best = byId[m.best_card_id];
     return el("div.cd-miss", {},
@@ -2936,7 +2947,7 @@ async function cardsSpend(body, data, params) {
   body.replaceChildren(intro, range, stats,
     el("div.rep-grid.two", {},
       el("div.card.cd-card", {}, table, legend),
-      el("div", {}, cheat, misses)),
+      el("div", {}, cheat, byCard, misses)),
     el("p.small.faint", { style: "max-width:720px" },
       "Rewards are estimates: each purchase times the rate on Your cards for its card and the bank's category label. ",
       "The bank decides the real rate from the store's merchant code, which the label usually follows but not always. ",
