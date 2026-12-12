@@ -2836,11 +2836,6 @@ const CARD_RANGES = [[6, "6 months"], [12, "12 months"], [24, "24 months"], [0, 
 // Labels Capital One uses in its exports; anything already imported is offered too.
 const BANK_CATS = ["Dining", "Grocery", "Entertainment", "Merchandise", "Gas/Automotive", "Airfare", "Lodging", "Car Rental",
   "Other Travel", "Health Care", "Phone/Cable", "Internet", "Insurance", "Professional Services", "Other Services", "Other"];
-const CARD_PRESETS = [
-  ["Capital One Savor", { name: "Savor", unit: "cash", base_rate: 1, point_cents: 1,
-    rates: [["Dining", 3], ["Grocery", 3], ["Entertainment", 3]] }],
-  ["Capital One Venture X", { name: "Venture X", unit: "points", base_rate: 2, point_cents: 1, rates: [] }],
-];
 const cardKey = (cards, id) => `ck${Math.max(0, cards.findIndex((c) => c.id === id)) % 4}`;
 const cardDot = (cards, id) => el("i.cdot", { class: cardKey(cards, id), "aria-hidden": "true" });
 const rateText = (card, rate) => card.unit === "cash" ? `${+rate.toFixed(2)}%` : `${+rate.toFixed(2)}x`;
@@ -3077,14 +3072,12 @@ function cardsSetup(body, data) {
   const seen = [...new Set([...data.bank_categories, ...BANK_CATS])];
   const list = el("datalist", { id: "cd-cats" }, seen.map((c) => el("option", { value: c })));
   const forms = el("div.cd-forms", {}, data.cards.map((c) => cardForm(c, data)));
-  const add = el("div.card.pad.cd-add", {}, el("h2.card-title", {}, "Add a card"),
-    el("p.small.faint", { style: "margin:4px 0 10px" }, "Start from one of these and check it against your card's current terms (they change), or start blank."),
-    el("div.chips", {}, CARD_PRESETS.map(([label, p]) => el("button.chip", { type: "button", onclick: () => newForm(p) }, label)),
-      el("button.chip", { type: "button", onclick: () => newForm({ name: "", unit: "cash", base_rate: 1, point_cents: 1, rates: [] }) }, "Blank")));
-  const newForm = (p) => {
-    const f = cardForm({ id: null, last4: [], purchases: 0, ...p, rates: p.rates.map(([k, v]) => ({ bank_category: k, rate: v })) }, data);
-    forms.append(f); f.querySelector("input").focus();
-  };
+  const add = el("div.card.pad.cd-add", {},
+    el("button.btn.primary", { type: "button", onclick: () => {
+      const f = cardForm({ id: null, name: "", last4: [], unit: "cash", base_rate: 1, point_cents: 1, rates: [], purchases: 0 }, data);
+      forms.append(f); f.querySelector("input").focus();
+    } }, "+ Add a card"),
+    el("p.small.faint", { style: "margin:8px 0 0" }, "Copy the rates from your card's current terms: what it pays on everything, and each bonus category with its rate."));
   body.replaceChildren(list,
     el("p.muted.cd-intro", {}, "Each card and what it pays. Bonus categories use the bank's own labels, as they appear in its export."),
     forms, add);
