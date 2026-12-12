@@ -50,6 +50,7 @@ def store_name(description: str) -> str:
             return name
     s = s.split("*")[0]
     s = re.sub(r"#\s*\S*", " ", s)                       # "#0675", "# 12"
+    s = re.sub(r"(?<![\w&-])[a-z]{1,2}-\d{2,}(?![\w&-])", " ", s, flags=re.I)   # "T-1918"
     s = re.sub(r"(?<![\w&-])\d[\d-]{2,}(?![\w&-])", " ", s)   # store and phone numbers (not the 7 in 7-Eleven)
     s = re.sub(r"\s\d+\s*$", " ", s)                      # a short store number at the end
     s = _FILLER.sub(" ", s)

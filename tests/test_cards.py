@@ -176,3 +176,4 @@ def test_store_names():
     assert n("SQ *BLUE BOTTLE COFFEE") == "Blue Bottle Coffee" and n("TST* LOCAL TAQUERIA") == "Local Taqueria"
     assert n("7-ELEVEN 3321") == "7-Eleven" and n("KUM&GO #0451") == "Kum&Go" and n("IN-N-OUT BURGER 123") == "In-N-Out Burger"
     assert n("KING OF THE HILL 55") == "King of the Hill" and n("") == "(no description)"
+    assert n("TARGET T-1918") == "Target" and n("TARGET 00012") == "Target"
