@@ -106,6 +106,11 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   it went by group, then one table with every category's spent, what it had (budget plus money moved in
   or added), how much of that it used, and last period's spending with the change. Every number is on
   screen; nothing hides behind a hover.
+- **Cards** (under More): import a year of credit card exports (any number of CSVs, any of your cards;
+  overlapping downloads and card payments are skipped), enter what each card pays per bank category, and
+  see spending by the bank's category, which card pays most for each, a "use this card for" list, and the
+  purchases that went on the lower-paying card, such as a grocery store the bank labels Merchandise.
+  Rewards are estimates from your rates. Kept apart from the budget: nothing here changes an entry.
 - **Budget check** (on Reports): each category's average budget against what it really spent over the
   last 6, 12 or 24 finished months, a dot per month for over or under, and a suggested "typical month"
   when a budget is clearly too high or too low (off by 10%, or small but steady in 3 of every 4

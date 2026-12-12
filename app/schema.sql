@@ -125,3 +125,38 @@ CREATE TABLE IF NOT EXISTS request_log (
     response   TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Cards page: credit card exports imported for a rewards analysis. Kept apart from the budget:
+-- nothing here changes a category, month or entry.
+CREATE TABLE IF NOT EXISTS cards (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    last4        TEXT NOT NULL DEFAULT '',     -- comma-separated, e.g. '4821,9912' (each person's card on one account)
+    unit         TEXT NOT NULL DEFAULT 'cash' CHECK (unit IN ('cash', 'points')),
+    base_rate    REAL NOT NULL DEFAULT 1,      -- % back (cash) or points per dollar, outside the bonus categories
+    point_cents  REAL NOT NULL DEFAULT 1,      -- what one point/mile is worth, in cents (points cards)
+    sort         INTEGER NOT NULL DEFAULT 0
+);
+
+-- A bonus rate for one of the bank's category labels ('Dining', 'Grocery'...), matched without case.
+CREATE TABLE IF NOT EXISTS card_rates (
+    card_id        INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    bank_category  TEXT NOT NULL COLLATE NOCASE,
+    rate           REAL NOT NULL,
+    PRIMARY KEY (card_id, bank_category)
+);
+
+-- One purchase (+) or refund (-) from a card export. dup_n numbers identical rows within an export
+-- (two $5.00 coffees on the same day stay two), so importing an overlapping export skips what's already here.
+CREATE TABLE IF NOT EXISTS card_txns (
+    id             INTEGER PRIMARY KEY,
+    card_id        INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    date           TEXT NOT NULL,
+    description    TEXT NOT NULL DEFAULT '',
+    bank_category  TEXT NOT NULL DEFAULT '',
+    amount_cents   INTEGER NOT NULL,
+    dup_n          INTEGER NOT NULL DEFAULT 1,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (card_id, date, description, amount_cents, dup_n)
+);
+CREATE INDEX IF NOT EXISTS ix_card_txns_date ON card_txns(date);

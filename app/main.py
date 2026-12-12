@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
-from . import accounts, ai, core, totp
+from . import accounts, ai, cards, core, totp
 from .accounts import check_password, hash_password, sha
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1429,6 +1429,83 @@ def budget_check(months: int = 12, user=Depends(current_user), conn=Depends(db))
     start, end = rng
     return {"start": start, "end": end, "months": months, "counted": core.months_between(start, end) + 1,
             "categories": core.budget_vs_actual(conn, start, end)}
+
+
+# ---------------------------------------------------------------- cards: rewards analysis of card exports
+
+class CardRate(BaseModel):   # ranges are checked in cards.save_card, which says so in plain words
+    bank_category: str = Field(max_length=60)
+    rate: float
+
+
+class CardIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    last4: str = Field("", max_length=60)
+    unit: Literal["cash", "points"] = "cash"
+    base_rate: float = 1
+    point_cents: float = 1
+    rates: list[CardRate] = Field(default_factory=list, max_length=40)
+
+
+def _card_args(body: CardIn) -> dict:
+    return {**body.model_dump(exclude={"rates"}), "rates": [(r.bank_category, r.rate) for r in body.rates]}
+
+
+@app.get("/api/cards")
+def get_cards(user=Depends(current_user), conn=Depends(db)):
+    return cards.list_cards(conn)
+
+
+@app.post("/api/cards")
+def add_card(body: CardIn, user=Depends(current_user), conn=Depends(db)):
+    with core.tx(conn):
+        return {"id": cards.save_card(conn, None, **_card_args(body))}
+
+
+@app.put("/api/cards/{card_id}")
+def put_card(card_id: int, body: CardIn, user=Depends(current_user), conn=Depends(db)):
+    with core.tx(conn):
+        cards.save_card(conn, card_id, **_card_args(body))
+    return {"ok": True}
+
+
+@app.delete("/api/cards/{card_id}")
+def delete_card(card_id: int, purchases_only: bool = False, user=Depends(current_user), conn=Depends(db)):
+    """The card and its imported purchases, or with purchases_only just the purchases (to import again)."""
+    with core.tx(conn):
+        if not conn.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone():
+            raise HTTPException(404, "That card doesn't exist")
+        n = conn.execute("DELETE FROM card_txns WHERE card_id=?", (card_id,)).rowcount
+        if not purchases_only:
+            conn.execute("DELETE FROM cards WHERE id=?", (card_id,))
+    return {"deleted_purchases": n}
+
+
+class CardRow(BaseModel):
+    card_id: int
+    date: str = Field(max_length=10)
+    description: str = Field("", max_length=200)
+    bank_category: str = Field("", max_length=60)
+    amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)
+    src: int = Field(0, ge=0, le=1000)   # which file it came from (repeats are numbered within a file)
+
+
+class CardImportIn(BaseModel):
+    rows: list[CardRow] = Field(min_length=1, max_length=5000)
+
+
+@app.post("/api/cards/import")
+def import_card_rows(body: CardImportIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+    """Purchases from card exports. All or nothing; payments, fees and rows already here are skipped."""
+    with _Once(request, conn) as once:
+        if once.cached is not None:
+            return once.cached
+        return once.done(cards.import_rows(conn, [r.model_dump() for r in body.rows]))
+
+
+@app.get("/api/cards/summary")
+def cards_summary(months: int = 12, user=Depends(current_user), conn=Depends(db)):
+    return cards.summary(conn, months if months in (0, 3, 6, 12, 24) else 12)
 
 
 # ---------------------------------------------------------------- settings: categories, bills, income
