@@ -34,6 +34,33 @@ GROCER = re.compile(r"\b(walmart|wal-mart|wm supercenter|target|costco|sam'?s cl
 GROCERY_CAT = re.compile(r"grocer", re.I)
 
 
+# Store names: one name per store however the bank prints it ("COSTCO WHSE #0675" and "COSTCO WHSE #1030"
+# are both Costco). Payment-processor prefixes, store numbers and a few filler words come off.
+_PROCESSOR = re.compile(r"^(sq|tst|sp|py|dd|pp|paypal|square|toast|clover)\s*\*\s*", re.I)
+_FILLER = re.compile(r"\b(whse|wholesale|supercenter|superctr|super center|store|stores|inc|llc|corp|mktpl|mktp|marketplace|us|usa)\b", re.I)
+_ALIASES = [(re.compile(r"^(amzn|amazon)\b", re.I), "Amazon"), (re.compile(r"^(wm|wal-?mart)\b", re.I), "Walmart")]
+_SMALL = {"of", "and", "the", "at", "on", "for", "to", "in"}
+
+
+def store_name(description: str) -> str:
+    s = " ".join((description or "").split())
+    s = _PROCESSOR.sub("", s)
+    for pat, name in _ALIASES:
+        if pat.search(s):
+            return name
+    s = s.split("*")[0]
+    s = re.sub(r"#\s*\S*", " ", s)                       # "#0675", "# 12"
+    s = re.sub(r"(?<![\w&-])\d[\d-]{2,}(?![\w&-])", " ", s)   # store and phone numbers (not the 7 in 7-Eleven)
+    s = re.sub(r"\s\d+\s*$", " ", s)                      # a short store number at the end
+    s = _FILLER.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip(" -.,'&/")
+    if not s:
+        return (description or "").strip()[:60] or "(no description)"
+    words = s.lower().split(" ")
+    cap = lambda w: re.sub(r"(^|[&/-])([a-z])", lambda m: m.group(1) + m.group(2).upper(), w)
+    return " ".join(w if i and w in _SMALL else cap(w) for i, w in enumerate(words))[:60]
+
+
 def clean_last4(text: str) -> str:
     """'4821, 9912' -> '4821,9912'. Each must be 4 digits."""
     parts = [p.strip() for p in re.split(r"[,\s]+", text or "") if p.strip()]
@@ -160,7 +187,8 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
     last = conn.execute("SELECT max(date) FROM card_txns").fetchone()[0]
     empty = {"start": None, "end": None, "months": months, "cards": list(cards.values()), "purchases": 0,
              "spent": 0, "earned": 0, "best": 0, "missed": 0, "categories": [], "cheat": [],
-             "misses": {"count": 0, "total": 0, "top": []}}
+             "misses": {"count": 0, "total": 0, "list": []}, "stores": [], "monthly": [],
+             "right": {"purchases": 0, "of_purchases": 0, "cents": 0, "of_cents": 0}}
     if not cards or not last:
         return empty
     end = dt.date.fromisoformat(last)
@@ -183,6 +211,8 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
     # "Right card": purchases (not refunds) on a card that pays at least as much as the best one there.
     right = {"purchases": 0, "of_purchases": 0, "cents": 0, "of_cents": 0}
     right_card = defaultdict(lambda: [0, 0])     # card id -> [right purchases, purchases]
+    monthly = defaultdict(lambda: [0, 0])        # 'YYYY-MM' -> [right purchases, purchases]
+    stores: dict[str, dict] = {}
     earned = 0.0
     misses = []
     for t in txns:
@@ -190,7 +220,7 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
         card = cards[t["card_id"]]
         best = best_for(cat)
         c = cats.setdefault(cat.lower(), {"name": cat, "spent": 0, "by_card": defaultdict(int), "missed": 0.0, "purchases": 0,
-                                          "bought": 0, "right_cents": 0})
+                                          "bought": 0, "right_cents": 0, "wrong": 0})
         c["spent"] += t["amount_cents"]
         c["by_card"][card["id"]] += t["amount_cents"]
         c["purchases"] += t["amount_cents"] > 0
@@ -209,11 +239,20 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
             right["cents"] += t["amount_cents"] if ok else 0
             right_card[card["id"]][0] += ok
             right_card[card["id"]][1] += 1
+            c["wrong"] += not ok
+            monthly[t["date"][:7]][0] += ok
+            monthly[t["date"][:7]][1] += 1
+            name = store_name(t["description"])
+            st = stores.setdefault(name.lower(), {"store": name, "spent": 0, "purchases": 0, "right": 0, "by_cat": defaultdict(int)})
+            st["spent"] += t["amount_cents"]
+            st["purchases"] += 1
+            st["right"] += ok
+            st["by_cat"][cat] += t["amount_cents"]
         if t["amount_cents"] > 0 and b - e > 1e-9:
             c["missed"] += b - e
             grocer = (not GROCERY_CAT.search(cat) and GROCER.search(t["description"] or "")
                       and any(GROCERY_CAT.search(k) for x in cards.values() for k in x["rates"]))
-            misses.append({"date": t["date"], "description": t["description"], "bank_category": cat,
+            misses.append({"date": t["date"], "description": t["description"], "store": store_name(t["description"]), "bank_category": cat,
                            "amount_cents": t["amount_cents"], "card_id": card["id"], "best_card_id": best["id"],
                            "used_rate": _rate_in_units(card, cat), "best_rate": _rate_in_units(best, cat),
                            "lost_cents": round(b - e, 2), "grocer_label": bool(grocer)})
@@ -226,7 +265,15 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
         out_cats.append({"name": c["name"], "spent": c["spent"], "purchases": c["purchases"],
                          "by_card": {str(k): v for k, v in c["by_card"].items()},
                          "best_card_id": best["id"], "best_rate": _rate_in_units(best, c["name"]),
-                         "missed": round(c["missed"]), "bought": c["bought"], "right_cents": c["right_cents"]})
+                         "missed": round(c["missed"]), "bought": c["bought"], "right_cents": c["right_cents"], "wrong": c["wrong"]})
+
+    # Where you shop: your biggest stores, the card for each (by the category most of its spending is in).
+    out_stores = []
+    for st in sorted(stores.values(), key=lambda x: -x["spent"])[:12]:
+        cat = max(st["by_cat"].items(), key=lambda kv: kv[1])[0]
+        best = best_for(cat)
+        out_stores.append({"store": st["store"], "spent": st["spent"], "purchases": st["purchases"], "right": st["right"],
+                           "bank_category": cat, "best_card_id": best["id"], "best_rate": _rate_in_units(best, cat)})
 
     # "Use this card for": bonus lines first, then the card with the best everyday rate for the rest.
     everyday = max(order, key=lambda c: (c["base_rate"] if c["unit"] == "cash" else c["base_rate"] * c["point_cents"], -order.index(c)))
@@ -248,4 +295,6 @@ def summary(conn: sqlite3.Connection, months: int = 12) -> dict:
             # Missed counts purchases only (a refund on the "wrong" card isn't a loss), so best = earned + missed.
             "spent": sum(t["amount_cents"] for t in txns), "earned": round(earned), "best": round(earned + missed),
             "missed": round(missed), "categories": out_cats, "cheat": cheat,
-            "misses": {"count": len(misses), "total": round(missed), "top": misses[:100]}}
+            "misses": {"count": len(misses), "total": round(missed), "list": misses[:5000]},
+            "stores": out_stores,
+            "monthly": [{"ym": k, "right": v[0], "purchases": v[1]} for k, v in sorted(monthly.items())]}

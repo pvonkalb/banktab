@@ -50,9 +50,16 @@ def test_import_and_summary_by_hand(client):
     assert (by["Dining"]["best_card_id"], by["Dining"]["best_rate"], by["Dining"]["missed"]) == (s, 3, 20)
     assert d["cheat"] == [{"card_id": s, "rate": 3, "categories": ["Grocery", "Dining"]},
                           {"card_id": v, "rate": 2, "categories": [], "everything_else": True}]
-    top = d["misses"]["top"]
+    top = d["misses"]["list"]
     assert d["misses"]["count"] == 2 and [m["description"] for m in top] == ["WALMART SUPERCENTER #1847", "CHIPOTLE 2291"]
     assert top[0]["grocer_label"] is True and top[1]["grocer_label"] is False
+    assert [m["store"] for m in top] == ["Walmart", "Chipotle"]
+    assert {c["name"]: c["wrong"] for c in d["categories"]} == {"Grocery": 0, "Merchandise": 1, "Dining": 1}
+    # Where you shop: purchases only (Amazon's refund isn't spending at a store), biggest first.
+    assert [(x["store"], x["spent"], x["purchases"], x["right"], x["best_card_id"]) for x in d["stores"]] == [
+        ("King Soopers", 10000, 1, 1, s), ("Walmart", 5000, 1, 0, v), ("Amazon", 3000, 1, 1, v),
+        ("Chipotle", 2000, 1, 0, s), ("Coffee Shop", 1500, 3, 3, s)]
+    assert d["monthly"] == [{"ym": "2026-01", "right": 5, "purchases": 7}]
     assert (top[0]["lost_cents"], top[0]["used_rate"], top[0]["best_rate"], top[0]["best_card_id"]) == (50, 1, 2, v)
     assert {c["name"]: (c["spent"], c["earned"]) for c in d["cards"]} == {"Savor": (16500, 395), "Venture X": (4000, 80)}
     # Right card: Walmart (Savor) and Chipotle (Venture X) weren't; King Soopers, Amazon and 3 coffees were.
@@ -159,3 +166,13 @@ def test_cards_never_touch_the_budget(tmp_path):
     with pytest.raises(BudgetError):
         cards.clean_last4("48a1")
     assert cards.clean_last4(" 4821, 4821 9912 ") == "4821,9912"
+
+
+def test_store_names():
+    n = cards.store_name
+    assert n("COSTCO WHSE #0675") == n("COSTCO WHSE #1030") == "Costco"
+    assert n("WALMART SUPERCENTER #1847") == n("WM SUPERCENTER #12") == "Walmart"
+    assert n("AMAZON MKTPL*2K4T") == n("AMZN Mktp US*1A2B3") == "Amazon"
+    assert n("SQ *BLUE BOTTLE COFFEE") == "Blue Bottle Coffee" and n("TST* LOCAL TAQUERIA") == "Local Taqueria"
+    assert n("7-ELEVEN 3321") == "7-Eleven" and n("KUM&GO #0451") == "Kum&Go" and n("IN-N-OUT BURGER 123") == "In-N-Out Burger"
+    assert n("KING OF THE HILL 55") == "King of the Hill" and n("") == "(no description)"

@@ -942,3 +942,32 @@ table.cd-cats td { padding: 9px 6px; border-bottom: 1px solid var(--line); verti
 .cd-bc-row:last-child { border-bottom: 0; }
 .cd-bc-row .num { font-weight: 700; }
 .cd-bc-row .small { grid-column: 1 / -1; }
+.cd-hero { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; }
+.cd-hero-big { font-size: 19px; font-weight: 700; line-height: 1.3; margin-bottom: 4px; }
+.cd-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.cd-filters .chip { min-height: 36px; font: inherit; font-size: 13px; color: var(--ink); }
+.cd-filters .chip.on { color: var(--accent-ink); }
+select.cd-filter { width: auto; min-height: 36px; padding: 5px 8px; font-size: 14px; }
+.cd-g { border-bottom: 1px solid var(--line); }
+.cd-g:last-child { border-bottom: 0; }
+.cd-g-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; width: 100%; padding: 11px 0; text-align: left;
+  font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.cd-g-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.cd-g-store { font-weight: 700; overflow-wrap: anywhere; }
+.cd-g-sub, .cd-g-next { grid-column: 1 / -1; font-size: 13px; color: var(--ink-2); }
+.cd-g-next { color: var(--ink); }
+.cd-g-next b { white-space: nowrap; }
+.cd-g-items { margin: 0 0 10px 4px; padding-left: 12px; border-left: 3px solid var(--line); }
+.cd-g-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; font-size: 13px; padding: 4px 0; overflow-wrap: anywhere; }
+.cd-where { margin-bottom: 14px; }
+.cd-where-list { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; font-size: 14px; }
+.cd-where-list small { display: block; font-size: 12px; color: var(--ink-3); }
+.cd-where-list b { white-space: nowrap; }
+.cd-trend { display: grid; gap: 4px; align-items: end; height: 120px; margin-top: 8px; }
+.cd-trend div { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; text-align: center; min-width: 0; }
+.cd-trend i { display: block; background: var(--accent); border-radius: 4px 4px 0 0; opacity: .85; }
+.cd-trend em { font-style: normal; font-size: 10px; color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+.cd-trend span { font-size: 11px; color: var(--ink-3); }
+a.cd-wrong { font-size: 13px; }
+@media (max-width: 400px) { .seg.cd-tabs button { font-size: 13px; padding-left: 3px; padding-right: 3px; } .cd-trend { gap: 2px; } .cd-trend.many em { display: none; } }
+@media (max-width: 340px) { .cd-trend em { font-size: 9px; letter-spacing: -.3px; } }

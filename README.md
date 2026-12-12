@@ -108,8 +108,10 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   screen; nothing hides behind a hover.
 - **Cards** (under More): import a year of credit card exports (any number of CSVs, any of your cards;
   overlapping downloads and card payments are skipped), enter what each card pays per bank category, and
-  see spending by the bank's category, which card pays most for each, a "use this card for" list, and the
-  purchases that went on the lower-paying card, such as a grocery store the bank labels Merchandise.
+  see spending by the bank's category and which card pays most for each. It opens on **Wrong card**:
+  purchases on the lower-paying card grouped by store, biggest loss first, with the card to use there next
+  time (and a note when a grocery store is labelled Merchandise), your biggest stores with their card, and
+  the share of purchases on the right card month by month.
   Rewards are estimates from your rates. Kept apart from the budget: nothing here changes an entry.
 - **Budget check** (on Reports): each category's average budget against what it really spent over the
   last 6, 12 or 24 finished months, a dot per month for over or under, and a suggested "typical month"

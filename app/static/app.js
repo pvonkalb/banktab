@@ -2831,7 +2831,7 @@ function setBudgetTo(c) {
 // for it, and purchases that went on the lower-paying card. Kept apart from the budget (nothing here
 // changes a category or entry). The rules live on the server (app/cards.py).
 
-const CARD_TABS = [["spend", "Spending"], ["import", "Import"], ["cards", "Your cards"]];
+const CARD_TABS = [["wrong", "Wrong card"], ["spend", "Spending"], ["import", "Import"], ["cards", "Your cards"]];
 const CARD_RANGES = [[6, "6 months"], [12, "12 months"], [24, "24 months"], [0, "Everything"]];
 // Labels Capital One uses in its exports; anything already imported is offered too.
 const BANK_CATS = ["Dining", "Grocery", "Entertainment", "Merchandise", "Gas/Automotive", "Airfare", "Lodging", "Car Rental",
@@ -2840,20 +2840,22 @@ const cardKey = (cards, id) => `ck${Math.max(0, cards.findIndex((c) => c.id === 
 const cardDot = (cards, id) => el("i.cdot", { class: cardKey(cards, id), "aria-hidden": "true" });
 const rateText = (card, rate) => card.unit === "cash" ? `${+rate.toFixed(2)}%` : `${+rate.toFixed(2)}x`;
 const centsLabel = (c) => money(Math.round(c * 100) / 100);
+const pctText = (a, b) => b > 0 ? `${Math.round(a / b * 100)}%` : "—";
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
 async function renderCards(params) {
   await loadState();
   const data = await api("GET", "/api/cards");
   const asked = params.get("tab");
   const tab = CARD_TABS.some(([k]) => k === asked) ? asked
-    : !data.cards.length ? "cards" : data.cards.some((c) => c.purchases) ? "spend" : "import";
+    : !data.cards.length ? "cards" : data.cards.some((c) => c.purchases) ? "wrong" : "import";
   const seg = el("div.seg.cd-tabs", { "aria-label": "Cards" }, CARD_TABS.map(([k, l]) =>
     el("button", { type: "button", class: k === tab ? "on" : null, "aria-pressed": String(k === tab), onclick: () => go(`#/cards?tab=${k}`) }, l)));
   const body = el("div", {}, el("div.empty", {}, "Loading…"));
   $app.replaceChildren(shell("cards", el("header.top", {}, el("h1", {}, "Cards")), seg, body));
   if (tab === "cards") return cardsSetup(body, data);
   if (tab === "import") return cardsImport(body, data);
-  return cardsSpend(body, data, params);
+  return cardsAnalysis(body, data, params, tab);
 }
 
 function cardsMonths(v) {
@@ -2862,34 +2864,143 @@ function cardsMonths(v) {
   return CARD_RANGES.some(([k]) => k === n) ? n : 12;
 }
 
-async function cardsSpend(body, data, params) {
-  const intro = el("p.muted.cd-intro", {}, "What you spend in each of the bank's categories, which card pays the most for it, and where the other card got used.");
-  if (!data.cards.length) return body.replaceChildren(intro, el("div.empty", {}, "Add your cards first, with what each one pays. ", el("a", { href: "#/cards?tab=cards" }, "Your cards")));
-  if (!data.cards.some((c) => c.purchases)) return body.replaceChildren(intro, el("div.empty", {}, "Import a card export to see your spending. ", el("a", { href: "#/cards?tab=import" }, "Import")));
+async function cardsAnalysis(body, data, params, tab) {
+  if (!data.cards.length) return body.replaceChildren(el("div.empty", {}, "Add your cards first, with what each one pays. ", el("a", { href: "#/cards?tab=cards" }, "Your cards")));
+  if (!data.cards.some((c) => c.purchases)) return body.replaceChildren(el("div.empty", {}, "Import a card export to see your spending. ", el("a", { href: "#/cards?tab=import" }, "Import")));
   const n = cardsMonths(params.get("n"));
   try { localStorage.setItem("banktab.cardMonths", String(n)); } catch { /* fine */ }
   const d = await api("GET", `/api/cards/summary?months=${n}`);
   const cards = d.cards, byId = Object.fromEntries(cards.map((c) => [c.id, c]));
   const chips = el("div.chips", {}, CARD_RANGES.map(([k, l]) =>
-    el("button.chip", { type: "button", class: k === n ? "on" : null, "aria-pressed": String(k === n), onclick: () => go(`#/cards?tab=spend&n=${k}`) }, l)));
+    el("button.chip", { type: "button", class: k === n ? "on" : null, "aria-pressed": String(k === n), onclick: () => go(`#/cards?tab=${tab}&n=${k}`) }, l)));
   const range = el("div.bc-range", {}, chips, el("span.small.faint", {},
-    `${dateLabel(d.start)} – ${dateLabel(d.end)} · ${d.purchases.toLocaleString()} purchases`,
+    `${dateLabel(d.start)} – ${dateLabel(d.end)} · ${plural(d.purchases, "purchase")}`,
     n ? " · counted back from your newest imported purchase" : ""));
-  const nudge = stat("Left on the table", d.missed, d.misses.count ? `${d.misses.count.toLocaleString()} purchase${d.misses.count === 1 ? "" : "s"} on the lower-paying card` : "every purchase was on the best card",
+  const foot = el("p.small.faint", { style: "max-width:720px" },
+    "Rewards are estimates: each purchase times the rate on Your cards for its card and the bank's category label. ",
+    "The bank decides the real rate from the store's merchant code, which the label usually follows but not always. ",
+    "Travel booked through a card's own travel site can earn more, which an export can't show. Nothing here changes your budget.");
+  const ctx = { d, cards, byId, n };
+  body.replaceChildren(range, ...(tab === "spend" ? cardsSpendView(ctx) : cardsWrongView(ctx, params)), foot);
+}
+
+// ---- Wrong card: purchases on the lower-paying card, grouped by store, with the card to use next time
+function cardsWrongView({ d, cards, byId }, params) {
+  const all = d.misses.list;
+  const hero = el("div.cd-hero", {});
+  const groupsOf = (list) => {
+    const g = new Map();
+    for (const m of list) {
+      const k = m.store.toLowerCase();
+      if (!g.has(k)) g.set(k, { store: m.store, items: [], spent: 0, lost: 0, grocer: false, next: new Map() });
+      const x = g.get(k);
+      x.items.push(m); x.spent += m.amount_cents; x.lost += m.lost_cents; x.grocer ||= m.grocer_label;
+      const nk = `${m.best_card_id}|${m.best_rate}`;
+      x.next.set(nk, (x.next.get(nk) || 0) + m.lost_cents);
+    }
+    return [...g.values()].sort((a, b) => b.lost - a.lost);
+  };
+  const everyGroup = groupsOf(all);
+  if (!all.length) hero.append(el("div.cd-hero-big", {}, "Every purchase went on the right card."),
+    el("div.small.muted", {}, "Nothing to fix in these months."));
+  else {
+    const top = everyGroup.slice(0, 3), topLost = top.reduce((a, g) => a + g.lost, 0);
+    hero.append(el("div.cd-hero-big", {}, `${plural(all.length, "purchase")} on the wrong card cost ${centsLabel(d.misses.total)}`),
+      el("div.small.muted", {}, everyGroup.length <= 3 ? `All of it at ${top.map((g) => g.store).join(" and ")}.`
+        : topLost / Math.max(1, d.misses.total) >= 0.5
+          ? `${top.length} stores make up ${pctText(topLost, d.misses.total)} of it: ${top.map((g) => g.store).join(", ")}. Switch cards there and most of the loss goes away.`
+          : `Spread over ${everyGroup.length} stores. The biggest: ${top.map((g) => g.store).join(", ")} (${pctText(topLost, d.misses.total)} of it together).`));
+  }
+
+  // Filters: which card was used, category, month.
+  const f = { card: "", cat: params.get("cat") || "", ym: "" };
+  const cardChips = el("div.chips", {});
+  const cats = [...new Set(all.map((m) => m.bank_category))].sort();
+  if (f.cat && !cats.includes(f.cat)) f.cat = "";
+  const catSel = el("select.input.cd-filter", { "aria-label": "Category" }, el("option", { value: "" }, "All categories"), cats.map((c) => el("option", { value: c }, c)));
+  catSel.value = f.cat;
+  const yms = [...new Set(all.map((m) => m.date.slice(0, 7)))].sort().reverse();
+  const ymSel = el("select.input.cd-filter", { "aria-label": "Month" }, el("option", { value: "" }, "Every month"), yms.map((y) => el("option", { value: y }, ymLabel(y))));
+  const list = el("div", {});
+  const used = (g) => {
+    const by = new Map();
+    for (const m of g.items) { const k = `${m.card_id}|${m.used_rate}`; by.set(k, (by.get(k) || 0) + m.amount_cents); }
+    return [...by.entries()].map(([k, v]) => { const [id, r] = k.split("|"); const c = byId[+id]; return [c, +r, v]; });
+  };
+  const groupEl = (g) => {
+    const [nk] = [...g.next.entries()].sort((a, b) => b[1] - a[1])[0];
+    const [bid, brate] = nk.split("|"), best = byId[+bid];
+    const items = el("div.cd-g-items", { hidden: true }, g.items.map((m) => el("div.cd-g-item", {},
+      el("span", {}, `${dateLabel(m.date)} · ${money(m.amount_cents)} on `, cardDot(cards, m.card_id), byId[m.card_id].name,
+        m.description && m.description.toLowerCase() !== g.store.toLowerCase() ? el("span.faint", {}, ` · ${m.description}`) : null),
+      el("span.neg.num", {}, `−${centsLabel(m.lost_cents)}`))));
+    const head = el("button.cd-g-head", { type: "button", "aria-expanded": "false",
+      onclick: () => { items.hidden = !items.hidden; head.setAttribute("aria-expanded", String(!items.hidden)); } },
+      el("span.cd-g-store", {}, g.store,
+        g.grocer ? el("span.cd-tag", { title: "The bank labels this store Merchandise (or similar), so it doesn't earn a grocery rate. Superstores and warehouse clubs usually aren't counted as grocery stores." },
+          `Grocery store, labelled ${g.items[0].bank_category}`) : null),
+      el("span.neg.num", {}, `−${centsLabel(g.lost)}`),
+      el("span.cd-g-sub", {}, `${plural(g.items.length, "purchase")} · `,
+        used(g).map(([c, r, v], i) => [i ? " and " : "", `${money(v)} on `, cardDot(cards, c.id), `${c.name} (${rateText(c, r)})`]),
+        ` · ${[...new Set(g.items.map((m) => m.bank_category))].join(", ")}`),
+      el("span.cd-g-next", {}, "Next time: ", el("b", {}, cardDot(cards, best.id), `${best.name} ${rateText(best, +brate)}`)));
+    return el("div.cd-g", {}, head, items);
+  };
+  const draw = () => {
+    cardChips.replaceChildren(...[["", "Both cards"], ...cards.filter((c) => all.some((m) => m.card_id === c.id)).map((c) => [String(c.id), `Used ${c.name}`])]
+      .map(([k, l]) => el("button.chip", { type: "button", class: f.card === k ? "on" : null, "aria-pressed": String(f.card === k), onclick: () => { f.card = k; draw(); } }, l)));
+    const shown = all.filter((m) => (!f.card || String(m.card_id) === f.card) && (!f.cat || m.bank_category === f.cat) && (!f.ym || m.date.startsWith(f.ym)));
+    const gs = groupsOf(shown);
+    const LIMIT = 25;
+    list.replaceChildren(...(gs.length ? gs.slice(0, LIMIT).map(groupEl) : [el("p.small.faint", {}, all.length ? "Nothing wrong with these filters." : "Nothing to fix.")]));
+    if (gs.length > LIMIT) list.append(el("button.btn.sm", { type: "button", style: "margin-top:8px", onclick: (e) => { e.target.remove(); list.append(...gs.slice(LIMIT).map(groupEl)); } },
+      `Show all ${gs.length} stores`));
+    const lost = shown.reduce((a, m) => a + m.lost_cents, 0);
+    sum.textContent = shown.length === all.length ? "" : `${plural(shown.length, "purchase")} · ${centsLabel(lost)} with these filters`;
+  };
+  const sum = el("div.small.faint", { style: "margin:-2px 0 6px" });
+  catSel.addEventListener("change", () => { f.cat = catSel.value; draw(); });
+  ymSel.addEventListener("change", () => { f.ym = ymSel.value; draw(); });
+  draw();
+  const wrongCard = el("div.card.pad", {}, el("h2.card-title", {}, "Wrong card, by store"),
+    el("p.small.faint", { style: "margin:4px 0 10px" }, "Biggest loss first. Tap a store to see each purchase."),
+    all.length ? el("div.cd-filters", {}, cardChips, catSel, ymSel) : null, sum, list);
+
+  const where = el("div.card.pad.cd-where", {}, el("h2.card-title", {}, "Where you shop"),
+    el("p.small.faint", { style: "margin:4px 0 10px" }, "Your biggest stores and the card to use at each."),
+    el("div.cd-where-list", {}, d.stores.slice(0, 10).map((s) => {
+      const best = byId[s.best_card_id];
+      return [el("span", {}, s.store, el("small", {}, `${s.bank_category} · ${money(s.spent)} · ${pctText(s.right, s.purchases)} right`)),
+        el("b", {}, cardDot(cards, best.id), `${best.name} ${rateText(best, s.best_rate)}`)];
+    })));
+
+  const months = d.monthly.slice(-24);
+  const trend = el("div.card.pad", {}, el("h2.card-title", {}, "Right card, month by month"),
+    el("p.small.faint", { style: "margin:4px 0 6px" }, "Share of purchases on the best card. Watch it climb as habits change."),
+    el("div.cd-trend", { class: months.length > 12 ? "many" : null, role: "img", "aria-label": months.map((m) => `${ymLabel(m.ym, true)} ${pctText(m.right, m.purchases)}`).join(", "),
+      style: `grid-template-columns:repeat(${Math.max(1, months.length)},minmax(0,1fr))` },
+      months.map((m) => { const p = m.purchases ? m.right / m.purchases : 0;
+        return el("div", { title: `${ymLabel(m.ym)}: ${m.right} of ${m.purchases} purchases on the best card` },
+          el("em", {}, pctText(m.right, m.purchases)), el("i", { style: `height:${Math.max(2, p * 100)}%` }),
+          el("span", {}, MONTH_NAMES[+m.ym.slice(5) - 1].slice(0, months.length > 12 ? 1 : 3))); })));
+  return [hero, el("div.rep-grid.two", {}, wrongCard, el("div", {}, where, trend))];
+}
+
+// ---- Spending: by the card's categories, which card pays most, and how each card did
+function cardsSpendView({ d, cards, byId }) {
+  const nudge = stat("Left on the table", d.missed, d.misses.count ? `${plural(d.misses.count, "purchase")} on the lower-paying card` : "every purchase was on the best card",
     "What you'd have earned extra by using the best card for every purchase, at the rates on Your cards.");
   if (d.missed > 0) nudge.classList.add("stat-nudge");
-  const pct = (a, b) => b > 0 ? `${Math.round(a / b * 100)}%` : "—";
   const [rh, rtip] = statHead("Right card", "How many purchases went on a card that pays the most for its category (a tie counts as right), and the share of purchase dollars. Refunds aren't counted.");
-  const rightTile = el("div.card.stat", {}, rh, el("div.value", {}, el("span.num", {}, pct(d.right.purchases, d.right.of_purchases))),
-    el("div.small.faint", {}, `${d.right.purchases.toLocaleString()} of ${d.right.of_purchases.toLocaleString()} purchases · ${pct(d.right.cents, d.right.of_cents)} of the dollars`), rtip);
+  const rightTile = el("div.card.stat", {}, rh, el("div.value", {}, el("span.num", {}, pctText(d.right.purchases, d.right.of_purchases))),
+    el("div.small.faint", {}, `${d.right.purchases.toLocaleString()} of ${d.right.of_purchases.toLocaleString()} purchases · ${pctText(d.right.cents, d.right.of_cents)} of the dollars`), rtip);
   const stats = el("div.stats", {},
     stat("Spent on cards", d.spent, "purchases less refunds", "Every purchase in these months, less refunds. Card payments, interest and fees aren't counted."),
     stat("Rewards earned", d.earned, `estimated · ${money(d.best)} with the best card every time`, "Each purchase times the rate you entered for its card and the bank's category. Points count at the value per point you set. The best-card figure is the same purchases, each on whichever card pays the most for its category."),
-    rightTile,
-    nudge);
+    rightTile, nudge);
 
   const total = Math.max(1, d.spent);
-  const missEl = (c) => c.missed > 0 ? el("span.neg.num", {}, money(c.missed)) : el("span.faint", {}, "—");
+  const wrongLink = (c) => c.wrong ? el("a.cd-wrong", { href: `#/cards?tab=wrong&cat=${encodeURIComponent(c.name)}` }, plural(c.wrong, "wrong purchase")) : null;
   const table = el("table.cd-cats", {},
     el("thead", {}, el("tr", {}, el("th", {}, "Category (the bank's label)"), el("th.r", {}, "Spent"), el("th.r.cd-pct", {}, "Share"),
       el("th", {}, "Which card"), el("th", {}, "Best card · share on it"), el("th.r", {}, "Missed"))),
@@ -2903,9 +3014,11 @@ async function cardsSpend(body, data, params) {
           cards.map((k) => c.by_card[k.id] > 0 ? el("i", { class: cardKey(cards, k.id), style: `width:${c.by_card[k.id] / Math.max(1, c.spent) * 100}%`,
             title: `${k.name}: ${money(c.by_card[k.id])}` }) : null))),
         el("td.cd-best", {}, cardDot(cards, best.id), el("b", {}, `${best.name} ${rateText(best, c.best_rate)}`),
-          el("span.cd-on", {}, ` · ${pct(c.right_cents, c.bought)} on it`),
-          c.missed > 0 ? el("span.cd-mob", {}, " · missed ", el("span.neg.num", {}, money(c.missed))) : null),
-        el("td.r.cd-missed", {}, missEl(c)));
+          el("span.cd-on", {}, ` · ${pctText(c.right_cents, c.bought)} on it`),
+          c.missed > 0 ? el("span.cd-mob", {}, " · missed ", el("span.neg.num", {}, money(c.missed))) : null,
+          c.wrong ? el("span.cd-mob", {}, " · ", wrongLink(c)) : null),
+        el("td.r.cd-missed", {}, c.missed > 0 ? el("span.neg.num", {}, money(c.missed)) : el("span.faint", {}, "—"),
+          c.wrong ? el("div.small", {}, wrongLink(c)) : null));
     })));
   const legend = el("div.cd-legend", {}, cards.map((k) => el("span", {}, cardDot(cards, k.id), k.name)),
     el("span", {}, "Missed: the extra you'd have earned using the best card every time."));
@@ -2917,41 +3030,13 @@ async function cardsSpend(body, data, params) {
       return [el("span", {}, l.everything_else ? (d.cheat.length > 1 ? "Everything else" : "Everything") : l.categories.join(", ")),
         el("b", {}, cardDot(cards, k.id), `${k.name} ${rateText(k, l.rate)}`)];
     })));
-
   const byCard = el("div.card.pad.cd-bycard", {}, el("h2.card-title", {}, "By card"),
     el("p.small.faint", { style: "margin:4px 0 6px" }, "How often each card was the right one for what it bought."),
     cards.filter((k) => k.purchases || k.spent).map((k) => el("div.cd-bc-row", {},
       el("b", {}, cardDot(cards, k.id), k.name),
-      el("span.num", {}, pct(k.right_purchases, k.purchases)),
-      el("span.small.faint", {}, `right for ${k.right_purchases.toLocaleString()} of ${k.purchases.toLocaleString()} purchases · spent ${money(k.spent)} · earned ${money(k.earned)}`))));
-  const missRow = (m) => {
-    const used = byId[m.card_id], best = byId[m.best_card_id];
-    return el("div.cd-miss", {},
-      el("span.cd-miss-what", {}, m.description || "(no description)",
-        m.grocer_label ? el("span.cd-tag", { title: `The bank labels this store ${m.bank_category}, so it doesn't earn a grocery rate. Superstores and warehouse clubs usually aren't counted as grocery stores.` },
-          `Grocery store, labelled ${m.bank_category}`) : null),
-      el("span.neg.num", {}, `−${centsLabel(m.lost_cents)}`),
-      el("span.cd-miss-why", {}, `${dateLabel(m.date)} · ${money(m.amount_cents)} on `, cardDot(cards, used.id),
-        `${used.name} · ${m.bank_category}. ${used.name} pays ${rateText(used, m.used_rate)} here, ${best.name} ${rateText(best, m.best_rate)}.`));
-  };
-  const top = d.misses.top;
-  const list = el("div", {}, top.slice(0, 5).map(missRow));
-  const more = top.length > 5 ? el("button.btn.sm", { type: "button", style: "margin-top:8px", onclick: () => {
-    list.replaceChildren(...top.map(missRow)); more.remove();
-    if (d.misses.count > top.length) list.append(el("p.small.faint", {}, `The ${top.length} biggest of ${d.misses.count.toLocaleString()} are shown.`));
-  } }, `Show ${d.misses.count > top.length ? `the biggest ${top.length}` : `all ${top.length}`}`) : null;
-  const misses = el("div.card.pad", {}, el("h2.card-title", {}, "Biggest misses"),
-    el("p.small.faint", { style: "margin:4px 0 4px" }, top.length ? "Purchases on the lower-paying card, largest loss first." : "None: every purchase was on the card that pays the most for it."),
-    list, more);
-
-  body.replaceChildren(intro, range, stats,
-    el("div.rep-grid.two", {},
-      el("div.card.cd-card", {}, table, legend),
-      el("div", {}, cheat, byCard, misses)),
-    el("p.small.faint", { style: "max-width:720px" },
-      "Rewards are estimates: each purchase times the rate on Your cards for its card and the bank's category label. ",
-      "The bank decides the real rate from the store's merchant code, which the label usually follows but not always. ",
-      "Travel booked through a card's own travel site can earn more, which an export can't show. Nothing here changes your budget."));
+      el("span.num", {}, pctText(k.right_purchases, k.purchases)),
+      el("span.small.faint", {}, `right for ${k.right_purchases.toLocaleString()} of ${plural(k.purchases, "purchase")} · spent ${money(k.spent)} · earned ${money(k.earned)}`))));
+  return [stats, el("div.rep-grid.two", {}, el("div.card.cd-card", {}, table, legend), el("div", {}, cheat, byCard))];
 }
 
 // ---- import: one or more CSV exports, any of your cards
@@ -3070,7 +3155,7 @@ async function cardsReadFiles(area, file, data) {
       const left = [r.already && `${r.already.toLocaleString()} already here`, r.payments && `${r.payments} payment${r.payments === 1 ? "" : "s"}`,
         r.fees && `${r.fees} interest or fee charge${r.fees === 1 ? "" : "s"}`].filter(Boolean);
       toast(`Added ${r.added.toLocaleString()} purchase${r.added === 1 ? "" : "s"}${left.length ? ` · skipped ${left.join(", ")}` : ""}`);
-      go("#/cards?tab=spend");
+      go("#/cards?tab=wrong");
     } catch (x) { toast(x.message, true); go1.disabled = false; }
   });
   area.replaceChildren(el("div.card.pad", {}, el("h2.card-title", {}, "Ready to import"), fileList,
