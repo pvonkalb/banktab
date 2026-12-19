@@ -4097,7 +4097,7 @@ function settingsAppearance(body) {
           el("span.style-preview", { "data-style": k }, el("i"), el("b"), el("u")),
           el("span.theme-name", {}, label), el("span.small.faint", {}, sub));
       })),
-      el("p.small.faint", { style: "margin-top:4px" }, "Stone window shows with the dark Bank theme; Paper stays clean either way."),
+      el("p.small.faint", { style: "margin-top:4px" }, "Works with both themes: on Paper, the tables and tiles become dark vault panels on the parchment."),
       el("div.group-h", {}, el("span", {}, "Accent color")),
       el("div.accent-row", {}, ACCENTS.map(([k, label, hex]) => el("button.accent-dot", {
         type: "button", class: S.user.accent === k ? "on" : null, "aria-pressed": S.user.accent === k, "aria-label": label, title: label,

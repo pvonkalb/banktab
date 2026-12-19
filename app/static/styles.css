@@ -1035,18 +1035,28 @@ table.month-quick tfoot td, table.bank-list tfoot td { background: color-mix(in 
   .qb-link.on, .qb-link:hover { color: var(--accent); }
 }
 
-/* Window style "Stone window" (Settings > Appearance, Bank theme only): beveled bank-window frames */
-html.stone[data-theme="bank"] .card.table-wrap, html.stone[data-theme="bank"] .slots {
+/* Window style "Stone window" (Settings > Appearance): beveled dark-wood bank-window frames around the
+   tables, tiles and tabs. On the Paper theme they stay dark vault panels on parchment, so the panels carry
+   their own light-on-dark text and status colors whatever the page's theme is. */
+html.stone .card.table-wrap, html.stone .slots, html.stone .btab {
+  --ink: #f3e6c4; --ink-2: #d9c8a0; --ink-3: #cbb88f; --line: #4d3b28;
+  --surface: #2c2116; --surface-2: #3a2c1d;
+  --accent: var(--a-dark); --accent-ink: var(--a-dark-ink); --accent-soft: var(--a-dark-soft); --bar: var(--a-dark);
+  --good: #9bd46f; --bad: #ff8a6b; --tile-bad: #ff8a6b; --bad-soft: #43201a; --warn: #ffcf5c; --gold: #e8b941;
+  --slate: #9aa3ad; --amber: #ff8a3d; --bev-hi: #3a3226; --bev-lo: #1b1610;
+  color: var(--ink); color-scheme: dark;
+}
+html.stone .card.table-wrap, html.stone .slots {
   background: linear-gradient(180deg, #3b3125, #2c241a) !important; border: 2px solid #120e09 !important; border-radius: 4px !important;
   box-shadow: inset 2px 2px 0 #5a4a36, inset -2px -2px 0 #15100b, 0 3px 0 #0d0a06 !important; padding: 6px; }
-html.stone[data-theme="bank"] table.t td { border-bottom-color: rgba(0,0,0,.35); }
-html.stone[data-theme="bank"] table.t tr.grp td { background: linear-gradient(180deg, #4a3d2c, #3a3022) !important; color: #f0d58a; text-shadow: 1px 1px 0 #000; }
-html.stone[data-theme="bank"] table.t thead th { background: linear-gradient(180deg, #5c4c37, #44382a); color: #f0d58a; text-shadow: 1px 1px 0 #000; }
-html.stone[data-theme="bank"] .table-wrap .num { text-shadow: 1px 1px 0 #000; }
-html.stone[data-theme="bank"] .gold { color: #ffd34d; } html.stone[data-theme="bank"] .slate { color: #9aa3ad; }
-html.stone[data-theme="bank"] .btab { background: linear-gradient(180deg, #43382a, #32291e) !important; }
-html.stone[data-theme="bank"] .btab.on { background: linear-gradient(180deg, #5a4a36, #3b3125) !important; }
-html.stone[data-theme="bank"] .slot { background: linear-gradient(180deg, #4a3d2c, #3a3022) !important; border: 1px solid #120e09 !important;
+html.stone table.t td { border-bottom-color: rgba(0,0,0,.35); }
+html.stone table.t tr.grp td { background: linear-gradient(180deg, #4a3d2c, #3a3022) !important; color: #f0d58a; text-shadow: 1px 1px 0 #000; }
+html.stone table.t thead th { background: linear-gradient(180deg, #5c4c37, #44382a); color: #f0d58a; text-shadow: 1px 1px 0 #000; }
+html.stone .table-wrap .num { text-shadow: 1px 1px 0 #000; }
+html.stone .card.table-wrap .gold, html.stone .slots .gold, html.stone .btab .gold { color: #ffd34d; }
+html.stone .btab { background: linear-gradient(180deg, #43382a, #32291e) !important; }
+html.stone .btab.on { background: linear-gradient(180deg, #5a4a36, #3b3125) !important; }
+html.stone .slot { background: linear-gradient(180deg, #4a3d2c, #3a3022) !important; border: 1px solid #120e09 !important;
   box-shadow: inset 1px 1px 0 #6a5840, inset -1px -1px 0 #1b1610 !important; }
 
 
@@ -1209,3 +1219,6 @@ tr.move-row .kind-tag { opacity: .9; }
   .pt-banner .grow { display: none; }
   .pt-banner .link-btn { margin-left: auto; }
 }
+/* Inside Stone window panels the Paper theme's dark-on-light tweaks don't apply. */
+html.stone .card.table-wrap .stage-note, html.stone .slots .stage-note { color: #9fd6ec; }
+html.stone .card.table-wrap svg.pix .px-o, html.stone .slots svg.pix .px-o, html.stone .btab svg.pix .px-o { fill: #1b1610; }
