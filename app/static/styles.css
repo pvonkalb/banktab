@@ -1223,3 +1223,22 @@ tr.move-row .kind-tag { opacity: .9; }
 html.stone .card.table-wrap .stage-note, html.stone .slots .stage-note { color: #9fd6ec; }
 html.stone .card.table-wrap svg.pix .px-o, html.stone .slots svg.pix .px-o, html.stone .btab svg.pix .px-o { fill: #1b1610; }
 .tag-chips .chip.on svg.pix .px-g { fill: var(--accent-ink); } .tag-chips .chip.on svg.pix .px-h { fill: color-mix(in srgb, var(--accent-ink) 55%, var(--accent)); }
+/* Phones: short group names in table section rows; the staging label shrinks to "↗ Sweep ›" on one line. */
+.g-short, .sn-short { display: none; }
+.stage-note { white-space: nowrap; }
+@media (max-width: 639px) {
+  tr.grp .g-full { display: none; } tr.grp .g-short { display: inline; }
+  .stage-note .sn-long { display: none; } .stage-note .sn-short { display: inline; }
+  .stage-note:not(.tile) { margin-left: 6px; }
+}
+/* Tag chips: swipe sideways when there are more than fit, snapping to each chip. */
+.tag-chips { scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+.tag-chips .chip { scroll-snap-align: start; }
+@media (max-width: 639px) {
+  /* The status dot sits in the cell's left padding, so a long name wraps cleanly under itself. */
+  table.month-quick td:first-child, table.bank-list td:first-child { position: relative; padding-left: 18px; }
+  table.month-quick tr.grp td:first-child, table.bank-list tr.grp td:first-child, table.month-quick tfoot td:first-child, table.bank-list tfoot td:first-child { padding-left: 8px; }
+  table.month-quick .lm, table.bank-list .lm { position: absolute; left: 6px; top: calc(50% - 4px); margin: 0; }
+}
+/* Small phones: the staging pill is just the arrow (still a link, still labeled for screen readers). */
+@media (max-width: 419px) { .stage-note:not(.tile) .sn-word, .stage-note:not(.tile) .sn-short { display: none; } .stage-note:not(.tile) { padding: 0 5px; } }

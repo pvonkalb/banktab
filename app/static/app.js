@@ -28,6 +28,8 @@ const PIX_ART = {
           "############", "#oooooooooo#", "#oooooooooo#", "#oooooooooo#", "#oooooooooo#", "############"],
 };
 const GROUP_ICON = { All: "coins", Needs: "house", Fun: "pouch", "Investing - Long": "scroll", "Investing - Short": "shield", Other: "chest", Retired: "chest" };
+// A group's name, shortened on phones where "Investing - Long" would wrap ("Long").
+const groupName = (g) => GROUP_SHORT[g] ? [el("span.g-full", {}, g), el("span.g-short", {}, GROUP_SHORT[g])] : g;
 // A group's icon (Retired is drawn gray).
 const gIcon = (group) => pixIcon(GROUP_ICON[group] || "chest", group === "Retired");
 function pixIcon(name, muted = false) {
@@ -659,9 +661,9 @@ const isStage = (c) => !!S?.household?.fund_category_id && c.id === S.household.
 function stageNote(c, ym) {
   if (!isStage(c)) return null;
   return el("span.stage-note", { title: "Staging bucket: money here is waiting to go to your emergency fund savings account. Sweep it there when you transfer." },
-    "↗ Staged for savings",
+    "↗ ", el("span.sn-long", {}, "Staged for savings"),
     c.balance > 0 && monthStatus(ym) !== "closed" ? el("a.sweep", { href: `#/add?cat=${c.id}&fund=1&desc=${encodeURIComponent("Sweep to emergency fund")}&amount=${c.balance}&ym=${ym}`,
-      title: "Log the transfer: it's spent from this category and added to the emergency fund's balance", onclick: (e) => e.stopPropagation() }, " · Sweep ›") : null);
+      title: "Log the transfer: it's spent from this category and added to the emergency fund's balance", "aria-label": "Sweep to savings", onclick: (e) => e.stopPropagation() }, el("span.sn-long", {}, " · "), el("span.sn-word", {}, "Sweep ›")) : el("span.sn-short", {}, "Staged"));
 }
 // Hover labels for the collapsed rail (one floating label, so the scrolling tag list can't clip it).
 (() => {
@@ -1360,7 +1362,7 @@ async function renderBank(ym) {
     const rows = [];
     for (const g of gs) {
       const gc = groups[g];
-      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", g, " "]), el("td", {}),
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", groupName(g)]), el("td", {}),
         el("td.r.num", { class: bankTone(bankOf(gc)) }, money(bankOf(gc)))));
       for (const c of gc) {
         const mk = markOf(c), on = open === c.id;
@@ -1575,7 +1577,7 @@ async function renderMonth(ym) {
     const rows = [];
     for (const g of all ? order : [tab]) {
       const gc = groups[g];
-      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", g, " "]), el("td.r.num", {}, money(sumOf(gc, "spent"))),
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", groupName(g)]), el("td.r.num", {}, money(sumOf(gc, "spent"))),
         el("td.r.num", {}, money(sumOf(gc, "left"))), el("td.r.num", { class: bankTone(sumOf(gc, "balance")) }, money(sumOf(gc, "balance")))));
       for (const c of gc) {
         const mk = markOf(c);
