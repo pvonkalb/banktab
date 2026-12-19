@@ -666,7 +666,11 @@ function vaultList() {
 function railAnchor() {
   const bal = el("span.pt-bal.num", {});
   const a = el("a.pt-slot.pt-vault.pt-nw", { href: "#/networth", class: location.hash.split("?")[0] === "#/networth" ? "on" : null,
-    title: "Net worth: everything in your vaults, minus what you owe (not the budget)", "data-tip": "Net worth" },
+    title: "Net worth: everything in your vaults, minus what you owe (not the budget)", "data-tip": "Net worth",
+    onclick: () => {   // always shows the vaults, even when already on the page with Tags picked
+      railPick = "vaults"; railPickScreen = "networth";
+      if (location.hash.split("?")[0] === "#/networth") { document.querySelector(".nav .pt-rail")?.replaceWith(tagRail("networth")); fitRail(); }
+    } },
     pixIcon("crown"), el("span.pt-nm2", {}, el("span.pt-nm", {}, "Net worth"), bal));
   if (matchMedia("(min-width: 860px)").matches) loadNetWorth().then((nw) => {
     bal.textContent = money(nw.total_cents);
