@@ -2,7 +2,7 @@
 
     python tools/demo.py [--data DIR] [--months 8] [--seed 7]
 
-Writes "Alex & Jordan" (about eight months of spending, bills, trackers and closed months)
+Writes "Mike & Sarah" (about eight months of spending, bills, trackers and closed months)
 into a separate data folder (default ./demo-data) and prints a login. Run the app on it with:
 
     BUDGET_DATA_DIR=demo-data python -m uvicorn app.main:app --port 8000
@@ -66,12 +66,12 @@ def build(data_dir: Path, months: int, seed: int) -> tuple[str, str]:
     if accounts.accounts_path(data_dir).exists():
         raise SystemExit(f"{data_dir} already has data. Use an empty folder (or delete it) for the demo.")
     acct = accounts.open_accounts(data_dir)
-    hid = accounts.create_household(acct, data_dir, "Alex & Jordan", setup_done=True)
+    hid = accounts.create_household(acct, data_dir, "Mike & Sarah", setup_done=True)
     password = "demo-" + secrets.token_hex(4)
     users = []
-    for username, name in (("alex", "Alex"), ("jordan", "Jordan")):
+    for username, name in (("mike", "Mike"), ("sarah", "Sarah")):
         uid = acct.execute("INSERT INTO users(username, display_name, password_hash, household_id, role) VALUES (?,?,?,?,?)",
-                           (username, name, accounts.hash_password(password), hid, "owner" if username == "alex" else "member")).lastrowid
+                           (username, name, accounts.hash_password(password), hid, "owner" if username == "mike" else "member")).lastrowid
         users.append({"id": uid, "username": username, "display_name": name})
     acct.close()
 
@@ -86,7 +86,7 @@ def build(data_dir: Path, months: int, seed: int) -> tuple[str, str]:
     for name, amount, freq, category, renews in BILLS:
         conn.execute("INSERT INTO bills(name, amount_cents, frequency, renews, category_id) VALUES (?,?,?,?,?)",
                      (name, round(amount * 100), freq, renews, cat[category]))
-    conn.execute("INSERT INTO income(name, amount_cents) VALUES ('Alex paycheck', 455000), ('Jordan paycheck', 382000)")
+    conn.execute("INSERT INTO income(name, amount_cents) VALUES ('Mike paycheck', 455000), ('Sarah paycheck', 382000)")
     core.refresh_bill_budgets(conn)
     tags = {}
     for name, kind in (("Home repairs 2026", "tax"), ("HSA / medical 2026", "tax"), ("Lake trip", "project")):
@@ -159,13 +159,69 @@ def build(data_dir: Path, months: int, seed: int) -> tuple[str, str]:
     rail = [("Monthly bills", "scroll", [n for n, *_ in CATEGORIES if TRACK.get(n) == "bill"]),
             ("Upcoming trip", "pouch", ["Travel", "Dining out", "Fun money"]),
             ("Sinking funds", "coins", ["Car maintenance", "Home repairs", "Gifts", "Travel", "Insurance"]),
-            ("Alex", "letter", ["Fun money", "Gas", "Phone & internet"]),
-            ("Jordan", "letter", ["Groceries", "Gifts", "Subscriptions"])]
+            ("Mike", "letter", ["Fun money", "Gas", "Phone & internet"]),
+            ("Sarah", "letter", ["Groceries", "Gifts", "Subscriptions"])]
     for sort, (name, icon, names) in enumerate(rail, 1):
         tid = conn.execute("INSERT INTO category_tags(name, icon, sort) VALUES (?,?,?)", (name, icon, sort)).lastrowid
         conn.executemany("INSERT INTO category_tag_members(tag_id, category_id) VALUES (?,?)", [(tid, cat[n]) for n in names if n in cat])
+    add_vaults(conn, rng, users, today)
     conn.close()
-    return "alex", password
+    # An emergency fund kept in savings outside the budget (it joins net worth as a vault).
+    acct = accounts.open_accounts(data_dir)
+    acct.execute("UPDATE households SET fund_cents=1420000, fund_as_of=?, fund_set_at=datetime('now') WHERE id=?", (today.isoformat(), hid))
+    acct.close()
+    return "mike", password
+
+
+def add_vaults(conn, rng: random.Random, users: list[dict], today: dt.date) -> None:
+    """Net worth: savings, a brokerage and a Roth IRA priced from holdings, a 401(k), the home and its
+    mortgage, each with about six months of made-up history so the chart has a shape."""
+    import time
+    mike, sarah = users[0]["id"], users[1]["id"]
+    now = time.time()
+    prices = {"VTI": (300.00, 297.62), "VXUS": (64.00, 64.31), "BND": (72.00, 71.95), "FXAIX": (232.00, 229.84)}
+    conn.executemany("INSERT INTO prices(symbol, price, prev_close, market_time, checked_at) VALUES (?,?,?,?,?)",
+                     [(k, p, prev, int(now), now) for k, (p, prev) in prices.items()])
+
+    def vault(sort, name, kind, owner, valued, where):
+        return conn.execute("INSERT INTO vaults(name, kind, owner_id, valued, where_note, sort) VALUES (?,?,?,?,?,?)",
+                            (name, kind, owner, valued, where, sort)).lastrowid
+
+    def holdings(vid, rows):
+        stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=12)).strftime("%Y-%m-%d %H:%M:%S")
+        for sym, name, shares, cash_cents in rows:
+            value = cash_cents if sym is None else round(shares * prices[sym][0] * 100)
+            conn.execute("""INSERT INTO vault_holdings(vault_id, symbol, label, name, shares_micro, value_cents, cash, imported_at)
+                            VALUES (?,?,?,?,?,?,?,?)""",
+                         (vid, sym, sym or "SPAXX", name, None if sym is None else round(shares * 1e6), value, int(sym is None), stamp))
+        return sum(cash if s is None else round(sh * prices[s][0] * 100) for s, _, sh, cash in rows)
+
+    weeks = 26
+    def walk(end, start, typed, vid, every=1, noise=.012):
+        """A gentle path from start to end, weekly (every=1) or about monthly (every=4)."""
+        for w in sorted({*range(weeks, 0, -every), 0}, reverse=True):   # always ends today
+            day = (today - dt.timedelta(weeks=w)).isoformat()
+            frac = (weeks - w) / weeks
+            cents = round(start + (end - start) * frac)
+            if 0 < w and noise:
+                cents = round(cents * (1 + rng.uniform(-noise, noise)))
+            conn.execute("INSERT OR REPLACE INTO vault_balances(vault_id, day, cents, typed) VALUES (?,?,?,?)", (vid, day, cents, typed))
+
+    hys = vault(1, "High-yield savings", "cash", None, "typed", "Ally")
+    walk(2240000, 1600000, 1, hys, every=4, noise=0)
+    brk = vault(2, "Brokerage", "invest", mike, "holdings", "Fidelity")
+    total = holdings(brk, [("VTI", "VANGUARD TOTAL STK MKT ETF", 212, 0), ("VXUS", "VANGUARD TOTAL INTL STOCK ETF", 340, 0),
+                           ("BND", "VANGUARD TOTAL BOND ETF", 180, 0), (None, "HELD IN MONEY MARKET", 0, 220433)])
+    walk(total, round(total * .86), 0, brk)
+    roth = vault(3, "Roth IRA", "retire", mike, "holdings", "Fidelity")
+    total = holdings(roth, [("FXAIX", "FIDELITY 500 INDEX FUND", 148.5, 0)])
+    walk(total, round(total * .82), 0, roth)
+    k401 = vault(4, "401(k)", "retire", sarah, "typed", "Work plan")
+    walk(8812345, 7120000, 1, k401, every=4, noise=.01)
+    home = vault(5, "Home", "property", None, "typed", "Online estimate")
+    walk(41500000, 41000000, 1, home, every=13, noise=0)
+    mort = vault(6, "Mortgage", "debt", None, "typed", "Lender statement")
+    walk(26841255, 27190000, 1, mort, every=4, noise=0)
 
 
 def main() -> None:
@@ -175,7 +231,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args()
     user, pw = build(a.data, a.months, a.seed)
-    print(f"Demo household ready in {a.data}\n  login: {user} (or jordan)\n  password: {pw}\n"
+    print(f"Demo household ready in {a.data}\n  login: {user} (or sarah)\n  password: {pw}\n"
           f"Run:  BUDGET_DATA_DIR={a.data} python -m uvicorn app.main:app --port 8000")
 
 

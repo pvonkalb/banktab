@@ -17,7 +17,7 @@ _spec.loader.exec_module(demo)
 
 @pytest.fixture
 def app_(tmp_path, monkeypatch):
-    """The demo household (Alex & Jordan, 14 months) plus a second household, Pat's."""
+    """The demo household (Mike & Sarah, 14 months) plus a second household, Pat's."""
     reset_app(monkeypatch, tmp_path)
     user, pw = demo.build(tmp_path, 14, 7)
     make_household(tmp_path, "Other", "pat")
@@ -116,7 +116,7 @@ def test_keys_api(app_):
 
 def test_households_and_people_are_separate(app_, tmp_path):
     key = new_key(app_)
-    # Pat (another household) can't see or revoke Alex's keys, and Pat's key sees only Pat's budget
+    # Pat (another household) can't see or revoke Mike's keys, and Pat's key sees only Pat's budget
     pat = TestClient(main.app)
     assert pat.post("/api/login", headers=H, json={"username": "pat", "password": "correct horse battery"}).status_code == 200
     assert pat.get("/api/ai-keys").json()["keys"] == []
@@ -127,11 +127,11 @@ def test_households_and_people_are_separate(app_, tmp_path):
     assert names == {"Food/Drink", "Misc"}
     assert "Groceries" in {c["name"] for c in MCP(key).tool("list_categories")["categories"]}
     assert "No category" in MCP(pkey).tool("category_history", category="Groceries")
-    # Jordan (same household) has their own keys and activity
-    jordan = TestClient(main.app)
-    assert jordan.post("/api/login", headers=H, json={"username": "jordan", "password": app_.pw}).status_code == 200
-    assert jordan.get("/api/ai-keys").json() == {**jordan.get("/api/ai-keys").json(), "keys": [], "activity": []}
-    assert jordan.delete(f"/api/ai-keys/{kid}", headers=H).status_code == 404
+    # Sarah (same household) has their own keys and activity
+    sarah = TestClient(main.app)
+    assert sarah.post("/api/login", headers=H, json={"username": "sarah", "password": app_.pw}).status_code == 200
+    assert sarah.get("/api/ai-keys").json() == {**sarah.get("/api/ai-keys").json(), "keys": [], "activity": []}
+    assert sarah.delete(f"/api/ai-keys/{kid}", headers=H).status_code == 404
 
 
 def _db_hash(path):
@@ -251,7 +251,7 @@ def test_bad_arguments_get_clear_errors(app_):
                       + [m.tool("search_entries", limit=200)])
     for bad in ('"password', '"email', '"username', "token_hash", "totp", "@", app_.pw):
         assert bad not in text, bad
-    assert '"entered_by": "Alex"' in text.replace('":"', '": "')     # people by display name only
+    assert '"entered_by": "Mike"' in text.replace('":"', '": "')     # people by display name only
 
 
 def test_rate_limits(app_, monkeypatch):
