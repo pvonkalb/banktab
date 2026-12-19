@@ -689,7 +689,7 @@ function quickBar(active) {
 function shell(active, ...content) {
   const link = (href, name, label, key, extra) =>
     el("a", { href, title: label, "data-tip": label, class: (active === key ? "on " : "") + (extra || "") },
-      extra === "add-btn" ? el("span.plus", {}, icon(name)) : icon(name), el("span", {}, label));
+      (extra || "").includes("add-btn") ? el("span.plus", {}, icon(name)) : icon(name), el("span", {}, label));
   const menu = el("div.more-menu", { role: "menu", hidden: true },
     el("a", { href: "#/trackers", role: "menuitem", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"),
     el("a", { href: "#/fund", role: "menuitem", class: active === "fund" ? "on" : null }, icon("shield"), "Emergency fund"),

@@ -987,7 +987,7 @@ a.cd-wrong { font-size: 13px; }
 .btab.on { box-shadow: inset 1px 1px 0 color-mix(in srgb, var(--accent) 40%, var(--bev-hi)), inset -1px 0 0 var(--bev-lo), 0 -2px 0 var(--accent) !important;
   background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 12%, var(--surface)), var(--surface)) !important; }
 .btabs { border-bottom: 2px solid var(--bev-lo); box-shadow: 0 1px 0 var(--bev-hi); }
-.nav a.add-btn, .qb-add, .btn.primary {
+.qb-add, .btn.primary {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 -2px 0 rgba(0,0,0,.35), 0 1px 0 var(--bev-lo); border: 1px solid var(--bev-lo); }
 table.t thead th { background: linear-gradient(180deg, var(--bev-hi), color-mix(in srgb, var(--bev-hi) 55%, var(--surface)));
   border-top: 1px solid color-mix(in srgb, var(--bev-hi) 70%, #fff 10%); border-bottom: 1px solid var(--bev-lo);
@@ -1222,3 +1222,4 @@ tr.move-row .kind-tag { opacity: .9; }
 /* Inside Stone window panels the Paper theme's dark-on-light tweaks don't apply. */
 html.stone .card.table-wrap .stage-note, html.stone .slots .stage-note { color: #9fd6ec; }
 html.stone .card.table-wrap svg.pix .px-o, html.stone .slots svg.pix .px-o, html.stone .btab svg.pix .px-o { fill: #1b1610; }
+.tag-chips .chip.on svg.pix .px-g { fill: var(--accent-ink); } .tag-chips .chip.on svg.pix .px-h { fill: color-mix(in srgb, var(--accent-ink) 55%, var(--accent)); }
