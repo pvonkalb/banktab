@@ -88,7 +88,7 @@ def test_signup_verify_setup(env, monkeypatch):
 
     st = c.get("/api/state").json()   # verify logged them in
     assert st["household"] == {"id": st["household"]["id"], "name": "Sam & Alex", "setup_done": False, "currency": "USD", "buffer_cents": None,
-                                  "fund_cents": None, "fund_as_of": None}
+                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None}
     assert st["user"]["role"] == "owner"
     r = c.post("/api/setup", headers=H, json={"categories": [{"name": "Groceries", "grp": "Needs", "budget_cents": 60000},
                                                              {"name": "Roth IRA", "grp": "Investing - Long", "budget_cents": 50000,
@@ -261,7 +261,7 @@ def test_migrate_legacy(env):
     c = client_for("sam")
     st = c.get("/api/state").json()
     assert st["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None,
-                                  "fund_cents": None, "fund_as_of": None}
+                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None}
     tx = c.get(f"/api/transactions?q=old").json()[0]
     assert tx["entered_by_name"] == "Sam" and tx["amount_cents"] == 250
     h = core.connect(accounts.household_path(dest, hid))
@@ -383,7 +383,7 @@ def test_first_run_claims_orphan_household(env):
                                                   "password": "sams passphrase"})
     assert r.status_code == 200
     assert c.get("/api/state").json()["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None,
-                                  "fund_cents": None, "fund_as_of": None}
+                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None}
 
 
 def test_theme_currency_backup_health(env):

@@ -155,6 +155,15 @@ def build(data_dir: Path, months: int, seed: int) -> tuple[str, str]:
                           notes="cover dining", user_id=users[1]["id"])
     for ym in yms[:-1]:  # everything but the current month is closed, like a real household would
         core.close_month(conn, ym, users[0]["id"])
+    # Side-rail tags: quick filters over sets of categories (a category can be in several).
+    rail = [("Monthly bills", "scroll", [n for n, *_ in CATEGORIES if TRACK.get(n) == "bill"]),
+            ("Upcoming trip", "pouch", ["Travel", "Dining out", "Fun money"]),
+            ("Sinking funds", "coins", ["Car maintenance", "Home repairs", "Gifts", "Travel", "Insurance"]),
+            ("Alex", "letter", ["Fun money", "Gas", "Phone & internet"]),
+            ("Jordan", "letter", ["Groceries", "Gifts", "Subscriptions"])]
+    for sort, (name, icon, names) in enumerate(rail, 1):
+        tid = conn.execute("INSERT INTO category_tags(name, icon, sort) VALUES (?,?,?)", (name, icon, sort)).lastrowid
+        conn.executemany("INSERT INTO category_tag_members(tag_id, category_id) VALUES (?,?)", [(tid, cat[n]) for n in names if n in cat])
     conn.close()
     return "alex", password
 

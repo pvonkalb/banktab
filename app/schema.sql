@@ -160,3 +160,18 @@ CREATE TABLE IF NOT EXISTS card_txns (
     UNIQUE (card_id, date, description, amount_cents, dup_n)
 );
 CREATE INDEX IF NOT EXISTS ix_card_txns_date ON card_txns(date);
+
+-- Side-rail tags: a named set of categories that filters the Bank and Month pages (e.g. "Monthly bills",
+-- "Upcoming trip"). A category can be in any number of tags. Only a view: no money moves.
+CREATE TABLE IF NOT EXISTS category_tags (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    icon  TEXT NOT NULL DEFAULT 'letter',     -- letter (first letter of the name) or one of the pixel icons
+    sort  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS category_tag_members (
+    tag_id       INTEGER NOT NULL REFERENCES category_tags(id) ON DELETE CASCADE,
+    category_id  INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    PRIMARY KEY (tag_id, category_id)
+);

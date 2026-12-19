@@ -10,5 +10,6 @@
     if (theme === "system") theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "bank" : "paper";
     if (theme) d.setAttribute("data-theme", theme);
     if (t.accent) d.setAttribute("data-accent", t.accent);
+    if (t.style === "stone") d.classList.add("stone");
   } catch (e) { /* private mode etc: defaults are fine */ }
 })();

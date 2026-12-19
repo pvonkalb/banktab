@@ -11,7 +11,45 @@ const groupOrder = (groups, last = []) => {
   return [...GROUPS, "Other", ...Object.keys(groups).filter((g) => !known.includes(g)).sort(), ...last].filter((g) => groups[g]);
 };
 // Month page bank tabs: a symbol and a short name per group.
-const GROUP_GLYPH = { All: "∞", Needs: "☗", Fun: "★", "Investing - Long": "▲", "Investing - Short": "◆", Other: "■", Retired: "○" };
+
+// 12x12 pixel item icons for groups and side-rail tags (# outline, o accent, h highlight). Original art.
+const PIX_ART = {
+  coins: ["............", "...######...", "..#hhhhhh#..", "..#oooooo#..", "...######...", "..#hhhhhh#..",
+        "..#oooooo#..", "...######...", "..#hhhhhh#..", "..#oooooo#..", "...######...", "............"],
+  house: [".....##.....", "....#hh#....", "...#hooo#...", "..#hooooo#..", ".#hooooooo#.", "############",
+          ".#oooooooo#.", ".#oo##oooo#.", ".#oo##o##o#.", ".#oo##o##o#.", ".#oo##oooo#.", ".##########."],
+  pouch: ["............", "...##..##...", "....####....", ".....##.....", "...######...", "..#hhoooo#..",
+        ".#hhoooooo#.", ".#hooooooo#.", ".#oooooooo#.", ".#oooooooo#.", "..#oooooo#..", "...######..."],
+  scroll: ["............", "..########..", ".#hhhhhhhh#.", ".##########.", "..#oooooo#..", "..#o####o#..",
+        "..#oooooo#..", "..#o###oo#..", "..#oooooo#..", ".##########.", ".#hhhhhhhh#.", "..########.."],
+  shield: [".##########.", ".#hhhhoooo#.", ".#hhhhoooo#.", ".#hhhhoooo#.", ".#hhhhoooo#.", ".#oooohhhh#.",
+        ".#oooohhhh#.", "..#oohhhh#..", "...#oohh#...", "....#oh#....", ".....##.....", "............"],
+  chest: ["............", "..########..", ".#hhhhhhhh#.", "############", "#hooo##oooo#", "#oooo##oooo#",
+          "############", "#oooooooooo#", "#oooooooooo#", "#oooooooooo#", "#oooooooooo#", "############"],
+};
+const GROUP_ICON = { All: "coins", Needs: "house", Fun: "pouch", "Investing - Long": "scroll", "Investing - Short": "shield", Other: "chest", Retired: "chest" };
+// A group's icon (Retired is drawn gray).
+const gIcon = (group) => pixIcon(GROUP_ICON[group] || "chest", group === "Retired");
+function pixIcon(name, muted = false) {
+  const art = PIX_ART[name] || PIX_ART.chest;
+  const s = document.createElementNS(SVG_NS, "svg");
+  s.setAttribute("viewBox", "0 0 12 12"); s.setAttribute("class", "pix" + (muted ? " muted" : ""));
+  s.setAttribute("aria-hidden", "true"); s.setAttribute("shape-rendering", "crispEdges");
+  art.forEach((row, y) => {
+    for (let x = 0; x < 12;) {
+      const ch = row[x]; let w = 1;
+      while (x + w < 12 && row[x + w] === ch) w++;
+      if (ch !== ".") {
+        const r = document.createElementNS(SVG_NS, "rect");
+        r.setAttribute("x", x); r.setAttribute("y", y); r.setAttribute("width", w); r.setAttribute("height", 1);
+        r.setAttribute("class", ch === "#" ? "px-o" : ch === "h" ? "px-h" : "px-g");
+        s.append(r);
+      }
+      x += w;
+    }
+  });
+  return s;
+}
 const GROUP_SHORT = { "Investing - Long": "Long", "Investing - Short": "Short" };
 const INTENTS = [["want", "Want"], ["need", "Need"], ["necessity", "Necessity"], ["impulse", "Impulse"]];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -111,12 +149,13 @@ function resolveTheme(theme) {
   const t = LEGACY_THEME[theme] || theme || "bank";
   return t === "system" ? (darkQuery?.matches ? "bank" : "paper") : t;
 }
-darkQuery?.addEventListener?.("change", () => { if (S?.user?.theme === "system") applyTheme("system", S.user.accent); });
-function applyTheme(theme, accent) {
+darkQuery?.addEventListener?.("change", () => { if (S?.user?.theme === "system") applyTheme("system", S.user.accent, S.user.style); });
+function applyTheme(theme, accent, style) {
   const d = document.documentElement;
   d.setAttribute("data-theme", resolveTheme(theme));
   d.setAttribute("data-accent", accent || "gold");
-  try { localStorage.setItem("budget-theme", JSON.stringify({ theme, accent })); } catch { /* private mode */ }
+  d.classList.toggle("stone", style === "stone");
+  try { localStorage.setItem("budget-theme", JSON.stringify({ theme, accent, style })); } catch { /* private mode */ }
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", getComputedStyle(d).getPropertyValue("--bg").trim() || "#f6f7f5");
 }
@@ -436,9 +475,9 @@ function debugCard() {
 async function loadState(ym) {
   S = await api("GET", "/api/state" + (ym ? `?ym=${ym}` : ""));
   setCurrency(S.household.currency);
-  if (S.user.theme !== loadState.theme || S.user.accent !== loadState.accent) {
-    applyTheme(S.user.theme, S.user.accent);
-    loadState.theme = S.user.theme; loadState.accent = S.user.accent;
+  if (S.user.theme !== loadState.theme || S.user.accent !== loadState.accent || S.user.style !== loadState.style) {
+    applyTheme(S.user.theme, S.user.accent, S.user.style);
+    loadState.theme = S.user.theme; loadState.accent = S.user.accent; loadState.style = S.user.style;
   }
   return S;
 }
@@ -462,9 +501,194 @@ const reportsHref = () => `#/reports?by=${viewing.kind}&p=${periodOf(viewing.kin
 
 // Navigation: a left sidebar on a laptop; on a phone a bottom bar of Bank, Month, the round + Add in the
 // middle, Reports, and More (Trackers, Emergency fund, Cards and Settings, in a small pop-up menu).
+
+// Side-rail tags: a named set of categories (Monthly bills, Upcoming trip, a person...) that filters the
+// Bank and Month pages. Saved for the whole household; which one is picked is remembered per device.
+// A category can be in any number of tags, and picking one never moves money or changes a total's maths.
+const TAG_ON_KEY = "banktab.railTag", RAIL_WIDE_KEY = "banktab.railWide";
+const TAG_ICONS = [["letter", "First letter"], ["coins", "Coins"], ["house", "House"], ["pouch", "Pouch"], ["scroll", "Scroll"], ["shield", "Shield"], ["chest", "Chest"]];
+const railTags = () => S?.category_tags || [];
+function activeTag() {
+  let id = null;
+  try { id = +localStorage.getItem(TAG_ON_KEY) || null; } catch { /* private mode */ }
+  return railTags().find((t) => t.id === id) || null;
+}
+const tagFilterPage = () => /^#\/(bank|month)(\/|$)/.test(location.hash || "#/bank");
+const inTag = (c) => { const t = activeTag(); return !t || t.category_ids.includes(c.id); };
+function pickTag(id) {
+  try { id ? localStorage.setItem(TAG_ON_KEY, String(id)) : localStorage.removeItem(TAG_ON_KEY); } catch { /* fine */ }
+  if (tagFilterPage()) render(); else go(`#/bank/${viewYm()}`);
+}
+function tagBadge(t) {
+  return t.icon && t.icon !== "letter" ? pixIcon(t.icon) : el("span.pt-letter", { "aria-hidden": "true" }, (t.name.trim()[0] || "?").toUpperCase());
+}
+// Make or change a tag: its name, icon, and which categories it shows.
+function tagEditor(tag) {
+  const isNew = !tag, t = tag || { name: "", icon: "letter", category_ids: [] };
+  const err = el("p.err", { role: "alert" });
+  const name = el("input.input", { id: "tag-name", value: t.name, maxlength: 40, placeholder: "e.g. Upcoming trip, Paintball, Rachel", autocomplete: "off" });
+  let icon = t.icon;
+  const iconBtns = TAG_ICONS.map(([k, label]) => el("button.tag-ic", { type: "button", title: label, "aria-label": label, "aria-pressed": String(k === icon),
+    class: k === icon ? "on" : null, onclick: () => { icon = k; iconBtns.forEach((b, i) => { const on = TAG_ICONS[i][0] === k; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }); } },
+    k === "letter" ? el("span.pt-letter", {}, "A") : pixIcon(k)));
+  const groups = {};
+  for (const c of S.categories.filter((c) => !c.archived || t.category_ids.includes(c.id))) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
+  const boxes = [];
+  const picks = groupOrder(groups, ["Retired"]).map((g) => el("fieldset.tag-grp", {}, el("legend", {}, gIcon(g), " ", g),
+    groups[g].map((c) => { const b = el("input", { type: "checkbox", checked: t.category_ids.includes(c.id) }); b.dataset.id = c.id; boxes.push(b);
+      return el("label.check", {}, b, el("span", {}, c.name)); })));
+  const count = el("span.small.faint", {});
+  const recount = () => { const n = boxes.filter((b) => b.checked).length; count.textContent = n ? `${n} categor${n === 1 ? "y" : "ies"} picked` : "Pick at least one category"; };
+  boxes.forEach((b) => b.addEventListener("change", recount)); recount();
+  const saveBtn = el("button.btn.primary", { type: "submit" }, isNew ? "Make tag" : "Save");
+  const close = modal(isNew ? "New tag" : `Edit “${t.name}”`, el("form.form.tag-form", {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      const ids = boxes.filter((b) => b.checked).map((b) => +b.dataset.id);
+      if (!name.value.trim()) { err.textContent = "Give the tag a name."; name.focus(); return; }
+      if (!ids.length) { err.textContent = "Pick at least one category for the tag to show."; return; }
+      saveBtn.disabled = true;
+      try {
+        const body = { name: name.value, icon, category_ids: ids };
+        const r = isNew ? await api("POST", "/api/category-tags", body) : await api("PUT", `/api/category-tags/${t.id}`, body);
+        await loadState(S.summary.ym); close(); pickTag(isNew ? r.id : t.id);
+        toast(isNew ? `Made the ${name.value.trim()} tag` : "Tag saved");
+      } catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
+    } },
+    el("p.small.muted", { style: "margin:0" }, "A tag is a quick filter for the Bank and Month pages. Pick the categories it shows: a category can be in any number of tags, and no money moves. Everyone in the household sees the same tags."),
+    el("div.field", {}, el("label", { for: "tag-name" }, "Name"), name),
+    el("div.field", {}, el("span.label-row", {}, "Icon"), el("div.tag-icons", { role: "group", "aria-label": "Icon" }, iconBtns)),
+    el("div.field", {}, el("span.label-row", {}, "Categories ", count), el("div.tag-picks", {}, picks)),
+    err,
+    el("div.actions", {},
+      isNew ? null : el("button.btn.danger", { type: "button", onclick: () => confirmBox(`Delete the ${t.name} tag?`,
+        "Only the tag goes. Its categories, their money and every entry stay exactly as they are.", "Delete tag",
+        async () => { const wasOn = activeTag()?.id === t.id; await api("DELETE", `/api/category-tags/${t.id}`); close();
+          await loadState(S.summary.ym); if (wasOn) pickTag(null); else render(); toast("Tag deleted"); }, true) }, "Delete tag"),
+      el("span.grow", {}),
+      el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
+  name.focus();
+}
+function tagRail() {
+  const on = activeTag(), here = tagFilterPage(), tags = railTags();
+  const list = el("div.pt-list", {}, tags.map((t) => {
+    const picked = on && on.id === t.id;
+    return el("button.pt-slot", { type: "button", class: picked ? (here ? "on" : "on-dim") : null,
+      title: `${t.name}: shows ${t.category_ids.length} categor${t.category_ids.length === 1 ? "y" : "ies"}` + (picked ? (here ? " (showing now; click to show everything)" : " (picked; filters Bank and Month)") : ""),
+      "data-tip": t.name, "aria-pressed": String(!!picked), onclick: () => pickTag(picked && here ? null : t.id),
+      oncontextmenu: (e) => { e.preventDefault(); tagEditor(t); } },
+      tagBadge(t), el("span.pt-nm", {}, t.name));
+  }));
+  const scroll = (d) => list.scrollBy({ top: d * 120, behavior: "smooth" });
+  return el("div.pt-rail", {},
+    el("div.pt-div", {}, el("span", {}, "Tags")),
+    tags.length > 4 ? el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags up", onclick: () => scroll(-1) }, "▲") : null,
+    list,
+    tags.length > 4 ? el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags down", onclick: () => scroll(1) }, "▼") : null,
+    el("button.pt-slot.pt-add", { type: "button", title: tags.length ? "New tag" : "New tag: a quick filter for a set of categories, like Monthly bills or Upcoming trip",
+      "data-tip": tags.length ? "New tag" : "New tag (a quick filter for a set of categories)", onclick: () => tagEditor(null) },
+      el("span.pt-letter", {}, "+"), el("span.pt-nm", {}, "New tag")),
+    vaultRail(),
+    userBadge());
+}
+// Phones have no side rail: the same tags sit as a row of chips above the group tabs.
+function tagChips() {
+  const on = activeTag(), tags = railTags();
+  return el("div.tag-chips", { role: "group", "aria-label": "Tags" },
+    tags.map((t) => el("button.chip", { type: "button", class: on && on.id === t.id ? "on" : null, "aria-pressed": String(!!on && on.id === t.id),
+      onclick: () => pickTag(on && on.id === t.id ? null : t.id) }, tagBadge(t), " ", t.name)),
+    el("button.chip.tag-new", { type: "button", onclick: () => tagEditor(null) }, "+ Tag"));
+}
+// Off-budget accounts get their own rail section, so they never read as part of the Bank.
+function vaultRail() {
+  const nm = el("span.pt-nm", {}, "Emergency fund"), bal = el("span.pt-bal.num", {});
+  const slot = el("a.pt-slot.pt-vault", { href: "#/fund", class: location.hash.startsWith("#/fund") ? "on" : null,
+    title: "Emergency fund: your savings account, kept outside the budget", "data-tip": "Emergency fund (outside the budget)" },
+    pixIcon("shield"), el("span.pt-nm2", {}, nm, bal));
+  if (matchMedia("(min-width: 860px)").matches) api("GET", "/api/fund").then((f) => {
+    if (f && f.estimate != null) { bal.textContent = money(f.estimate);
+      slot.title = `Emergency fund: about ${money(f.estimate)} in savings, kept outside the budget (not in the Bank total)`; }
+  }).catch(() => { /* the label is enough */ });
+  return el("div.pt-vaults", {}, el("div.pt-div", {}, el("span", {}, "Vaults")), slot);
+}
+// Who is signed in, pinned at the bottom of the rail (the household's name stays at the top).
+function userBadge() {
+  const full = S.user.display_name || S.user.username, first = full.split(/\s+/)[0] || full;
+  const logout = async () => { await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; };
+  const menu = el("div.ub-menu", { role: "menu", hidden: true },
+    el("div.ub-who", {}, el("b", {}, full), el("span.small.faint", {}, S.user.email || S.user.username)),
+    el("a", { href: "#/settings?tab=account", role: "menuitem" }, "Account settings"),
+    el("button", { type: "button", role: "menuitem", title: "Logs you out so someone else in the household can log in", onclick: logout }, "Switch user"),
+    el("button.danger", { type: "button", role: "menuitem", onclick: logout }, "Log out"));
+  const close = (e) => {
+    if (e.type === "keydown" ? e.key === "Escape" : !wrap.contains(e.target)) setOpen(false);
+  };
+  const setOpen = (open) => {
+    menu.hidden = !open; btn.setAttribute("aria-expanded", String(open));
+    if (open) setTimeout(() => { document.addEventListener("click", close); document.addEventListener("keydown", close); });
+    else { document.removeEventListener("click", close); document.removeEventListener("keydown", close); }
+  };
+  const btn = el("button.ub-pill", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false", "data-tip": `${full} (signed in)`,
+    title: `Signed in as ${full}`, onclick: () => setOpen(menu.hidden) },
+    el("span.pt-letter", { "aria-hidden": "true" }, first[0].toUpperCase()),
+    el("span.ub-txt", {}, el("b", {}, first), el("small", {}, "Signed in")),
+    el("span.ub-chev", { "aria-hidden": "true" }, "▴"));
+  const wrap = el("div.ub", {}, menu, btn);
+  return wrap;
+}
+// Shown above the Bank and Month pages while a tag is filtering them.
+function tagBanner() {
+  const t = activeTag();
+  return t ? el("div.pt-banner", {}, tagBadge(t),
+    el("span.pt-banner-txt", {}, "Showing the ", el("b", {}, t.name), ` tag: ${t.category_ids.length} categor${t.category_ids.length === 1 ? "y" : "ies"}. Totals here are for just these.`),
+    el("span.grow", {}),
+    el("button.link-btn", { type: "button", onclick: () => tagEditor(t) }, "Edit tag"),
+    el("button.btn.sm", { type: "button", onclick: () => pickTag(null) }, "Show everything")) : null;
+}
+function railToggle() {
+  let wide = false;
+  try { wide = localStorage.getItem(RAIL_WIDE_KEY) === "1"; } catch { /* fine */ }
+  document.documentElement.classList.toggle("rail-wide", wide);
+  return el("button.pt-toggle", { type: "button", title: wide ? "Shrink the sidebar to icons" : "Show the sidebar's labels",
+    "aria-label": wide ? "Shrink sidebar" : "Expand sidebar", "aria-expanded": String(wide),
+    onclick: () => { try { localStorage.setItem(RAIL_WIDE_KEY, wide ? "0" : "1"); } catch { /* fine */ } render(); } }, wide ? "«" : "»");
+}
+// The budget category that holds money waiting to go to the emergency fund ("staging bucket").
+// Picked on the Emergency fund page; until then, a category named "Emergency fund".
+const isStage = (c) => !!S?.household?.fund_category_id && c.id === S.household.fund_category_id && !c.archived;
+function stageNote(c, ym) {
+  if (!isStage(c)) return null;
+  return el("span.stage-note", { title: "Staging bucket: money here is waiting to go to your emergency fund savings account. Sweep it there when you transfer." },
+    "↗ Staged for savings",
+    c.balance > 0 && monthStatus(ym) !== "closed" ? el("a.sweep", { href: `#/add?cat=${c.id}&fund=1&desc=${encodeURIComponent("Sweep to emergency fund")}&amount=${c.balance}&ym=${ym}`,
+      title: "Log the transfer: it's spent from this category and added to the emergency fund's balance", onclick: (e) => e.stopPropagation() }, " · Sweep ›") : null);
+}
+// Hover labels for the collapsed rail (one floating label, so the scrolling tag list can't clip it).
+(() => {
+  const tip = document.createElement("div"); tip.className = "rail-tip"; tip.hidden = true;
+  const show = (e) => {
+    const t = e.target.closest?.(".nav [data-tip]");
+    if (!t || document.documentElement.classList.contains("rail-wide") || innerWidth < 860) { tip.hidden = true; return; }
+    if (!tip.isConnected) document.body.append(tip);
+    const r = t.getBoundingClientRect();
+    tip.textContent = t.dataset.tip; tip.style.left = `${r.right + 10}px`; tip.style.top = `${r.top + r.height / 2}px`; tip.hidden = false;
+  };
+  document.addEventListener("mouseover", show); document.addEventListener("focusin", show);
+  document.addEventListener("scroll", () => { tip.hidden = true; }, true);
+})();
+// Quick actions above every page on a laptop: Add, search, Trackers. (Phones keep the bottom bar.)
+function quickBar(active) {
+  const q = el("input.input.qb-find", { type: "search", placeholder: "Search entries", "aria-label": "Search all entries",
+    onkeydown: (e) => { if (e.key === "Enter" && q.value.trim()) go(`#/search/${encodeURIComponent(q.value.trim())}`); } });
+  return el("div.quickbar", {},
+    el("a.qb-add", { href: "#/add" }, icon("plus"), "Add"),
+    q,
+    el("span.grow", {}),
+    el("a.qb-link", { href: "#/trackers", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"));
+}
 function shell(active, ...content) {
   const link = (href, name, label, key, extra) =>
-    el("a", { href, class: (active === key ? "on " : "") + (extra || "") },
+    el("a", { href, title: label, "data-tip": label, class: (active === key ? "on " : "") + (extra || "") },
       extra === "add-btn" ? el("span.plus", {}, icon(name)) : icon(name), el("span", {}, label));
   const menu = el("div.more-menu", { role: "menu", hidden: true },
     el("a", { href: "#/trackers", role: "menuitem", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"),
@@ -489,20 +713,21 @@ function shell(active, ...content) {
   };
   return el("div.shell", {},
     el("nav.nav", { "aria-label": "Main", onclick: toTop },
+      railToggle(),
       el("a.brand", { href: "#/bank", "aria-label": "Banktab home" },
         logo(),
         el("span", {}, el("b", {}, S.household.name), el("small", {}, "Banktab"))),
       link(`#/bank/${viewYm()}`, "bank", "Bank", "bank"),
       link(`#/month/${viewYm()}`, "month", "Month", "month"),
-      link("#/add", "plus", "Add", "add", "add-btn"),
+      link("#/add", "plus", "Add", "add", "add-btn rail-off"),
       link(reportsHref(), "chart", "Reports", "reports"),
-      link("#/trackers", "tag", "Trackers", "trackers", "wide-only"),
-      link("#/fund", "shield", "Emergency fund", "fund", "wide-only"),
+
       link("#/cards", "card", "Cards", "cards", "wide-only"),
       link("#/settings", "gear", "Settings", "settings", "wide-only"),
+      tagRail(),
       moreBtn, menu,
     ),
-    el("main", {}, ...dbgWrap(content)),
+    el("main", {}, quickBar(active), ...dbgWrap(content)),
   );
 }
 
@@ -999,6 +1224,9 @@ function monthHeader(base, ...right) {
       el("button.icon-btn", { "aria-label": "Next month", disabled: idx >= months.length - 1, onclick: () => go(`${base}/${months[idx + 1]}`) }, icon("right")),
       m.ym !== currentYm() ? el("a.btn.sm.now-btn", { href: `${base}/${currentYm()}` }, "This month") : null),
     el("span.pill", { class: isOpen ? "open" : null }, isOpen ? "Open" : "Closed"),
+    el("a.pill.lta", { href: "#/settings?tab=categories", title: "Income not yet given to a category. Only below $0 is a problem.",
+      class: m.unassigned < 0 ? "neg" : m.unassigned > 0 ? "pos" : "zero" },
+      el("span", {}, "Left to assign "), el("b.num", {}, money(m.unassigned))),
     ...right);
 }
 
@@ -1019,7 +1247,9 @@ function markText(c) {
   if (c.status === "fast") return "Spending faster than the month is passing.";
   return null;
 }
-const bankTone = (cents) => cents < 0 ? "neg" : cents > 0 ? "gold" : "faint";
+const bankTone = (cents) => cents < 0 ? "neg" : cents > 0 ? "gold" : "slate";
+// A category's bank number: gold = has money, gray = $0, red = below $0, amber = over this month but the bank covers it.
+const catTone = (c) => payback(c) ? bankTone(c.balance) : c.balance < 0 ? "neg" : c.status === "over" ? "amber" : bankTone(c.balance);
 
 // Shown wherever budgets are summed up: only a negative Left to assign is a problem.
 function overIncomeBanner(m) {
@@ -1041,7 +1271,7 @@ function groupTabs({ order, groups, storageKey, amount, dot, title, onPick }) {
   const def = (name, cats) => {
     const [cents, cls] = amount(cats), d = dot(cats);
     return (btns[name] = el("button.btab", { type: "button", role: "tab", title: title(name, cats, d), onclick: () => pick(name) },
-      el("span.btab-ic", { "aria-hidden": "true" }, GROUP_GLYPH[name] || "■"),
+      el("span.btab-ic", { "aria-hidden": "true" }, gIcon(name)),
       el("span.btab-nm", {}, GROUP_SHORT[name] || name),
       el("span.btab-lf.num", { class: cls }, money(cents)),
       d ? el("span.btab-dot", { class: d }) : null));
@@ -1069,7 +1299,7 @@ async function renderBank(ym) {
     el("a.btn.sm", { href: `#/month/${pending[0]}` }, "Go to month")) : null;
 
   // Retired categories only show up while they still hold money or had activity this month.
-  const cats = m.categories.filter((c) => !c.archived || c.balance || c.spent);
+  const cats = m.categories.filter((c) => (!c.archived || c.balance || c.spent) && inTag(c));
   const groups = {};
   for (const c of cats) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
   const order = groupOrder(groups, ["Retired"]);
@@ -1097,7 +1327,7 @@ async function renderBank(ym) {
     const line = (label, cents, cls) => [el("dt", {}, label), el("dd.num", { class: cls }, money(cents))];
     const text = markText(c) || (c.balance > 0 ? `${c.name} can spend up to ${money(c.balance)} without going below $0.` : "Nothing saved up here yet.");
     return el("div.slot-det", { role: "region", "aria-label": `${c.name} breakdown` },
-      el("div.slot-det-h", {}, el("strong", {}, `${GROUP_GLYPH[groupOf(c)] || "■"} ${c.name}`),
+      el("div.slot-det-h", {}, el("strong", {}, [gIcon(groupOf(c)), " ", c.name, " "]),
         el("button.icon-btn", { type: "button", "aria-label": "Close", onclick: () => toggle(c.id) }, "×")),
       el("dl.slot-sum", {},
         line(`Carried in from ${prevShort}`, carried, carried < 0 ? "neg" : null),
@@ -1119,9 +1349,9 @@ async function renderBank(ym) {
       title: markText(c), "aria-label": `${c.name}, bank ${amt}, ${line}` + (markText(c) ? `. ${markText(c)}` : ""),
       onclick: () => toggle(c.id) },
       mk ? el("span.slot-mark", { class: mk, "aria-hidden": "true" }) : null,
-      el("span.slot-ic", { "aria-hidden": "true" }, GROUP_GLYPH[groupOf(c)] || "■"),
-      el("span.slot-amt.num", { class: [bankTone(c.balance), amt.length > 10 && "long"].filter(Boolean).join(" ") }, amt),
-      el("span.slot-nm", {}, c.name),
+      el("span.slot-ic", { "aria-hidden": "true" }, gIcon(groupOf(c))),
+      el("span.slot-amt.num", { class: [catTone(c), amt.length > 10 && "long"].filter(Boolean).join(" ") }, amt),
+      el("span.slot-nm", {}, c.name), isStage(c) ? el("span.stage-note.tile", {}, "↗ Staged for savings") : null,
       el("span.slot-mo.num", { class: payback(c) ? null : catLeftClass(c) }, line)),
       on ? detail(c) : null];
   }
@@ -1130,16 +1360,16 @@ async function renderBank(ym) {
     const rows = [];
     for (const g of gs) {
       const gc = groups[g];
-      if (all) rows.push(el("tr.grp", {}, el("td", {}, `${GROUP_GLYPH[g] || "■"} ${g}`), el("td", {}),
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", g, " "]), el("td", {}),
         el("td.r.num", { class: bankTone(bankOf(gc)) }, money(bankOf(gc)))));
       for (const c of gc) {
         const mk = markOf(c), on = open === c.id;
         rows.push(el("tr.click", { "data-cat": c.id, tabindex: "0", "aria-expanded": String(on), class: on ? "sel" : null,
           title: markText(c), onclick: () => toggle(c.id),
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(c.id); } } },
-          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), c.name, payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
+          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), c.name, stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null, payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
           el("td.r.num", { class: payback(c) ? "faint" : catLeftClass(c) }, payback(c) ? "–" : money(c.left)),
-          el("td.r.num.b", { class: bankTone(c.balance) }, money(c.balance))));
+          el("td.r.num.b", { class: catTone(c) }, money(c.balance))));
         if (on) rows.push(el("tr.det", {}, el("td", { colspan: "3" }, detail(c))));
       }
     }
@@ -1149,14 +1379,14 @@ async function renderBank(ym) {
       el("tbody", {}, rows),
       el("tfoot", {}, el("tr", {}, el("td", {}, "Total"),
         el("td.r.num", { class: leftClass(shown.reduce((a, c) => a + c.left, 0), bankOf(shown)) }, money(shown.reduce((a, c) => a + c.left, 0))),
-        el("td.r.num", { class: bankTone(bankOf(shown)) }, money(bankOf(shown)))))));
+        el("td.r.num", { class: bankTone(bankOf(shown)) }, money(bankOf(shown)))))), el("p.table-legend", {}, el("b", {}, "*"), " Budget set from your Bills list · ", el("span.gold", {}, "gold"), " funded · ", el("span.slate", {}, "gray"), " $0 · ", el("span.amber", {}, "amber"), " over this month (bank covers it) · ", el("span.neg", {}, "red"), " below $0"));
   }
 
   function draw() {
     const name = tabs.tab, all = name === "All", gs = all ? order : [name];
     if (!order.length) return content.replaceChildren(el("div.empty", {}, "No categories yet. Add some in Settings → Categories."));
     content.replaceChildren(...(view === "list" ? [listView(gs, all)] : gs.flatMap((g) => [
-      all ? el("div.bank-sep", {}, `${GROUP_GLYPH[g] || "■"} ${g} `, el("span.num", { class: bankTone(bankOf(groups[g])) }, money(bankOf(groups[g])))) : null,
+      all ? el("div.bank-sep", {}, [gIcon(g), " ", g, " "], el("span.num", { class: bankTone(bankOf(groups[g])) }, money(bankOf(groups[g])))) : null,
       el("div.slots", {}, groups[g].map(tile))]).filter(Boolean)));
   }
 
@@ -1176,7 +1406,7 @@ async function renderBank(ym) {
 
   $app.replaceChildren(shell("bank",
     monthHeader("#/bank", monthAction()),
-    howItWorks(), banner, overIncomeBanner(m),
+    tagBanner(), tagChips(), howItWorks(), banner, overIncomeBanner(m),
     el("div.bank-total", {}, el("span.lbl", {}, "The Bank"),
       el("span.num", { class: bankTone(m.bank_total), title: "Everything your categories have saved up, over all months" }, money(m.bank_total))),
     tabs.bar,
@@ -1321,7 +1551,7 @@ async function renderMonth(ym) {
   function build() {
     m = S.summary;
     groups = {};
-    for (const c of m.categories) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
+    for (const c of m.categories.filter(inTag)) (groups[c.archived ? "Retired" : c.grp || "Other"] ||= []).push(c);
     order = groupOrder(groups, ["Retired"]);
     const prev = tabs ? tabs.tab : null;
     // Group tabs (shared with the Bank page): here each shows what its group has left this month.
@@ -1345,16 +1575,16 @@ async function renderMonth(ym) {
     const rows = [];
     for (const g of all ? order : [tab]) {
       const gc = groups[g];
-      if (all) rows.push(el("tr.grp", {}, el("td", {}, `${GROUP_GLYPH[g] || "■"} ${g}`), el("td.r.num", {}, money(sumOf(gc, "spent"))),
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", g, " "]), el("td.r.num", {}, money(sumOf(gc, "spent"))),
         el("td.r.num", {}, money(sumOf(gc, "left"))), el("td.r.num", { class: bankTone(sumOf(gc, "balance")) }, money(sumOf(gc, "balance")))));
       for (const c of gc) {
         const mk = markOf(c);
         rows.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`), title: markText(c) },
-          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name),
+          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name), stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null,
             payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
           el("td.r.num", {}, money(c.spent)),
           el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
-          el("td.r.num", { class: bankTone(c.balance) }, coverLink(c, m.ym), coverLink(c, m.ym) ? " " : null, money(c.balance))));
+          el("td.r.num", { class: catTone(c) }, coverLink(c, m.ym), coverLink(c, m.ym) ? " " : null, money(c.balance))));
       }
     }
     quickHolder.replaceChildren(head, el("div.card.table-wrap", {}, el("table.t.month-quick", {},
@@ -1362,7 +1592,7 @@ async function renderMonth(ym) {
       el("tbody", {}, rows),
       el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num", {}, money(sumOf(shown, "spent"))),
         el("td.r.num", { class: leftClass(sumOf(shown, "left"), sumOf(shown, "balance")) }, money(sumOf(shown, "left"))),
-        el("td.r.num", { class: bankTone(sumOf(shown, "balance")) }, money(sumOf(shown, "balance"))))))));
+        el("td.r.num", { class: bankTone(sumOf(shown, "balance")) }, money(sumOf(shown, "balance")))))), el("p.table-legend", {}, el("b", {}, "*"), " Budget set from your Bills list · ", el("span.gold", {}, "gold"), " funded · ", el("span.slate", {}, "gray"), " $0 · ", el("span.amber", {}, "amber"), " over this month (bank covers it) · ", el("span.neg", {}, "red"), " below $0")));
   }
 
   // One entry, sheet style. Spending shows as a plain cost; money coming in shows as +, with a label.
@@ -1377,7 +1607,7 @@ async function renderMonth(ym) {
   function entryRow(t) {
     const label = kindLabel(t), money_in = t.amount_cents < 0;
     const open = () => isOpen ? go(`#/edit/${t.id}`) : closedEntrySheet(t);
-    return el("tr.click.entry", { tabindex: "0", "data-id": t.id, class: t.id === justAdded ? "flash" : null, onclick: open,
+    return el("tr.click.entry", { tabindex: "0", "data-id": t.id, class: [t.id === justAdded && "flash", t.kind === "move" && "move-row"].filter(Boolean).join(" ") || null, onclick: open,
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } },
       el("td.e-date", {}, t.date ? dateLabel(t.date) : el("span.faint", { title: "No date" }, "—")),
       el("td.e-desc", {}, descOf(t), fundTag(t), t.tag_ids.map((id) => tagById(id) ? el("span.tag-chip", {}, tagById(id).name) : null)),
@@ -1411,7 +1641,7 @@ async function renderMonth(ym) {
 
   let justAdded = null;
   function drawEntries() {
-    const tab = tabs.tab, ids = tab === "All" ? null : new Set(catsIn(tab).map((c) => c.id));
+    const tab = tabs.tab, ids = tab === "All" && !activeTag() ? null : new Set(catsIn(tab).map((c) => c.id));
     const q = find.value.trim().toLowerCase();
     let shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
     if (q) shown = shown.filter((t) => textOf(t).includes(q));
@@ -1521,7 +1751,7 @@ async function renderMonth(ym) {
   }
 
   $app.replaceChildren(shell("month",
-    monthHeader("#/month", monthAction()), banner, overIncomeBanner(m), tabsHolder, quickHolder,
+    monthHeader("#/month", monthAction()), tagBanner(), tagChips(), banner, overIncomeBanner(m), tabsHolder, quickHolder,
     el("div.section-h.entries-h", {}, entriesH, countEl,
       el("div.actions", {}, find, phoneSort,
         isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null,
@@ -1853,7 +2083,7 @@ async function renderEntryForm(params, editId) {
     inputmode: "decimal", placeholder: "0.00", "aria-label": "Amount", autocomplete: "off",
     value: existing ? centsToInput(Math.abs(existing.amount_cents)) : params.get("amount") > 0 ? centsToInput(+params.get("amount")) : "",
   });
-  const desc = el("input.input", { list: "desc-list", placeholder: "e.g. costco", value: existing?.description || "", autocomplete: "off", maxlength: 200 });
+  const desc = el("input.input", { list: "desc-list", placeholder: "e.g. costco", value: existing?.description || params.get("desc") || "", autocomplete: "off", maxlength: 200 });
   const notes = el("textarea.input", { placeholder: "Optional", maxlength: 1000 }, existing?.notes || "");
   const date = el("input.input", { type: "date", value: existing ? (existing.date || "") : todayISO(), "aria-label": "Date" });
   const defaultYm = () => {
@@ -1869,7 +2099,7 @@ async function renderEntryForm(params, editId) {
   const reimbursed = el("input", { type: "checkbox", checked: existing?.reimbursed });
   // Sent to / came from the emergency fund kept outside the budget. The budget maths is the same
   // either way; it only feeds the Emergency fund page's estimate and Reports' Saved & invested tile.
-  const fundBox = el("input", { type: "checkbox", id: "fund-flag", checked: !!existing?.fund });
+  const fundBox = el("input", { type: "checkbox", id: "fund-flag", checked: !!existing?.fund || params.get("fund") === "1" });
   const fundTitle = el("span", {});
   const err = el("p.err", { role: "alert" });
 
@@ -2260,7 +2490,7 @@ async function renderFund() {
   const total = order.reduce((s, g) => s + per[g], 0), need = per.Needs || 0, fun = per.Fun || 0;
   // Rounded down, so "3.0 months" never shows while 3 months still has money to go.
   const covers = (m) => `${(Math.floor((bal * 10) / m) / 10).toFixed(1)} mo`;
-  const glyph = (g) => el("span.g", { "aria-hidden": "true" }, GROUP_GLYPH[g] || "■");
+  const glyph = (g) => el("span.g", { "aria-hidden": "true" }, gIcon(g));
 
   let savings;
   if (bal == null) {
@@ -2325,10 +2555,33 @@ async function renderFund() {
 
   $app.replaceChildren(shell("fund",
     topBar("Emergency fund", null),
+    el("div.vault-badges", {}, el("span.vb.acct", {}, "Account"), el("span.vb.off", {}, "Off-budget"),
+      el("span.small.faint", {}, `Not part of the Bank's ${money(S.summary.categories.reduce((a, c) => a + c.balance, 0))}. Money gets here when you log a transfer marked “emergency fund”.`)),
     el("p.muted", { style: "margin-top:0" }, "What your budget costs over 3, 6 and 12 months, and how long the money in your " +
       "emergency savings (kept outside the budget, like a savings account) would last if the paychecks stopped. " +
       "The balance you enter here never changes the budget."),
-    savings, scenCard, groupCard));
+    savings, stageCard(), scenCard, groupCard));
+}
+
+// Which budget category saves up money on its way to the savings account. Only labels depend on it.
+function stageCard() {
+  const cats = S.summary.categories.filter((c) => !c.archived && !payback(c));
+  const cur = S.household.fund_category_id || 0, c = cats.find((x) => x.id === cur);
+  const sel = el("select.input", { "aria-label": "Staging bucket", style: "max-width:260px",
+    onchange: async () => {
+      sel.disabled = true;
+      try { await api("PATCH", "/api/household/fund-category", { category_id: +sel.value }); await renderFund(); toast(+sel.value ? "Staging bucket set" : "No staging bucket"); }
+      catch (x) { toast(x.message, true); sel.disabled = false; }
+    } },
+    el("option", { value: "0", selected: !c }, "None"),
+    cats.map((x) => el("option", { value: x.id, selected: x.id === cur }, x.name)));
+  return el("div.card.pad", { style: "margin-bottom:14px" },
+    el("div.section-title", {}, el("span", {}, "Staging bucket")),
+    el("p.small.muted", { style: "margin:0 0 10px" }, "The budget category you save in before moving money to the savings account. " +
+      "It gets a “↗ Staged for savings” label, and a Sweep link that logs the transfer: spent from that category, added to the balance above."),
+    el("div.actions", { style: "gap:12px;align-items:center;flex-wrap:wrap" }, sel,
+      c ? el("span.small", {}, "Bank now: ", el("b.num", { class: bankTone(c.balance) }, money(c.balance))) : null,
+      c && c.balance > 0 && S.summary.status === "open" ? el("a.btn.sm", { href: `#/add?cat=${c.id}&fund=1&desc=${encodeURIComponent("Sweep to emergency fund")}&amount=${c.balance}&ym=${S.summary.ym}` }, `Sweep ${money(c.balance)} ›`) : null));
 }
 
 function fundDialog(f) {
@@ -2792,7 +3045,7 @@ async function renderBudgetCheck(params) {
     el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Budget"), el("th.r", {}, "Avg spent"), el("th.r", {}, "Difference"),
       el("th", {}, "Each month"), el("th", {}, "Suggestion"))),
     el("tbody", {}, order.map((g) => [
-      el("tr.bc-g", {}, el("td", { colspan: 6 }, el("span", { "aria-hidden": "true" }, `${GROUP_GLYPH[g] || "■"} `), g)),
+      el("tr.bc-g", {}, el("td", { colspan: 6 }, el("span", { "aria-hidden": "true" }, [gIcon(g), " "]), g)),
       groups[g].map((c) => el("tr.bc-r", { tabindex: 0, role: "link", "aria-label": `${c.name}: open its page`,
         onclick: () => go(`#/cat/${c.id}/${d.end}`), onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) go(`#/cat/${c.id}/${d.end}`); } },
         el("td.bc-name", {}, c.name),
@@ -3565,7 +3818,7 @@ async function settingsCategories(body) {
       el("td.cs-name", { "data-l": "Name" }, name),
       el("td", { "data-l": "Group" }, grp),
       el("td", { "data-l": "Track" }, track),
-      el("td.r", { "data-l": "Monthly" }, budget, c.budget_from_bills ? el("div.small.faint", {}, "from bills") : null),
+      el("td.r", { "data-l": "Monthly" }, budget, c.budget_from_bills ? el("div.small.faint.from-bills", {}, "from bills") : null),
       el("td", { "data-l": "Reports" }, el("label.check", { title: "Reports also show this category's spending as invested (it still counts as spent)" },
         el("input", { type: "checkbox", checked: !!c.is_investment, onchange: (e) => save(c.id, { is_investment: e.target.checked }) }), "Investment")),
       el("td.cs-acts", {}, el("div.actions", { style: "flex-wrap:nowrap;gap:4px" },
@@ -3823,8 +4076,8 @@ function settingsAppearance(body) {
   const save = async (patch) => {
     // The Bank theme comes with gold; any accent can still be picked afterwards.
     if (patch.theme === "bank" && S.user.theme !== "bank" && !patch.accent) patch = { ...patch, accent: "gold" };
-    const theme = patch.theme || S.user.theme, accent = patch.accent || S.user.accent;
-    applyTheme(theme, accent);  // instant; the server copy makes it follow you to other devices
+    const theme = patch.theme || S.user.theme, accent = patch.accent || S.user.accent, style = patch.style || S.user.style;
+    applyTheme(theme, accent, style);  // instant; the server copy makes it follow you to other devices
     try { await api("PATCH", "/api/account", patch); await loadState(); draw(); } catch (x) { toast(x.message, true); }
   };
   const wrap = el("div", {});
@@ -3836,6 +4089,15 @@ function settingsAppearance(body) {
       },
         el("span.theme-preview", { "data-preview": k }, el("i"), el("b"), el("u")),
         el("span.theme-name", {}, label), el("span.small.faint", {}, sub)))),
+      el("div.group-h", {}, el("span", {}, "Window style")),
+      el("div.theme-grid", {}, [["sleek", "Sleek + bevels", "Clean dark app with raised edges"], ["stone", "Stone window", "Carved, beveled bank-window frames around tables and tiles"]].map(([k, label, sub]) => {
+        const cur = S.user.style || "sleek";
+        return el("button.theme-card", { type: "button", class: cur === k ? "on" : null, "aria-pressed": String(cur === k),
+          onclick: () => save({ style: k }) },
+          el("span.style-preview", { "data-style": k }, el("i"), el("b"), el("u")),
+          el("span.theme-name", {}, label), el("span.small.faint", {}, sub));
+      })),
+      el("p.small.faint", { style: "margin-top:4px" }, "Stone window shows with the dark Bank theme; Paper stays clean either way."),
       el("div.group-h", {}, el("span", {}, "Accent color")),
       el("div.accent-row", {}, ACCENTS.map(([k, label, hex]) => el("button.accent-dot", {
         type: "button", class: S.user.accent === k ? "on" : null, "aria-pressed": S.user.accent === k, "aria-label": label, title: label,

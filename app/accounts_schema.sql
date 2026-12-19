@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS households (
     fund_cents  INTEGER,                      -- emergency fund balance kept outside the budget (optional)
     fund_as_of  TEXT,                         -- date that balance was last entered
     fund_set_at TEXT,                         -- UTC time it was entered; transfers logged after adjust the estimate
+    fund_category_id INTEGER,                 -- budget category staged for the fund: NULL = the one named 'Emergency fund', 0 = none
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS users (
     role              TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'member')),
     theme             TEXT NOT NULL DEFAULT 'bank',           -- bank (dark) / paper (light) / system (follows the device)
     accent            TEXT NOT NULL DEFAULT 'gold',
+    style             TEXT NOT NULL DEFAULT 'sleek',          -- window style: sleek / stone (beveled frames)
     totp_secret       TEXT,                                   -- two-step login secret (set while turning it on)
     totp_on_at        TEXT,                                   -- when two-step login was turned on; NULL = off
     totp_last_step    INTEGER,                                -- last code step used, so codes can't be replayed

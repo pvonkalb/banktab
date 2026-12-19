@@ -179,8 +179,8 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 # ---------------------------------------------------------------- sessions
 
 USER_SQL = """SELECT u.id, u.username, u.email, u.email_verified_at, u.display_name, u.household_id, u.role,
-                     u.theme, u.accent, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency,
-                     h.buffer_cents, h.fund_cents, h.fund_as_of, h.fund_set_at
+                     u.theme, u.accent, u.style, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency,
+                     h.buffer_cents, h.fund_cents, h.fund_as_of, h.fund_set_at, h.fund_category_id
               FROM users u JOIN households h ON h.id = u.household_id"""
 
 
@@ -741,6 +741,36 @@ def set_fund(body: FundPatch, user=Depends(current_user), conn=Depends(acct)):
     return {"fund_cents": body.fund_cents, "fund_as_of": as_of}
 
 
+class FundCategory(BaseModel):
+    category_id: StrictInt | None = Field(..., ge=0, lt=2**31)   # 0 = no staging bucket; null = the one named "Emergency fund"
+
+
+@app.patch("/api/household/fund-category")
+def set_fund_category(body: FundCategory, user=Depends(current_user), conn=Depends(acct)):
+    """Which budget category holds money waiting to go to the emergency fund (the "staging bucket").
+    Only changes labels: the budget maths never depends on it. Any member can change it."""
+    if body.category_id:
+        c = household_conn(user["household_id"]).execute(
+            "SELECT archived FROM categories WHERE id=?", (body.category_id,)).fetchone()
+        if c is None:
+            raise HTTPException(404, "No such category")
+        if c["archived"]:
+            raise core.BudgetError("That category is retired. Pick one you still use.")
+    conn.execute("UPDATE households SET fund_category_id=? WHERE id=?", (body.category_id, user["household_id"]))
+    return {"ok": True}
+
+
+def _fund_category(conn, stored):
+    """The staging bucket's category id, or None. Not set yet: a category called "Emergency fund"."""
+    if stored == 0:
+        return None
+    if stored is not None:
+        row = conn.execute("SELECT id FROM categories WHERE id=? AND archived=0", (stored,)).fetchone()
+        return row["id"] if row else None
+    row = conn.execute("SELECT id FROM categories WHERE lower(name)='emergency fund' AND archived=0").fetchone()
+    return row["id"] if row else None
+
+
 @app.get("/api/fund")
 def fund(user=Depends(current_user), conn=Depends(db)):
     """The emergency fund estimate: the balance last typed in, plus spends sent to the fund and
@@ -865,6 +895,7 @@ class AccountPatch(BaseModel):
     email: str | None = Field(None, max_length=254)
     theme: Literal["bank", "paper", "system"] | None = None
     accent: Literal["teal", "blue", "violet", "rose", "amber", "green", "graphite", "gold"] | None = None
+    style: Literal["sleek", "stone"] | None = None
 
 
 @app.patch("/api/account")
@@ -874,6 +905,8 @@ def edit_account(body: AccountPatch, request: Request, user=Depends(current_user
         conn.execute("UPDATE users SET theme=? WHERE id=?", (body.theme, user["id"]))
     if body.accent:
         conn.execute("UPDATE users SET accent=? WHERE id=?", (body.accent, user["id"]))
+    if body.style:
+        conn.execute("UPDATE users SET style=? WHERE id=?", (body.style, user["id"]))
     if body.display_name:
         conn.execute("UPDATE users SET display_name=? WHERE id=?", (body.display_name.strip(), user["id"]))
         hconn = household_conn(user["household_id"])
@@ -1060,6 +1093,16 @@ def _cats(conn):
         "FROM categories ORDER BY archived, sort, name")]
 
 
+def _category_tags(conn):
+    tags = [dict(r) for r in conn.execute("SELECT id, name, icon, sort FROM category_tags ORDER BY sort, id")]
+    members = {}
+    for r in conn.execute("SELECT m.tag_id, m.category_id FROM category_tag_members m JOIN categories c ON c.id = m.category_id"):
+        members.setdefault(r["tag_id"], []).append(r["category_id"])
+    for t in tags:
+        t["category_ids"] = members.get(t["id"], [])
+    return tags
+
+
 def _tags(conn):
     return [dict(r) for r in conn.execute("SELECT id, name, kind, archived FROM tags ORDER BY archived, name")]
 
@@ -1074,16 +1117,18 @@ def state(ym: str | None = None, user=Depends(current_user), conn=Depends(db)):
         ym = opens[-1] if opens else months[-1]["ym"]
     core.valid_ym(ym)
     return {
-        "user": {**{k: user[k] for k in ("id", "username", "email", "display_name", "role", "theme", "accent")},
+        "user": {**{k: user[k] for k in ("id", "username", "email", "display_name", "role", "theme", "accent", "style")},
                  "twofa": bool(user["totp_on_at"])},
         "household": {"id": user["household_id"], "name": user["household_name"], "setup_done": bool(user["setup_done"]),
                       "currency": user["currency"], "buffer_cents": user["buffer_cents"],
-                      "fund_cents": user["fund_cents"], "fund_as_of": user["fund_as_of"]},
+                      "fund_cents": user["fund_cents"], "fund_as_of": user["fund_as_of"],
+                      "fund_category_id": _fund_category(conn, user["fund_category_id"])},
         "today": dt.date.today().isoformat(),
         "months": months,
         "summary": core.month_summary(conn, ym),
         "categories": _cats(conn),
         "tags": _tags(conn),
+        "category_tags": _category_tags(conn),
         "users": [dict(r) for r in conn.execute("SELECT id, display_name FROM users")],
     }
 
@@ -1817,6 +1862,66 @@ def delete_tag(tid: int, user=Depends(current_user), conn=Depends(db)):
         conn.executemany("DELETE FROM transactions WHERE id=? AND kind='record'", [(i,) for i in ids])
         conn.execute("DELETE FROM tags WHERE id=?", (tid,))
     return {"ok": True, "records_deleted": len(ids)}
+
+
+# ---------------------------------------------------------------- side-rail tags (sets of categories)
+
+CATEGORY_TAG_ICONS = ("letter", "coins", "house", "pouch", "scroll", "shield", "chest")
+MAX_CATEGORY_TAGS = 40
+
+
+class CategoryTagIn(BaseModel):
+    name: str = Field(max_length=40)
+    icon: Literal[CATEGORY_TAG_ICONS] = "letter"
+    category_ids: list[StrictInt] = Field(default_factory=list, max_length=500)
+
+
+def _category_tag_check(conn, body: CategoryTagIn, tid: int | None = None) -> tuple[str, list[int]]:
+    name = " ".join(body.name.split())
+    if not name:
+        raise core.BudgetError("Give the tag a name")
+    same = conn.execute("SELECT name FROM category_tags WHERE lower(name)=lower(?) AND id IS NOT ?", (name, tid)).fetchone()
+    if same:
+        raise core.BudgetError(f"There's already a tag called {same[0]}")
+    ids = sorted(set(body.category_ids))
+    if ids:
+        found = {r[0] for r in conn.execute(f"SELECT id FROM categories WHERE id IN ({','.join('?' * len(ids))})", ids)}
+        if len(found) != len(ids):
+            raise core.BudgetError("One of those categories doesn't exist any more. Reload and try again.")
+    return name, ids
+
+
+@app.post("/api/category-tags")
+def add_category_tag(body: CategoryTagIn, user=Depends(current_user), conn=Depends(db)):
+    name, ids = _category_tag_check(conn, body)
+    with core.tx(conn):
+        if conn.execute("SELECT count(*) FROM category_tags").fetchone()[0] >= MAX_CATEGORY_TAGS:
+            raise core.BudgetError(f"That's the most tags there can be ({MAX_CATEGORY_TAGS}). Delete one first.")
+        sort = conn.execute("SELECT COALESCE(max(sort), 0) + 1 FROM category_tags").fetchone()[0]
+        tid = conn.execute("INSERT INTO category_tags(name, icon, sort) VALUES (?,?,?)", (name, body.icon, sort)).lastrowid
+        conn.executemany("INSERT INTO category_tag_members(tag_id, category_id) VALUES (?,?)", [(tid, c) for c in ids])
+    return {"id": tid}
+
+
+@app.put("/api/category-tags/{tid}")
+def edit_category_tag(tid: int, body: CategoryTagIn, user=Depends(current_user), conn=Depends(db)):
+    if not conn.execute("SELECT 1 FROM category_tags WHERE id=?", (tid,)).fetchone():
+        raise HTTPException(404, "That tag was deleted. Reload to see the current ones.")
+    name, ids = _category_tag_check(conn, body, tid)
+    with core.tx(conn):
+        conn.execute("UPDATE category_tags SET name=?, icon=? WHERE id=?", (name, body.icon, tid))
+        conn.execute("DELETE FROM category_tag_members WHERE tag_id=?", (tid,))
+        conn.executemany("INSERT INTO category_tag_members(tag_id, category_id) VALUES (?,?)", [(tid, c) for c in ids])
+    return {"ok": True}
+
+
+@app.delete("/api/category-tags/{tid}")
+def delete_category_tag(tid: int, user=Depends(current_user), conn=Depends(db)):
+    """Only the tag goes; its categories and their money are untouched."""
+    with core.tx(conn):
+        if not conn.execute("DELETE FROM category_tags WHERE id=?", (tid,)).rowcount:
+            raise HTTPException(404, "That tag was already deleted.")
+    return {"ok": True}
 
 
 def _cell(v):
