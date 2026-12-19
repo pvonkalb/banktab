@@ -433,8 +433,8 @@ kbd { font-family: var(--num); font-size: 12px; border: 1px solid var(--line); b
 /* Logo drawn in the current accent color */
 svg.logo { flex: none; width: 34px; height: 34px; }
 .login-brand svg.logo { width: 36px; height: 36px; }
-svg.logo .logo-bg { fill: var(--accent); }
-svg.logo .logo-fg { stroke: var(--accent-ink); }
+svg.logo { border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.45); }
+@media (min-width: 860px) { .nav .brand svg.logo { width: 36px; height: 36px; } html.rail-wide .nav .brand svg.logo { width: 38px; height: 38px; } }
 
 /* Savings goals (dashboard card + category page) */
 .goals { overflow: hidden; }

@@ -112,15 +112,21 @@ const ICONS = {
   card: "M3 6h18v12H3zM3 10h18M7 15h4",
   worth: "M3 17l6-6 4 4 8-8M15 7h6v6",
 };
+// The app icon (same as icon.svg: dark wood, a thin gold rim, a gold envelope), drawn inline so it stays crisp.
+let logoN = 0;
 function logo() {
-  const s = document.createElementNS(SVG_NS, "svg");
+  const s = document.createElementNS(SVG_NS, "svg"), gid = `logo-wood-${++logoN}`;
   s.setAttribute("viewBox", "0 0 64 64");
   s.setAttribute("class", "logo");
   s.setAttribute("aria-hidden", "true");
-  const mk = (tag, attrs) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
-  s.append(mk("rect", { width: 64, height: 64, rx: 14, class: "logo-bg" }),
-    mk("rect", { x: 12, y: 19, width: 40, height: 28, rx: 4, fill: "none", class: "logo-fg", "stroke-width": 4 }),
-    mk("path", { d: "M13 21l19 14 19-14", fill: "none", class: "logo-fg", "stroke-width": 4, "stroke-linejoin": "round" }));
+  const mk = (tag, attrs, ...kids) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; };
+  s.append(
+    mk("defs", {}, mk("linearGradient", { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 },
+      mk("stop", { offset: 0, "stop-color": "#3a2c1d" }), mk("stop", { offset: 1, "stop-color": "#1f170f" }))),
+    mk("rect", { width: 64, height: 64, rx: 14, fill: `url(#${gid})` }),
+    mk("rect", { x: 2.5, y: 2.5, width: 59, height: 59, rx: 12, fill: "none", stroke: "#8a6410", "stroke-width": 1.5 }),
+    mk("rect", { x: 12, y: 19, width: 40, height: 28, rx: 4, fill: "none", stroke: "#e8b941", "stroke-width": 4 }),
+    mk("path", { d: "M13 21l19 14 19-14", fill: "none", stroke: "#e8b941", "stroke-width": 4, "stroke-linejoin": "round" }));
   return s;
 }
 
