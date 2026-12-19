@@ -13,7 +13,7 @@
   <img alt="No build step" src="https://img.shields.io/badge/front%20end-no%20build%20step-0f766e">
 </p>
 
-<p align="center"><img src="docs/screenshots/bank.png" alt="The Bank page: every category's bank as a tile under group tabs, with Fun money's breakdown open (carried in + budget − moved out − spent = bank)" width="900"></p>
+<p align="center"><img src="docs/screenshots/bank.png" alt="The Bank page: every category's bank as a tile under pixel-art group tabs, with Fun money's breakdown open (carried in + budget − moved out − spent = bank), and the side rail with pages, tags, the Emergency fund vault and who's signed in" width="900"></p>
 
 ## The method
 
@@ -87,8 +87,8 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 
 **Seeing where it went**
 - **The Bank**, the home page: what every category has saved up, as item slots like a game's bank (or a
-  list), under the same group tabs as the Month page, with each tab showing its group's total. The big number
-  on each tile is its bank, gold or red below $0; the small line is what's left of this month's budget. A red
+  list), under the same group tabs as the Month page, with each tab showing its group's total and a small
+  pixel-art icon. The big number on each tile is its bank: gold when funded, gray at $0, red below $0; the small line is what's left of this month's budget. A red
   corner means the bank is below $0, so spending more there digs deeper even if the month still shows money
   left; amber means over this month (the bank covers it) or spending fast. Tap a tile to see how its bank adds
   up: carried in + this month − spent.
@@ -96,8 +96,14 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   (Category, Spent, Left in budget, Bank; folds away) and then every entry, one line each like a sheet:
   date, description, category, amount, notes, oldest first like a statement. Find within the month, sort
   by date or amount, and an empty row at the bottom: type a charge you see on the card's site, press
-  <kbd>Enter</kbd>, and it's saved and ready for the next one. Group tabs (∞ All, Needs, Fun…) filter
-  both, with a dot on any tab that needs a look.
+  <kbd>Enter</kbd>, and it's saved and ready for the next one. Group tabs (All, Needs, Fun…) filter
+  both, with a dot on any tab that needs a look. A legend under the table spells out the colors (gold
+  funded, gray $0, amber over this month, red below $0) and the * on budgets that come from your Bills list.
+- **Tags and the side rail.** On a computer, a rail down the left holds the pages, your **tags**, a
+  **vault** for the Emergency fund balance, and who's signed in; fold it to icons or open it wide. A tag is
+  a quick filter for any set of categories ("Monthly bills", "Upcoming trip", one per person): pick it and
+  the Bank and Month pages show only those, with totals for just them. No money moves, a category can be
+  in any number of tags, and the household shares them. On a phone the tags are a row of chips you swipe.
 - **Every number explains itself:** tap a label like Spent or Bank for one plain sentence on what it means,
   and a short "How Banktab works" card walks a new household through the method.
 - **Savings goals:** give a category a target ("$3,000 by June") and see progress, what's left,
@@ -122,7 +128,8 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
   balance of savings kept outside the budget) how many months it covers for Needs only, Needs + Fun, or
   everything, with progress toward 3 and 6 months of Needs. Mark an entry as sent to (or brought back
   from) the fund and the balance keeps itself up to date until you next type it in; Reports counts
-  those transfers as saved.
+  those transfers as saved. Pick a **staging bucket** (the category you save in before moving money
+  across): it's labelled "Staged for savings" in the tables, and **Sweep** logs the transfer in one step.
 - **Trackers** for taxes and projects: tag house repairs or medical bills, get yearly totals and
   a CSV for tax time, tick off HSA reimbursements.
 - **AI connector** (Settings → Account): ask Claude, Codex, Gemini or a local Ollama model about your
@@ -141,6 +148,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 - Invite a partner by link; owners and members; sign-up with email confirmation; password reset.
 - Optional **two-step login** with any authenticator app, plus one-time recovery codes.
 - Two themes: **Bank** (dark wood and gold, the default) and **Paper** (warm parchment), or let it follow your device's light/dark setting. Eight accent colors, picked per person.
+- Two window styles: **Sleek** (clean, with raised edges) or **Stone window** (carved, bevelled frames around the tables, tiles and tabs: dark wood on Bank, sandstone on Paper).
 - Installable on a phone (PWA), currency per household, CSV export and full-backup download.
 
 <p align="center"><img src="docs/screenshots/month.png" alt="The Month page on the Fun tab: a compact table of spent, left in budget and bank per category, then the month's entries oldest first, with an empty row at the bottom for the next charge" width="900"><br><sub><b>Month.</b> A quick table, then every entry, like the sheet it replaced.</sub></p>
@@ -159,15 +167,19 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
     <td><img src="docs/screenshots/goals.png" alt="Savings goals card: progress bars for Travel, Gifts, Car maintenance and Emergency fund with on-track and monthly-needed notes"><br><sub><b>Savings goals.</b> Progress, what's left, and the monthly amount to get there on time.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fund.png" alt="Emergency fund page: a savings balance with months of Needs covered and progress toward 3 and 6 months, then what Needs only, Needs + Fun and everything cost over 3 and 6 months"><br><sub><b>Emergency fund.</b> How long your savings last, and what 3, 6 or 12 months of the budget costs.</sub></td>
-    <td></td>
+    <td><img src="docs/screenshots/fund.png" alt="Emergency fund page: a savings balance with months of Needs covered and progress toward 3 and 6 months, the staging bucket with a Sweep button, then what Needs only and Needs + Fun cost"><br><sub><b>Emergency fund.</b> How long your savings last, and a staging bucket you sweep into it.</sub></td>
+    <td><img src="docs/screenshots/tags.png" alt="The Month page filtered by the Monthly bills tag: a banner says only its 6 categories are shown, and the tag is picked in the side rail"><br><sub><b>Tags.</b> One click shows just your bills, a trip, or one person's categories.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/stone-bank.png" alt="Stone window style on the Bank theme: the Month table in a carved dark-wood frame"><br><sub><b>Stone window on Bank.</b> Carved dark-wood frames.</sub></td>
+    <td><img src="docs/screenshots/stone-paper.png" alt="Stone window style on the Paper theme: the Month table in a light carved-sandstone frame"><br><sub><b>Stone window on Paper.</b> The same frames in light sandstone.</sub></td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/screenshots/phone-bank.png" alt="The Bank page on a phone: tiles three across, with the bottom bar and the round Add button" width="230">
+  <img src="docs/screenshots/phone-bank.png" alt="The Bank page on a phone: tag chips you swipe, then tiles three across, with the bottom bar and the round Add button" width="230">
   <img src="docs/screenshots/phone-add.png" alt="Adding an entry on a phone" width="230">
-  <img src="docs/screenshots/phone-month.png" alt="The Month page on a phone: entries two lines each under the quick add form" width="230">
+  <img src="docs/screenshots/phone-month.png" alt="The Month page on a phone on the Fun tab: the color legend, then entries two lines each under the quick add form" width="230">
 </p>
 
 ## Quick start (Docker Compose)
@@ -209,7 +221,7 @@ Browser (plain JS, no build step)  ──HTTPS──▶  FastAPI  ──▶  dat
   envelope balance is the sum of (budget + moved in + added − spent) over all months up to now.
 - **Each month keeps its own copy of every budget**, copied from the defaults when the month opens.
   Changing a default updates open and future months only, which is what makes closing a month safe.
-- **The front end** is about 2,700 lines of plain JavaScript that builds the DOM with `textContent`
+- **The front end** is about 4,700 lines of plain JavaScript that builds the DOM with `textContent`
   only (never `innerHTML`), so nothing a user types can become markup.
 
 ## Security
@@ -240,7 +252,7 @@ Built to be exposed to the internet by someone who isn't a security expert:
   never record what was sent. Sessions are visible only to their owner, size-capped, kept in
   `<data>/debug` (not in backups) and deleted after 7 days.
 - The Docker image runs as a **non-root user on a read-only filesystem** with no Linux capabilities.
-- CI runs the test suite (70+ tests, including cross-household isolation), `pip-audit` and a Docker build.
+- CI runs the test suite (130+ tests, including cross-household isolation), `pip-audit` and a Docker build.
 
 Found a problem? See [SECURITY.md](SECURITY.md).
 
