@@ -152,6 +152,9 @@ function resolveTheme(theme) {
   return t === "system" ? (darkQuery?.matches ? "bank" : "paper") : t;
 }
 darkQuery?.addEventListener?.("change", () => { if (S?.user?.theme === "system") applyTheme("system", S.user.accent, S.user.style); });
+// Names imported from the old sheet can end in "*" (its "this is a bill" mark). Where the table already shows its
+// own bill star, drop the typed one so it doesn't read "Utilities* *".
+function starlessName(c) { return c.budget_from_bills ? c.name.replace(/\s*\*+\s*$/, "") || c.name : c.name; }
 function applyTheme(theme, accent, style) {
   const d = document.documentElement;
   d.setAttribute("data-theme", resolveTheme(theme));
@@ -1369,7 +1372,7 @@ async function renderBank(ym) {
         rows.push(el("tr.click", { "data-cat": c.id, tabindex: "0", "aria-expanded": String(on), class: on ? "sel" : null,
           title: markText(c), onclick: () => toggle(c.id),
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(c.id); } } },
-          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), c.name, stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null, payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
+          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), starlessName(c), stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null, payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
           el("td.r.num", { class: payback(c) ? "faint" : catLeftClass(c) }, payback(c) ? "–" : money(c.left)),
           el("td.r.num.b", { class: catTone(c) }, money(c.balance))));
         if (on) rows.push(el("tr.det", {}, el("td", { colspan: "3" }, detail(c))));
@@ -1582,7 +1585,7 @@ async function renderMonth(ym) {
       for (const c of gc) {
         const mk = markOf(c);
         rows.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`), title: markText(c) },
-          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), el("a", { href: `#/cat/${c.id}/${m.ym}` }, c.name), stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null,
+          el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), el("a", { href: `#/cat/${c.id}/${m.ym}` }, starlessName(c)), stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null,
             payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
           el("td.r.num", {}, money(c.spent)),
           el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
@@ -4099,7 +4102,7 @@ function settingsAppearance(body) {
           el("span.style-preview", { "data-style": k }, el("i"), el("b"), el("u")),
           el("span.theme-name", {}, label), el("span.small.faint", {}, sub));
       })),
-      el("p.small.faint", { style: "margin-top:4px" }, "Works with both themes: on Paper, the tables and tiles become dark vault panels on the parchment."),
+      el("p.small.faint", { style: "margin-top:4px" }, "Works with both themes: dark wood on Bank, carved sandstone on Paper."),
       el("div.group-h", {}, el("span", {}, "Accent color")),
       el("div.accent-row", {}, ACCENTS.map(([k, label, hex]) => el("button.accent-dot", {
         type: "button", class: S.user.accent === k ? "on" : null, "aria-pressed": S.user.accent === k, "aria-label": label, title: label,

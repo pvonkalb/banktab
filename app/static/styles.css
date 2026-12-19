@@ -1035,9 +1035,8 @@ table.month-quick tfoot td, table.bank-list tfoot td { background: color-mix(in 
   .qb-link.on, .qb-link:hover { color: var(--accent); }
 }
 
-/* Window style "Stone window" (Settings > Appearance): beveled dark-wood bank-window frames around the
-   tables, tiles and tabs. On the Paper theme they stay dark vault panels on parchment, so the panels carry
-   their own light-on-dark text and status colors whatever the page's theme is. */
+/* Window style "Stone window" (Settings > Appearance): beveled bank-window frames around the tables, tiles
+   and tabs. Dark wood on the Bank theme; the Paper theme overrides it with carved sandstone further down. */
 html.stone .card.table-wrap, html.stone .slots, html.stone .btab {
   --ink: #f3e6c4; --ink-2: #d9c8a0; --ink-3: #cbb88f; --line: #4d3b28;
   --surface: #2c2116; --surface-2: #3a2c1d;
@@ -1058,6 +1057,30 @@ html.stone .btab { background: linear-gradient(180deg, #43382a, #32291e) !import
 html.stone .btab.on { background: linear-gradient(180deg, #5a4a36, #3b3125) !important; }
 html.stone .slot { background: linear-gradient(180deg, #4a3d2c, #3a3022) !important; border: 1px solid #120e09 !important;
   box-shadow: inset 1px 1px 0 #6a5840, inset -1px -1px 0 #1b1610 !important; }
+/* Stone window on the Paper theme: carved sandstone / parchment instead of dark wood, so the light theme stays
+   light. Same bevelled frames, light-surface text and status colors. */
+html.stone[data-theme="paper"] .card.table-wrap, html.stone[data-theme="paper"] .slots, html.stone[data-theme="paper"] .btab {
+  --ink: #2a2319; --ink-2: #6b5f4c; --ink-3: #6b5f4c; --line: #cfc3ab;
+  --surface: #efe8da; --surface-2: #e8e0d0;
+  --accent: var(--a-light); --accent-ink: #ffffff; --accent-soft: var(--a-light-soft); --bar: var(--a-light);
+  --good: #2f7a2a; --bad: #a93226; --tile-bad: #a93226; --bad-soft: #f3dcd5; --warn: #8f6510; --gold: #8f6510;
+  --slate: #7e858f; --amber: #b35a12; --bev-hi: rgba(255,255,255,.65); --bev-lo: rgba(92,76,54,.25);
+  color: var(--ink); color-scheme: light;
+}
+html.stone[data-theme="paper"] .card.table-wrap, html.stone[data-theme="paper"] .slots {
+  background: #e8e0d0 !important; border: 2px solid #b8a990 !important;
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.65), inset -2px -2px 0 rgba(92,76,54,.25), 0 2px 0 rgba(92,76,54,.18) !important; }
+html.stone[data-theme="paper"] table.t td { border-bottom-color: rgba(92,76,54,.18); }
+html.stone[data-theme="paper"] .card.table-wrap table.t { background: #efe8da; }
+html.stone[data-theme="paper"] table.t tr.grp td { background: #dcd2be !important; color: #6b5f4c; text-shadow: 0 1px 0 rgba(255,255,255,.6); }
+html.stone[data-theme="paper"] table.t thead th { background: #dcd2be; color: #6b5f4c; text-shadow: 0 1px 0 rgba(255,255,255,.6); }
+html.stone[data-theme="paper"] .table-wrap .num { text-shadow: none; }
+html.stone[data-theme="paper"] .card.table-wrap .gold, html.stone[data-theme="paper"] .slots .gold, html.stone[data-theme="paper"] .btab .gold { color: #8f6510; }
+html.stone[data-theme="paper"] .btab { background: #e8e0d0 !important; border-color: #b8a990 !important; }
+html.stone[data-theme="paper"] .btab.on { background: #efe8da !important; }
+html.stone[data-theme="paper"] .slot { background: #efe8da !important; border: 1px solid #b8a990 !important;
+  box-shadow: inset 1px 1px 0 rgba(255,255,255,.65), inset -1px -1px 0 rgba(92,76,54,.25) !important; }
+html.stone[data-theme="paper"] .slot-amt { text-shadow: none; }
 
 
 
@@ -1136,6 +1159,7 @@ html.stone .slot { background: linear-gradient(180deg, #4a3d2c, #3a3022) !import
   html.rail-wide .pt-nm2 { display: flex; flex-direction: column; line-height: 1.15; font-size: 14px; color: var(--ink-2); }
   html.rail-wide .pt-nm2 .pt-nm { display: inline; }
   html.rail-wide .pt-bal { font-size: 12px; color: #9fd6ec; }
+  :root[data-theme="paper"] .pt-bal { color: #1d6c8a; }
   html.rail-wide .pt-vault { height: 46px !important; }
   .pt-rail { flex: 1; }
 }
@@ -1163,6 +1187,13 @@ tr.move-row .kind-tag { opacity: .9; }
   box-shadow: inset 2px 2px 0 #5a4a36, inset -2px -2px 0 #15100b; }
 .style-preview[data-style="stone"] i { background: linear-gradient(180deg, #5c4c37, #44382a); }
 .style-preview[data-style="stone"] b, .style-preview[data-style="stone"] u { background: #4a3d2c; box-shadow: inset 1px 1px 0 #6a5840; }
+:root[data-theme="paper"] .style-preview { background: #f6f0e3; border-color: #d8ccb4; }
+:root[data-theme="paper"] .style-preview i { background: #ece5d7; border-bottom-color: #d8ccb4; }
+:root[data-theme="paper"] .style-preview b, :root[data-theme="paper"] .style-preview u { background: #fbf8f1; }
+:root[data-theme="paper"] .style-preview[data-style="stone"] { background: #e8e0d0; border: 2px solid #b8a990;
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.65), inset -2px -2px 0 rgba(92,76,54,.25); }
+:root[data-theme="paper"] .style-preview[data-style="stone"] i { background: #dcd2be; }
+:root[data-theme="paper"] .style-preview[data-style="stone"] b, :root[data-theme="paper"] .style-preview[data-style="stone"] u { background: #efe8da; box-shadow: inset 1px 1px 0 rgba(255,255,255,.65), inset -1px -1px 0 rgba(92,76,54,.25); }
 
 /* Signed-in user, pinned under Vaults */
 .ub { display: none; }
@@ -1222,6 +1253,8 @@ tr.move-row .kind-tag { opacity: .9; }
 /* Inside Stone window panels the Paper theme's dark-on-light tweaks don't apply. */
 html.stone .card.table-wrap .stage-note, html.stone .slots .stage-note { color: #9fd6ec; }
 html.stone .card.table-wrap svg.pix .px-o, html.stone .slots svg.pix .px-o, html.stone .btab svg.pix .px-o { fill: #1b1610; }
+html.stone[data-theme="paper"] .card.table-wrap .stage-note, html.stone[data-theme="paper"] .slots .stage-note { color: #1d6c8a; }
+html.stone[data-theme="paper"] .card.table-wrap svg.pix .px-o, html.stone[data-theme="paper"] .slots svg.pix .px-o, html.stone[data-theme="paper"] .btab svg.pix .px-o { fill: #4a3a22; }
 .tag-chips .chip.on svg.pix .px-g { fill: var(--accent-ink); } .tag-chips .chip.on svg.pix .px-h { fill: color-mix(in srgb, var(--accent-ink) 55%, var(--accent)); }
 /* Phones: short group names in table section rows; the staging label shrinks to "↗ Sweep ›" on one line. */
 .g-short, .sn-short { display: none; }
