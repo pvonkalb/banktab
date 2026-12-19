@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from . import accounts, ai, cards, core, totp
+from . import vaults as V
 from .accounts import check_password, hash_password, sha
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -791,6 +792,238 @@ def fund(user=Depends(current_user), conn=Depends(db)):
     transfers = [{**dict(r), "change": r["amount_cents"]} for r in rows]
     return {"entered": entered, "as_of": user["fund_as_of"], "estimate": entered + sum(t["change"] for t in transfers),
             "transfers": transfers, "logged": n}
+
+
+# ---------------------------------------------------------------- vaults + net worth
+
+class VaultIn(BaseModel):
+    name: str = Field(max_length=40)
+    kind: Literal[V.KINDS]
+    owner_id: StrictInt | None = Field(None, ge=1, lt=2**31)   # null = joint
+    valued: Literal["typed", "holdings"] = "typed"
+    where_note: str = Field("", max_length=60)
+    category_id: StrictInt | None = Field(None, ge=1, lt=2**31)
+
+
+def _vault_check(conn, aconn, user, body: VaultIn, vid: int | None = None) -> str:
+    name = " ".join(body.name.split())
+    if not name:
+        raise core.BudgetError("Give the vault a name")
+    if body.valued == "holdings" and body.kind in ("debt", "property"):
+        raise core.BudgetError("Debts and property are valued by a balance you type, not by holdings.")
+    if body.owner_id is not None and not aconn.execute(
+            "SELECT 1 FROM users WHERE id=? AND household_id=?", (body.owner_id, user["household_id"])).fetchone():
+        raise core.BudgetError("That person isn't in this household.")
+    if body.category_id is not None:
+        c = conn.execute("SELECT archived FROM categories WHERE id=?", (body.category_id,)).fetchone()
+        if c is None:
+            raise core.BudgetError("That category doesn't exist any more. Reload and try again.")
+    if vid is not None:
+        old = conn.execute("SELECT valued FROM vaults WHERE id=?", (vid,)).fetchone()
+        if old is None:
+            raise HTTPException(404, "That vault was deleted. Reload to see the current ones.")
+    return name
+
+
+def _vault_row(conn, vid: int):
+    v = conn.execute("SELECT * FROM vaults WHERE id=?", (vid,)).fetchone()
+    if v is None:
+        raise HTTPException(404, "That vault was deleted. Reload to see the current ones.")
+    return dict(v)
+
+
+@app.post("/api/vaults")
+def add_vault(body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+    name = _vault_check(conn, aconn, user, body)
+    with core.tx(conn):
+        if conn.execute("SELECT count(*) FROM vaults").fetchone()[0] >= V.MAX_VAULTS:
+            raise core.BudgetError(f"That's the most vaults there can be ({V.MAX_VAULTS}). Delete one first.")
+        sort = conn.execute("SELECT COALESCE(max(sort), 0) + 1 FROM vaults").fetchone()[0]
+        vid = conn.execute("""INSERT INTO vaults(name, kind, owner_id, valued, where_note, category_id, sort)
+                              VALUES (?,?,?,?,?,?,?)""",
+                           (name, body.kind, body.owner_id, body.valued, " ".join(body.where_note.split()), body.category_id, sort)).lastrowid
+    return {"id": vid}
+
+
+@app.put("/api/vaults/{vid}")
+def edit_vault(vid: int, body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+    name = _vault_check(conn, aconn, user, body, vid)
+    with core.tx(conn):
+        old = _vault_row(conn, vid)
+        if old["valued"] != body.valued:   # switching how it's valued starts that side fresh
+            if body.valued == "typed":
+                conn.execute("DELETE FROM vault_holdings WHERE vault_id=?", (vid,))
+                conn.execute("DELETE FROM vault_balances WHERE vault_id=? AND typed=0", (vid,))
+            else:
+                conn.execute("DELETE FROM vault_balances WHERE vault_id=? AND typed=1", (vid,))
+        conn.execute("UPDATE vaults SET name=?, kind=?, owner_id=?, valued=?, where_note=?, category_id=? WHERE id=?",
+                     (name, body.kind, body.owner_id, body.valued, " ".join(body.where_note.split()), body.category_id, vid))
+    return {"ok": True}
+
+
+@app.delete("/api/vaults/{vid}")
+def delete_vault(vid: int, user=Depends(current_user), conn=Depends(db)):
+    """The vault, its balance history and holdings go. The budget is untouched."""
+    with core.tx(conn):
+        if not conn.execute("DELETE FROM vaults WHERE id=?", (vid,)).rowcount:
+            raise HTTPException(404, "That vault was already deleted.")
+    return {"ok": True}
+
+
+class VaultBalanceIn(BaseModel):
+    cents: StrictInt = Field(..., ge=0, lt=10**11)   # debts: the amount owed, as a positive number
+
+
+@app.post("/api/vaults/{vid}/balance")
+def set_vault_balance(vid: int, body: VaultBalanceIn, user=Depends(current_user), conn=Depends(db)):
+    v = _vault_row(conn, vid)
+    if v["valued"] != "typed":
+        raise core.BudgetError("This vault is valued by its holdings. Import a positions file to update it.")
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute("""INSERT INTO vault_balances(vault_id, day, cents, typed, set_at) VALUES (?,?,?,1,?)
+                    ON CONFLICT(vault_id, day) DO UPDATE SET cents=excluded.cents, typed=1, set_at=excluded.set_at""",
+                 (vid, dt.date.today().isoformat(), body.cents, now))
+    return {"ok": True}
+
+
+class PositionsIn(BaseModel):
+    csv: str = Field(..., max_length=V.MAX_CSV_BYTES)
+    account: str | None = Field(None, max_length=80)   # which account, when the file holds several
+
+
+def _positions(body: PositionsIn) -> dict:
+    try:
+        p = V.parse_positions(body.csv)
+    except ValueError as e:
+        raise core.BudgetError(str(e)) from None
+    keys = [a["key"] for a in p["accounts"]]
+    if len(keys) > 1 and body.account is None:
+        p["needs_account"] = True
+    elif body.account is not None:
+        if body.account not in keys:
+            raise core.BudgetError("That account isn't in this file.")
+        p["rows"] = [r for r in p["rows"] if r["account"] == body.account]
+    return p
+
+
+@app.post("/api/vaults/{vid}/positions/preview")
+def preview_positions(vid: int, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
+    """Read a positions export without saving anything."""
+    v = _vault_row(conn, vid)
+    if v["valued"] != "holdings":
+        raise core.BudgetError("This vault is valued by a balance you type. Switch it to holdings in Edit first.")
+    p = _positions(body)
+    p["total_cents"] = sum(r["value_cents"] for r in p["rows"])
+    return p
+
+
+@app.post("/api/vaults/{vid}/positions")
+def import_positions(vid: int, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
+    """Replace the vault's holdings with the file's positions. Only symbols, names, share counts
+    and values are kept; the file itself isn't stored."""
+    v = _vault_row(conn, vid)
+    if v["valued"] != "holdings":
+        raise core.BudgetError("This vault is valued by a balance you type. Switch it to holdings in Edit first.")
+    p = _positions(body)
+    if p.get("needs_account"):
+        raise core.BudgetError("This file has more than one account. Pick the one that belongs in this vault.")
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with core.tx(conn):
+        conn.execute("DELETE FROM vault_holdings WHERE vault_id=?", (vid,))
+        conn.executemany("""INSERT INTO vault_holdings(vault_id, symbol, label, name, shares_micro, value_cents, cash, imported_at)
+                            VALUES (?,?,?,?,?,?,?,?)""",
+                         [(vid, r["symbol"], r["label"], r["name"],
+                           None if r["shares"] is None else round(r["shares"] * 1e6), r["value_cents"], int(r["cash"]), now)
+                          for r in p["rows"]])
+        V.snapshot(conn, vid, sum(r["value_cents"] for r in p["rows"]))
+    _refresh_prices_soon(user["household_id"], conn)
+    return {"ok": True, "count": len(p["rows"]), "total_cents": sum(r["value_cents"] for r in p["rows"])}
+
+
+_price_jobs: set[int] = set()
+
+
+def _refresh_prices_soon(hid: int, conn) -> bool:
+    """Fetch stale prices in the background (requests run one at a time; a slow price service must
+    never hold the app up). Returns True when a refresh started. Uses its own connection."""
+    symbols = [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM vault_holdings WHERE symbol IS NOT NULL")]
+    cutoff = time.time() - V.PRICE_TTL
+    fresh = {r[0] for r in conn.execute("SELECT symbol FROM prices WHERE checked_at > ?", (cutoff,))}
+    if not [s for s in symbols if s not in fresh] or hid in _price_jobs or os.environ.get("BANKTAB_NO_PRICES"):
+        return False
+    _price_jobs.add(hid)
+
+    def job():
+        try:
+            c = core.connect(accounts.household_path(DATA_DIR, hid))
+            try:
+                V.refresh_prices(c, symbols)
+            finally:
+                c.close()
+        finally:
+            _price_jobs.discard(hid)
+    threading.Thread(target=job, daemon=True, name=f"prices-{hid}").start()
+    return True
+
+
+def _members(aconn, hid: int) -> dict[int, str]:
+    return {r["id"]: r["display_name"] or r["username"] for r in aconn.execute(
+        "SELECT id, display_name, username FROM users WHERE household_id=? ORDER BY id", (hid,))}
+
+
+def _all_vaults(conn, user) -> tuple[list[dict], dict | None]:
+    prices = {r["symbol"]: dict(r) for r in conn.execute("SELECT * FROM prices")}
+    vs = [V.value_vault(conn, dict(v), prices) for v in conn.execute("SELECT * FROM vaults ORDER BY sort, id")]
+    for v in vs:   # remember today's value of each holdings vault for the history chart
+        if v["valued"] == "holdings" and v["value_cents"] is not None:
+            V.snapshot(conn, v["id"], v["value_cents"] - v["contrib_cents"])
+    f = fund(user, conn)
+    ef = None if f["estimate"] is None else {
+        "id": "fund", "name": "Emergency fund", "kind": "cash", "owner_id": None, "valued": "typed", "where_note": "",
+        "category_id": None, "value_cents": f["estimate"], "day_cents": 0, "as_of": f["as_of"], "contrib_cents": 0, "builtin": True}
+    return vs, ef
+
+
+@app.get("/api/networth")
+def networth(owner: str = "all", user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+    """Every vault's value, totals by kind and by person, and history. The Bank isn't included:
+    budget money already has a job; it counts here once it lands in a vault."""
+    refreshing = _refresh_prices_soon(user["household_id"], conn)
+    vs, ef = _all_vaults(conn, user)
+    rows = ([ef] if ef else []) + vs
+    counted = [v for v in rows if v["value_cents"] is not None]
+    by_kind: dict[str, int] = {}
+    by_owner: dict[str, int] = {}
+    for v in counted:
+        by_kind[v["kind"]] = by_kind.get(v["kind"], 0) + v["value_cents"]
+        k = str(v["owner_id"]) if v["owner_id"] else "joint"
+        by_owner[k] = by_owner.get(k, 0) + v["value_cents"]
+    signs = {v["id"]: (-1 if v["kind"] == "debt" else 1) for v in vs}
+    # The chart follows the person picked: "all", "joint" or a member id.
+    mine = lambda v: owner == "all" or (owner == "joint" and not v["owner_id"]) or str(v["owner_id"]) == owner   # noqa: E731
+    hist = V.history(conn, [v["id"] for v in vs if v["value_cents"] is not None and mine(v)], signs,
+                     extra_now=ef["value_cents"] if ef and mine(ef) else 0)
+    times = [v.get("price_time") for v in vs if v.get("price_time")]
+    return {"vaults": rows, "total_cents": sum(v["value_cents"] for v in counted),
+            "day_cents": sum(v["day_cents"] for v in counted), "by_kind": by_kind, "by_owner": by_owner,
+            "members": [{"id": k, "name": n} for k, n in _members(aconn, user["household_id"]).items()],
+            "history": hist, "price_time": max(times) if times else None, "refreshing": refreshing}
+
+
+@app.get("/api/vaults/{vid}")
+def vault_detail(vid: int, user=Depends(current_user), conn=Depends(db)):
+    v = _vault_row(conn, vid)
+    refreshing = _refresh_prices_soon(user["household_id"], conn)
+    prices = {r["symbol"]: dict(r) for r in conn.execute("SELECT * FROM prices")}
+    out = V.value_vault(conn, v, prices)
+    sign = -1 if v["kind"] == "debt" else 1
+    out["history"] = [{"day": r["day"], "cents": sign * r["cents"], "typed": bool(r["typed"])} for r in conn.execute(
+        "SELECT day, cents, typed FROM vault_balances WHERE vault_id=? ORDER BY day", (vid,))]
+    out["refreshing"] = refreshing
+    if v["category_id"]:
+        c = conn.execute("SELECT name FROM categories WHERE id=?", (v["category_id"],)).fetchone()
+        out["category_name"] = c["name"] if c else None
+    return out
 
 
 @app.get("/api/household/backup")

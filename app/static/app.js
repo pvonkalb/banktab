@@ -24,6 +24,8 @@ const PIX_ART = {
         "..#oooooo#..", "..#o###oo#..", "..#oooooo#..", ".##########.", ".#hhhhhhhh#.", "..########.."],
   shield: [".##########.", ".#hhhhoooo#.", ".#hhhhoooo#.", ".#hhhhoooo#.", ".#hhhhoooo#.", ".#oooohhhh#.",
         ".#oooohhhh#.", "..#oohhhh#..", "...#oohh#...", "....#oh#....", ".....##.....", "............"],
+  crown: ["............", "............", "#....##....#", "##..#hh#..##", "#h##hhhh##h#", "#hhhhhhhhhh#",
+          "#oooooooooo#", "#oooooooooo#", "############", "#hohohohoho#", "############", "............"],
   chest: ["............", "..########..", ".#hhhhhhhh#.", "############", "#hooo##oooo#", "#oooo##oooo#",
           "############", "#oooooooooo#", "#oooooooooo#", "#oooooooooo#", "#oooooooooo#", "############"],
 };
@@ -108,6 +110,7 @@ const ICONS = {
   lock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
   shield: "M12 3l8 3v6c0 4.6-3.4 8.3-8 9-4.6-.7-8-4.4-8-9V6l8-3z",
   card: "M3 6h18v12H3zM3 10h18M7 15h4",
+  worth: "M3 17l6-6 4 4 8-8M15 7h6v6",
 };
 function logo() {
   const s = document.createElementNS(SVG_NS, "svg");
@@ -584,12 +587,11 @@ function tagRail() {
       oncontextmenu: (e) => { e.preventDefault(); tagEditor(t); } },
       tagBadge(t), el("span.pt-nm", {}, t.name));
   }));
-  const scroll = (d) => list.scrollBy({ top: d * 120, behavior: "smooth" });
   return el("div.pt-rail", {},
     el("div.pt-div", {}, el("span", {}, "Tags")),
-    tags.length > 4 ? el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags up", onclick: () => scroll(-1) }, "▲") : null,
+    el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags up", "data-d": "-1" }, "▲"),
     list,
-    tags.length > 4 ? el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags down", onclick: () => scroll(1) }, "▼") : null,
+    el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags down", "data-d": "1" }, "▼"),
     el("button.pt-slot.pt-add", { type: "button", title: tags.length ? "New tag" : "New tag: a quick filter for a set of categories, like Monthly bills or Upcoming trip",
       "data-tip": tags.length ? "New tag" : "New tag (a quick filter for a set of categories)", onclick: () => tagEditor(null) },
       el("span.pt-letter", {}, "+"), el("span.pt-nm", {}, "New tag")),
@@ -605,17 +607,95 @@ function tagChips() {
     el("button.chip.tag-new", { type: "button", onclick: () => tagEditor(null) }, "+ Tag"));
 }
 // Off-budget accounts get their own rail section, so they never read as part of the Bank.
-function vaultRail() {
-  const nm = el("span.pt-nm", {}, "Emergency fund"), bal = el("span.pt-bal.num", {});
-  const slot = el("a.pt-slot.pt-vault", { href: "#/fund", class: location.hash.startsWith("#/fund") ? "on" : null,
-    title: "Emergency fund: your savings account, kept outside the budget", "data-tip": "Emergency fund (outside the budget)" },
-    pixIcon("shield"), el("span.pt-nm2", {}, nm, bal));
-  if (matchMedia("(min-width: 860px)").matches) api("GET", "/api/fund").then((f) => {
-    if (f && f.estimate != null) { bal.textContent = money(f.estimate);
-      slot.title = `Emergency fund: about ${money(f.estimate)} in savings, kept outside the budget (not in the Bank total)`; }
-  }).catch(() => { /* the label is enough */ });
-  return el("div.pt-vaults", {}, el("div.pt-div", {}, el("span", {}, "Vaults")), slot);
+const VAULT_ICON = { cash: "shield", invest: "coins", retire: "scroll", property: "house", debt: "chest", other: "pouch" };
+const VAULT_KIND = { cash: "Cash & savings", invest: "Investments", retire: "Retirement", property: "Property", debt: "Debts", other: "Other" };
+const VAULT_ORDER = ["cash", "invest", "retire", "property", "other", "debt"];
+// Net worth for the rail, kept a minute so moving between pages doesn't refetch every time.
+let NW = null, nwAt = 0;
+async function loadNetWorth(force = false) {
+  if (!force && NW && Date.now() - nwAt < 60_000) return NW;
+  NW = await api("GET", "/api/networth"); nwAt = Date.now();
+  return NW;
 }
+const vaultHref = (v) => v.builtin ? "#/fund" : `#/vault/${v.id}`;
+const ownerName = (nw, id) => id ? (nw.members.find((m) => m.id === id)?.name || "Someone") : "Joint";
+function vaultSlot(v, nw) {
+  const here = location.hash.split("?")[0] === vaultHref(v);
+  const who = v.owner_id ? ownerName(nw, v.owner_id) : "";
+  return el("a.pt-slot.pt-vault", { href: vaultHref(v), class: [v.kind === "debt" ? "pt-debt" : "", here ? "on" : ""].join(" ").trim() || null,
+    title: `${v.name}${who ? ` (${who})` : ""}: ${v.value_cents == null ? "no balance yet" : money(v.value_cents)}`, "data-tip": v.name },
+    pixIcon(VAULT_ICON[v.kind] || "pouch"),
+    el("span.pt-nm2", {}, el("span.pt-nm", {}, v.name), el("span.pt-bal.num", {}, v.value_cents == null ? "no balance yet" : money(v.value_cents))),
+    who ? el("span.pt-own", { "aria-hidden": "true" }, who[0].toUpperCase()) : null);
+}
+// Vaults: net worth first, then each vault (savings, brokerage, retirement, the home, loans).
+function vaultRail() {
+  const bal = el("span.pt-bal.num", {});
+  const nwSlot = el("a.pt-slot.pt-vault.pt-nw", { href: "#/networth", class: location.hash.startsWith("#/networth") ? "on" : null,
+    title: "Net worth: everything in your vaults, minus what you owe (not the budget)", "data-tip": "Net worth" },
+    pixIcon("crown"), el("span.pt-nm2", {}, el("span.pt-nm", {}, "Net worth"), bal));
+  const list = el("div.pt-list.pt-vlist", {});
+  if (matchMedia("(min-width: 860px)").matches) loadNetWorth().then((nw) => {
+    bal.textContent = money(nw.total_cents);
+    list.replaceChildren(...nw.vaults.map((v) => vaultSlot(v, nw)));
+    fitRail();
+  }).catch(() => { /* the labels are enough */ });
+  return el("div.pt-vaults", {}, el("div.pt-div", {}, el("span", {}, "Vaults")), nwSlot,
+    el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults up", "data-d": "-1" }, "▲"),
+    list,
+    el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults down", "data-d": "1" }, "▼"),
+    el("button.pt-slot.pt-add", { type: "button", title: "Add a vault: savings, a brokerage or 401(k), your home, a loan", "data-tip": "Add vault",
+      onclick: () => vaultEditor(null) }, el("span.pt-letter", {}, "+"), el("span.pt-nm", {}, "Add vault")));
+}
+// The rail's two lists (tags, vaults) share the space left under the pages. Each gets whole rows (a slot is
+// never cut in half) and scrolls with its ▲▼ arrows; no scroll bar is drawn. Arrows only show when needed.
+function fitRail() {
+  const nav = document.querySelector(".nav"), rail = nav?.querySelector(".pt-rail");
+  if (!rail || !matchMedia("(min-width: 860px)").matches) return;
+  const lists = [...rail.querySelectorAll(".pt-list")];
+  const arrowsOf = (l) => [l.previousElementSibling, l.nextElementSibling].filter((a) => a?.classList.contains("pt-arrow"));
+  const slotH = (l) => l.firstElementChild?.offsetHeight || 40;
+  nav.classList.add("pt-measure");
+  // Arrows go only on a list that can't show every row; they cost space, so lay out again with them.
+  const lay = (arrowed) => {
+    lists.forEach((l, i) => { l.style.height = "0px"; arrowsOf(l).forEach((a) => { a.style.display = arrowed.has(i) ? "" : "none"; }); });
+    let free = rail.getBoundingClientRect().bottom - rail.lastElementChild.getBoundingClientRect().bottom;
+    const rows = lists.map(() => 0), need = lists.map((l) => l.children.length);
+    for (let more = true; more;) {
+      more = false;
+      lists.forEach((l, i) => {
+        const cost = slotH(l) + (rows[i] ? 4 : 0);
+        if (rows[i] < need[i] && free >= cost) { rows[i]++; free -= cost; more = true; }
+      });
+    }
+    lists.forEach((l, i) => { l.style.height = rows[i] ? `${rows[i] * slotH(l) + (rows[i] - 1) * 4}px` : "0px"; l.style.maxHeight = "none"; });
+    return rows;
+  };
+  const arrowed = new Set();
+  for (let pass = 0; pass < 3; pass++) {
+    const rows = lay(arrowed), short = lists.map((_, i) => i).filter((i) => rows[i] < lists[i].children.length && !arrowed.has(i));
+    if (!short.length) {
+      rows.forEach((r, i) => { if (!r) arrowsOf(lists[i]).forEach((a) => { a.style.display = "none"; }); });   // nothing to scroll
+      break;
+    }
+    short.forEach((i) => arrowed.add(i));
+  }
+  nav.classList.remove("pt-measure");
+  for (const l of lists) {
+    const [up, down] = arrowsOf(l);
+    const sync = () => {
+      const more = l.scrollHeight > l.clientHeight + 1;
+      if (up) up.style.visibility = more && l.scrollTop > 1 ? "visible" : "hidden";
+      if (down) down.style.visibility = more && l.scrollTop + l.clientHeight < l.scrollHeight - 1 ? "visible" : "hidden";
+      if (!more) arrowsOf(l).forEach((a) => { a.style.display = "none"; });
+    };
+    for (const a of arrowsOf(l)) a.onclick = () => l.scrollBy({ top: +a.dataset.d * (slotH(l) + 4), behavior: "smooth" });
+    l.onscroll = sync;
+    l.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+    sync();
+  }
+}
+window.addEventListener("resize", () => fitRail());
 // Who is signed in, pinned at the bottom of the rail (the household's name stays at the top).
 function userBadge() {
   const full = S.user.display_name || S.user.username, first = full.split(/\s+/)[0] || full;
@@ -697,6 +777,7 @@ function shell(active, ...content) {
       (extra || "").includes("add-btn") ? el("span.plus", {}, icon(name)) : icon(name), el("span", {}, label));
   const menu = el("div.more-menu", { role: "menu", hidden: true },
     el("a", { href: "#/trackers", role: "menuitem", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"),
+    el("a", { href: "#/networth", role: "menuitem", class: active === "networth" ? "on" : null }, icon("worth"), "Net worth"),
     el("a", { href: "#/fund", role: "menuitem", class: active === "fund" ? "on" : null }, icon("shield"), "Emergency fund"),
     el("a", { href: "#/cards", role: "menuitem", class: active === "cards" ? "on" : null }, icon("card"), "Cards"),
     el("a", { href: "#/settings", role: "menuitem", class: active === "settings" ? "on" : null }, icon("gear"), "Settings"));
@@ -708,7 +789,7 @@ function shell(active, ...content) {
     else { document.removeEventListener("click", closeMenu); document.removeEventListener("keydown", closeMenu); }
   };
   const moreBtn = el("button.more-btn", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
-    class: ["trackers", "fund", "cards", "settings"].includes(active) ? "on" : null, onclick: () => setMenu(menu.hidden) },
+    class: ["trackers", "networth", "fund", "cards", "settings"].includes(active) ? "on" : null, onclick: () => setMenu(menu.hidden) },
     icon("more"), el("span", {}, "More"));
   const toTop = (e) => {
     const a = e.target.closest("a[href]");
@@ -716,6 +797,7 @@ function shell(active, ...content) {
     if (location.hash === a.getAttribute("href")) { e.preventDefault(); setMenu(false); window.scrollTo(0, 0); }
     else toTopNext = true;
   };
+  requestAnimationFrame(() => fitRail());   // once the new screen is on the page
   return el("div.shell", {},
     el("nav.nav", { "aria-label": "Main", onclick: toTop },
       railToggle(),
@@ -4640,6 +4722,416 @@ async function renderStatement() {
     area));
 }
 
+// ------------------------------------------------------------------ net worth + vaults
+// Vaults are what the household owns or owes outside the budget. The Bank is never in net worth: it's this
+// month's zero-sum plan (money that already has a job); money counts here once it lands in a vault.
+
+const signedMoney = (c) => (c > 0 ? "+" : c < 0 ? "−" : "") + money(Math.abs(c));
+const toneOf = (c) => c > 0 ? "good-text" : c < 0 ? "neg" : "faint";
+const upDown = (c) => c > 0 ? "▲ " : c < 0 ? "▼ " : "";
+function priceTimeLabel(t) {
+  return t ? new Date(t * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+}
+function utcDayLabel(s) {   // "2026-12-18 23:04:00" (UTC) -> "Dec 18"
+  return s ? new Date(s.replace(" ", "T") + "Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
+}
+// While prices are being fetched in the background, redraw once a few seconds later.
+let nwRetry = 0;
+function retryWhileRefreshing(refreshing, hash) {
+  if (refreshing && nwRetry < 1) { nwRetry++; setTimeout(() => { if (location.hash === hash && !document.querySelector(".modal-bg")) render(); }, 5000); }
+  else if (!refreshing) nwRetry = 0;
+}
+
+// A value over time. points: [{day, cents}].
+function worthChart(points) {
+  if (points.length < 2) return el("p.small.faint", { style: "margin:12px 0 0" },
+    "The chart fills in as days go by: each day you open Banktab, that day's value is remembered.");
+  const W = 600, H = 150, vals = points.map((p) => p.cents), lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.12 || Math.max(100, Math.abs(hi) * 0.02);
+  const X = (i) => (i / (points.length - 1)) * W, Y = (v) => 6 + ((hi + pad - v) / ((hi - lo) + 2 * pad)) * (H - 12);
+  const line = points.map((p, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(p.cents).toFixed(1)}`).join("");
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "bank-line nw-line");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `From ${money(points[0].cents)} on ${dateLabel(points[0].day)} to ${money(points.at(-1).cents)} on ${dateLabel(points.at(-1).day)}`);
+  const mk = (d, cls) => { const p = document.createElementNS(SVG_NS, "path"); p.setAttribute("d", d); p.setAttribute("class", cls); svg.append(p); };
+  mk(`${line}L${W},${H}L0,${H}Z`, "area"); mk(line, "stroke");
+  const mid = points[Math.floor((points.length - 1) / 2)];
+  return el("div.nw-chart", {}, svg, el("div.nw-x", {}, [points[0], mid, points.at(-1)].map((p) => el("span", {}, dateLabel(p.day)))));
+}
+
+async function renderNetWorth(params) {
+  await loadState();
+  const who = params.get("who") || "all";
+  const nw = await api("GET", `/api/networth?owner=${encodeURIComponent(who)}`);
+  NW = nw; nwAt = Date.now();   // the vault list is the same whoever is picked
+  const person = nw.members.find((m) => String(m.id) === who);
+  if (who !== "all" && who !== "joint" && !person) return go("#/networth");
+  const mine = (v) => who === "all" || (who === "joint" ? !v.owner_id : String(v.owner_id) === who);
+  const vs = nw.vaults.filter(mine), counted = vs.filter((v) => v.value_cents != null);
+  const total = counted.reduce((s, v) => s + v.value_cents, 0), day = counted.reduce((s, v) => s + v.day_cents, 0);
+  const hasHoldings = vs.some((v) => v.valued === "holdings");
+  retryWhileRefreshing(nw.refreshing, location.hash);
+
+  const head = topBar("Net worth", null,
+    el("span.grow", {}),
+    nw.vaults.some((v) => v.valued === "typed") ? el("button.btn", { type: "button", onclick: () => updateBalancesDialog(nw) }, "Update balances") : null,
+    el("button.btn.primary", { type: "button", onclick: () => vaultEditor(null) }, "+ Vault"));
+
+  if (!nw.vaults.length) {
+    $app.replaceChildren(shell("networth", head, el("div.card.pad.nw-empty", {},
+      el("div.nw-empty-ic", { "aria-hidden": "true" }, pixIcon("crown")),
+      el("h2", {}, "Track what you own and owe"),
+      el("p.muted", {}, "Add your savings, brokerage and retirement accounts, your home and any loans as vaults. ",
+        "Net worth is everything in them minus what you owe. It never changes the budget."),
+      el("ul.nw-how", {},
+        el("li", {}, pixIcon("coins"), el("span", {}, el("b", {}, "Investments and retirement: "), "import the positions file from your brokerage about once a month. Prices update every day.")),
+        el("li", {}, pixIcon("shield"), el("span", {}, el("b", {}, "Savings, your home, loans: "), "type the balance now and then.")),
+        el("li", {}, pixIcon("pouch"), el("span", {}, el("b", {}, "The Bank isn't counted: "), "budget money already has a job. It counts here once it lands in a vault."))),
+      el("p.small.muted", {}, "Already keep an emergency fund? Set its balance on the ", el("a", { href: "#/fund" }, "Emergency fund page"), " and it joins your net worth."),
+      el("button.btn.primary", { type: "button", onclick: () => vaultEditor(null) }, "+ Add your first vault"))));
+    return;
+  }
+
+  const seg = el("div.seg.nw-who", { role: "group", "aria-label": "Whose net worth" },
+    [["all", "Household"], ...nw.members.map((m) => [String(m.id), m.name]), ["joint", "Joint"]].map(([k, l]) =>
+      el("button", { type: "button", class: k === who ? "on" : null, "aria-pressed": String(k === who),
+        onclick: () => go(k === "all" ? "#/networth" : `#/networth?who=${k}`) }, l)));
+
+  const kinds = VAULT_ORDER.filter((k) => counted.some((v) => v.kind === k))
+    .map((k) => [k, counted.filter((v) => v.kind === k).reduce((s, v) => s + v.value_cents, 0)]);
+  const owned = kinds.filter(([, n]) => n > 0).reduce((s, [, n]) => s + n, 0);
+  const owed = -kinds.filter(([, n]) => n < 0).reduce((s, [, n]) => s + n, 0);
+  const scale = Math.max(owned, owed) || 1;
+  const hist = nw.history;
+  const label = who === "all" ? "Household net worth" : who === "joint" ? "Joint vaults" : `${person.name}'s vaults`;
+
+  const hero = el("div.nw-hero", {},
+    el("div.card.pad", {},
+      el("div.nw-label", {}, label),
+      el("div.nw-big.num", { class: total < 0 ? "neg" : null }, money(total)),
+      el("div.nw-sub", {},
+        hasHoldings ? el("span.num", { class: toneOf(day) }, el("b", {}, `${upDown(day)}${signedMoney(day)}`), " today") : null,
+        hist.length > 1 ? el("span.num.muted", {}, `${signedMoney(total - hist[0].cents)} since ${dateLabel(hist[0].day)}`) : null,
+        hasHoldings ? el("span.small.faint", {}, nw.refreshing ? "Updating prices…" : nw.price_time ? `Prices from ${priceTimeLabel(nw.price_time)}` : "No prices yet") : null),
+      worthChart(hist)),
+    el("div.card.pad.nw-mix", {},
+      el("div.nw-label", {}, "What it's made of"),
+      // Two bars on one scale: what's owned, and under it what's owed. The gap between their ends is net worth.
+      el("div.nw-bars", { role: "img", "aria-label": `Assets ${money(owned)}: ${kinds.filter(([, n]) => n > 0).map(([k, n]) => `${VAULT_KIND[k]} ${money(n)}`).join(", ")}. Debts ${money(owed)}. Net worth ${money(total)}.` },
+        el("span.nw-bar-k", {}, "Assets"),
+        el("div.nw-bar", {}, kinds.filter(([, n]) => n > 0).map(([k, n]) => el("i", { class: `vk-${k}`, style: `width:${(n / scale) * 100}%` }))),
+        el("span.nw-bar-k", {}, "Debts"),
+        el("div.nw-bar.owed", {}, owed ? el("i.vk-debt", { style: `width:${(owed / scale) * 100}%` }) : null)),
+      kinds.map(([k, n]) => el("div.nw-leg", {}, el("i", { class: `vk-${k}` }), el("span", {}, VAULT_KIND[k]), el("span.num", { class: n < 0 ? "neg" : null }, money(n)))),
+      el("div.nw-math.num", {},
+        el("span", {}, "Assets ", el("b", {}, money(owned))), el("span.op", {}, "−"),
+        el("span", {}, "Debts ", el("b.neg", {}, money(owed))), el("span.op", {}, "="),
+        el("span", {}, "Net worth ", el("b.gold", {}, money(total))))));
+
+  const rows = [];
+  for (const k of VAULT_ORDER) {
+    const list = vs.filter((v) => v.kind === k);
+    if (!list.length) continue;
+    const sub = list.reduce((s, v) => s + (v.value_cents || 0), 0), subDay = list.reduce((s, v) => s + v.day_cents, 0);
+    rows.push(el("tr.grp", {}, el("td", {}, pixIcon(VAULT_ICON[k]), ` ${VAULT_KIND[k]}`), el("td.hide-sm", {}), el("td.hide-sm", {}),
+      el("td.r.num.hide-sm", { class: toneOf(subDay) }, subDay ? signedMoney(subDay) : ""), el("td.r.num", {}, money(sub))));
+    for (const v of list) rows.push(el("tr", {},
+      el("td", {}, el("a", { href: vaultHref(v) }, el("b", {}, v.name)), v.where_note ? el("div.small.faint", {}, v.where_note) : null),
+      el("td.hide-sm", {}, ownerName(nw, v.owner_id)),
+      el("td.small.hide-sm", {}, v.valued === "holdings"
+        ? [el("span.vb.acct", {}, "Priced daily"), " ", el("span.faint", {}, v.imported_at ? `positions from ${utcDayLabel(v.imported_at)}` : "no positions yet")]
+        : [el("span.vb.off", {}, v.builtin ? "Emergency fund" : "Typed"), " ", el("span.faint", {}, v.as_of ? `updated ${dateLabel(v.as_of)}` : "no balance yet")]),
+      el("td.r.num.hide-sm", { class: toneOf(v.day_cents) }, v.valued === "holdings" && v.price_time ? `${upDown(v.day_cents)}${signedMoney(v.day_cents)}` : "–"),
+      el("td.r.num", { class: (v.value_cents || 0) < 0 ? "neg" : null }, el("b", {}, v.value_cents == null ? "–" : money(v.value_cents)))));
+  }
+  rows.push(el("tr.tot", {}, el("td", {}, who === "all" ? "Net worth" : "Total"), el("td.hide-sm", {}), el("td.hide-sm", {}),
+    el("td.r.num.hide-sm", { class: toneOf(day) }, hasHoldings ? signedMoney(day) : ""), el("td.r.num.gold", {}, money(total))));
+
+  $app.replaceChildren(shell("networth", head, seg, hero,
+    el("p.nw-note", {}, el("b", {}, "The Bank isn't counted. "), "It's this month's zero-sum budget: that money already has a job. ",
+      "It counts here once it lands in a vault, like a Sweep to the emergency fund or a Roth IRA contribution.",
+      person ? " Joint vaults, like the home, show under Household and Joint." : ""),
+    el("h2.section-title", {}, "Vaults"),
+    vs.length ? el("div.card.table-wrap", {}, el("table.t.nw-table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Vault"), el("th.hide-sm", {}, "Whose"), el("th.hide-sm", {}, "How it's valued"),
+        el("th.r.hide-sm", {}, "Today"), el("th.r", {}, "Value"))),
+      el("tbody", {}, rows)))
+      : el("p.muted", {}, who === "joint" ? "No joint vaults yet. Pick Joint for a vault you share, like the home." : "No vaults for them yet."),
+    el("p.small.faint", { style: "margin-top:12px" }, "Investment vaults use the shares from your last positions file and each fund's latest price, checked at most every 30 minutes. ",
+      "Only ticker symbols are sent to the price service (Yahoo Finance), never amounts or accounts. Typed vaults change when you update them.")));
+}
+
+async function renderVault(id) {
+  await loadState();
+  if (!Number.isInteger(id) || id < 1) return go("#/networth");
+  let v;
+  try { v = await api("GET", `/api/vaults/${id}`); } catch (x) { toast(x.message, true); return go("#/networth"); }
+  const nw = await loadNetWorth();
+  const holdings = v.valued === "holdings", debt = v.kind === "debt";
+  retryWhileRefreshing(holdings && v.refreshing, location.hash);
+  const first = v.history[0];
+  const head = topBar(v.name, "#/networth",
+    el("span.grow", {}),
+    el("button.btn", { type: "button", onclick: () => vaultEditor(v) }, "Edit"),
+    holdings ? el("button.btn.primary", { type: "button", onclick: () => importDialog(v) }, "Import", el("span.hide-sm", {}, " positions"))
+      : el("button.btn.primary", { type: "button", onclick: () => balanceDialog(v) }, "Update", el("span.hide-sm", {}, debt ? " owed" : " balance")));
+  const badges = el("div.vault-badges", {},
+    el("span.vb.acct", {}, pixIcon(VAULT_ICON[v.kind]), ` ${VAULT_KIND[v.kind]}`), el("span.vb.off", {}, ownerName(nw, v.owner_id)),
+    v.where_note ? el("span.small.faint", {}, v.where_note) : null);
+  const tile = (k, val, cls) => el("div.nw-tile", {}, el("span", {}, k), el("b.num", { class: cls || null }, val));
+  const since = first && v.value_cents != null && v.history.length > 1 ? v.value_cents - first.cents : null;
+  const tiles = el("div.nw-tiles", {},
+    tile(debt ? "Owed" : "Value", v.value_cents == null ? "–" : money(Math.abs(v.value_cents)), debt ? "neg" : "gold"),
+    holdings ? tile("Today", v.value_cents == null ? "–" : `${upDown(v.day_cents)}${signedMoney(v.day_cents)}`, toneOf(v.day_cents))
+      : tile("Updated", v.as_of ? dateLabel(v.as_of) : "Never"),
+    tile(since == null ? "Change" : `Since ${dateLabel(first.day)}`, since == null ? "–" : signedMoney(since), since == null ? "faint" : toneOf(since)),
+    holdings ? tile("Holdings", String(v.holdings.length)) : tile("Counts for", v.owner_id ? ownerName(nw, v.owner_id) : "Joint"));
+  const nextUpdate = holdings ? "import" : "balance you enter";
+  const contrib = v.contrib_cents ? el("p.nw-note", {}, "Includes ", el("b", {}, money(v.contrib_cents)), ` ${debt ? "paid" : "added"} from the `,
+    el("b", {}, v.category_name || "linked"), ` category since the last ${holdings ? "import" : "update"}. The next ${nextUpdate} replaces this estimate.`)
+    : v.category_name ? el("p.small.faint", {}, `Fed by the ${v.category_name} category: money spent there counts here until the next ${nextUpdate}.`) : null;
+
+  let body;
+  if (holdings && !v.holdings.length) {
+    body = el("div.card.pad", {}, el("h2", { style: "margin-top:0" }, "Import your positions"),
+      el("p.muted", {}, "Download the positions (holdings) file from your brokerage as a CSV, then import it here. Banktab keeps each fund's share count and prices them every day."),
+      importHelp(),
+      el("button.btn.primary", { type: "button", onclick: () => importDialog(v) }, "Import positions"));
+  } else if (holdings) {
+    const base = v.value_cents - v.contrib_cents || 1;
+    body = el("div", {},
+      el("div.card.table-wrap", {}, el("table.t.hold-table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Fund"), el("th.r.hide-sm", {}, "Shares"), el("th.r.hide-sm", {}, "Price"),
+          el("th.r", {}, "Today"), el("th.r", {}, "Value"), el("th.r.hide-sm", {}, "Share"))),
+        el("tbody", {}, v.holdings.map((h) => el("tr", {},
+          el("td", {}, el("b", {}, h.symbol || "—"), el("div.small.faint", {}, h.name,
+            !h.priced ? (h.cash ? " · cash" : h.symbol && /^[A-Z][A-Z0-9.\-]{0,9}$/.test(h.symbol) ? " · no price yet, value from your file" : " · value from your file") : "")),
+          el("td.r.num.hide-sm", {}, h.priced ? h.shares.toLocaleString("en-US", { maximumFractionDigits: 3 }) : ""),
+          el("td.r.num.hide-sm", {}, h.priced ? `$${h.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}` : ""),
+          el("td.r.num", { class: toneOf(h.day_cents) }, h.priced ? `${upDown(h.day_cents)}${signedMoney(h.day_cents)}` : "–"),
+          el("td.r.num", {}, el("b", {}, money(h.value_cents))),
+          el("td.r.num.faint.hide-sm", {}, `${((h.value_cents / base) * 100).toFixed(1)}%`)))),
+        el("tfoot", {}, el("tr.tot", {}, el("td", {}, "Total"), el("td.hide-sm", {}), el("td.hide-sm", {}),
+          el("td.r.num", { class: toneOf(v.day_cents) }, signedMoney(v.day_cents)),
+          el("td.r.num.gold", {}, money(v.value_cents - v.contrib_cents)), el("td.hide-sm", {}))))),
+      el("p.small.faint", { style: "margin-top:8px" }, v.refreshing ? "Updating prices… " : v.price_time ? `Prices from ${priceTimeLabel(v.price_time)}. ` : "No prices yet. ",
+        `Shares from your positions file of ${utcDayLabel(v.imported_at)}. Import again after you buy or sell, or about once a month.`,
+        v.price_missing ? " A fund without a price uses the value from your file until one comes in." : ""));
+  } else {
+    const typed = v.history.filter((h) => h.typed).slice(-12).reverse();
+    body = typed.length ? el("div.card.table-wrap", {}, el("table.t", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Entered"), el("th.r", {}, debt ? "Owed" : "Balance"))),
+      el("tbody", {}, typed.map((h) => el("tr", {}, el("td", {}, dateLabel(h.day)), el("td.r.num", {}, money(Math.abs(h.cents))))))))
+      : el("div.card.pad", {}, el("p.muted", { style: "margin:0 0 12px" }, debt ? "Enter what's left on the loan from your latest statement." : "Enter today's balance to start its history."),
+        el("button.btn.primary", { type: "button", onclick: () => balanceDialog(v) }, debt ? "Enter what's owed" : "Enter balance"));
+  }
+  $app.replaceChildren(shell("networth", head, badges, tiles, contrib, body,
+    v.history.length > 1 ? el("div.card.pad", { style: "margin-top:14px" }, el("div.nw-label", {}, "Over time"), worthChart(v.history)) : null,
+    el("p.small.faint", { style: "margin-top:12px" }, v.kind === "property" ? "An estimate you keep, like an online home value or an appraisal. Updating it a few times a year is plenty."
+      : debt ? "What's left to pay. It counts against net worth." : "Kept outside the budget. It counts toward net worth and never changes the budget.")));
+}
+
+function importHelp() {
+  return el("details.nw-help", {}, el("summary", {}, "Where to find the positions file"),
+    el("ul", {},
+      el("li", {}, el("b", {}, "Fidelity: "), "Positions → the download icon (CSV)."),
+      el("li", {}, el("b", {}, "Vanguard: "), "Holdings → Download → CSV."),
+      el("li", {}, el("b", {}, "Schwab: "), "Positions → Export."),
+      el("li", {}, el("b", {}, "A work 401(k): "), "look for Holdings or Investments → Download or Export as CSV. A fund without a ticker keeps the value in the file.")),
+    el("p", {}, "The file is read and thrown away. Only each fund's symbol, name, share count and value are kept."));
+}
+
+function vaultEditor(v) {
+  const isNew = !v;
+  let kind = v?.kind || "cash", valued = v?.valued || "typed", owner = isNew ? S.user.id : v.owner_id ?? null;
+  const members = NW?.members || [{ id: S.user.id, name: S.user.display_name || S.user.username }];
+  const name = el("input.input", { id: "vault-name", maxlength: 40, value: v?.name || "", placeholder: "e.g. Brokerage, 401(k), Home", autocomplete: "off" });
+  const where = el("input.input", { id: "vault-where", maxlength: 60, value: v?.where_note || "", placeholder: "e.g. Fidelity, Ally (optional)", autocomplete: "off" });
+  const cat = el("select.input", { id: "vault-cat" }, el("option", { value: "" }, "None"),
+    S.categories.filter((c) => !c.archived || c.id === v?.category_id).map((c) => el("option", { value: c.id, selected: c.id === v?.category_id }, c.name)));
+  const err = el("p.err", { role: "alert" });
+  const KINDS = [["cash", "Savings", "Savings, CDs, cash"], ["invest", "Brokerage", "Taxable investing"], ["retire", "Retirement", "401(k), IRA, HSA"],
+    ["property", "Property", "Your home, a car"], ["debt", "Debt", "Mortgage, loans"], ["other", "Other", "Anything else"]];
+  const kindBox = el("div.vk-grid", { role: "radiogroup", "aria-label": "Type" });
+  const valuedBox = el("div.vk-grid.two", { role: "radiogroup", "aria-label": "How it's valued" });
+  const ownerBox = el("div.seg", { role: "radiogroup", "aria-label": "Whose" });
+  const pick = (on, attrs, ...kids) => el("button.vk-card", { type: "button", role: "radio", "aria-checked": String(on), class: on ? "on" : null, ...attrs }, ...kids);
+  const draw = () => {
+    const noHold = ["debt", "property"].includes(kind);
+    if (noHold) valued = "typed";
+    kindBox.replaceChildren(...KINDS.map(([k, l, d]) => pick(k === kind, {
+      onclick: () => { kind = k; if (isNew) valued = ["invest", "retire"].includes(k) ? "holdings" : "typed"; draw(); } },
+      pixIcon(VAULT_ICON[k]), el("b", {}, l), el("span", {}, d))));
+    valuedBox.replaceChildren(
+      pick(valued === "holdings", { disabled: noHold, onclick: () => { valued = "holdings"; draw(); } },
+        el("b", {}, "Holdings, priced daily"), el("span", {}, noHold ? "Only for investment accounts." : "Import a positions file; prices update every day.")),
+      pick(valued === "typed", { onclick: () => { valued = "typed"; draw(); } },
+        el("b", {}, "A balance I type"), el("span", {}, "Savings, a home estimate or a loan.")));
+    ownerBox.replaceChildren(...[...members.map((m) => [m.id, m.name]), [null, "Joint"]].map(([id, l]) =>
+      el("button", { type: "button", role: "radio", "aria-checked": String(id === owner), class: id === owner ? "on" : null, onclick: () => { owner = id; draw(); } }, l)));
+  };
+  draw();
+  const saveBtn = el("button.btn.primary", { type: "submit" }, isNew ? "Add vault" : "Save");
+  const close = modal(isNew ? "New vault" : `Edit ${v.name}`, el("form.form.vault-form", {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      if (!name.value.trim()) { err.textContent = "Give the vault a name."; return name.focus(); }
+      const body = { name: name.value, kind, owner_id: owner, valued, where_note: where.value, category_id: cat.value ? +cat.value : null };
+      const save = async () => {
+        saveBtn.disabled = true;
+        try {
+          const r = await api(isNew ? "POST" : "PUT", isNew ? "/api/vaults" : `/api/vaults/${v.id}`, body);
+          close(); NW = null; toast(isNew ? `Added ${name.value.trim()}` : "Vault saved");
+          go(`#/vault/${isNew ? r.id : v.id}`);
+        } catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
+      };
+      if (!isNew && v.valued !== valued) confirmBox("Change how it's valued?", valued === "typed"
+        ? "Its holdings and their daily history are removed, and you'll type a balance instead."
+        : "Its typed balances are removed, and you'll import a positions file instead.", "Change it", save, true);
+      else await save();
+    } },
+    el("p.small.muted", { style: "margin:0" }, "Something you own or owe outside the budget. It counts toward net worth and never changes the budget."),
+    el("div.field", {}, el("label", { for: "vault-name" }, "Name"), name),
+    el("div.field", {}, el("span.label-row", {}, "Type"), kindBox),
+    el("div.field", {}, el("span.label-row", {}, "Whose is it?"), ownerBox),
+    el("div.field", {}, el("span.label-row", {}, "How it's valued"), valuedBox),
+    el("div.field", {}, el("label", { for: "vault-where" }, "Where it's held"), where),
+    el("div.field", {}, el("label", { for: "vault-cat" }, "Budget category that pays into it (optional)"), cat,
+      el("div.small.faint", {}, "Money spent from that category, like a Roth IRA contribution or a car payment, counts here until the next import or balance you enter.")),
+    err,
+    el("div.actions", {},
+      isNew ? null : el("button.btn.danger", { type: "button", onclick: () => confirmBox(`Delete ${v.name}?`,
+        "The vault, its balance history and holdings are removed. The budget isn't touched.", "Delete vault",
+        async () => { await api("DELETE", `/api/vaults/${v.id}`); close(); NW = null; toast("Vault deleted"); go("#/networth"); }, true) }, "Delete"),
+      el("span.grow", {}),
+      el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
+  if (isNew) name.focus();
+}
+
+// A typed amount: blank or bad input gets a plain message; debts are what's owed, without a minus sign.
+function readAmount(input, debt) {
+  const raw = input.value.trim(), c = parseMoney(raw);
+  if (!raw) return [null, "Enter the amount."];
+  if (c === null || c < 0) return [null, `Enter a plain amount like 14,200.00${debt ? " (what's owed, no minus sign)" : ""}.`];
+  if (c > MAX_CENTS) return [null, "That's more than Banktab can store. Check the amount."];
+  return [c, ""];
+}
+
+function balanceDialog(v) {
+  const debt = v.kind === "debt";
+  const input = tidyMoneyInput(el("input.input.num", { id: "vault-amt", inputmode: "decimal", autocomplete: "off", placeholder: "0.00",
+    value: v.value_cents == null ? "" : centsToGrouped(Math.abs(v.value_cents)) }));
+  const err = el("p.err", { role: "alert" });
+  const saveBtn = el("button.btn.primary", { type: "submit" }, "Save");
+  const close = modal(debt ? `Owed on ${v.name}` : `${v.name} balance`, el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const [c, msg] = readAmount(input, debt);
+      err.textContent = msg;
+      if (msg) return input.focus();
+      saveBtn.disabled = true;
+      try { await api("POST", `/api/vaults/${v.id}/balance`, { cents: c }); close(); NW = null; toast(`${v.name} updated`); render(); }
+      catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
+    } },
+    el("p.small.muted", { style: "margin:0" }, debt ? "What's left to pay, from your latest statement." : "Today's balance, from the account or your best estimate.",
+      v.contrib_cents ? " It replaces the estimate that includes what the linked category added." : ""),
+    el("div.field", {}, el("label", { for: "vault-amt" }, debt ? "Owed" : "Balance"), input), err,
+    el("div.actions", {}, el("span.grow", {}), el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
+  input.select();
+}
+
+// Every typed vault (and the emergency fund) in one form, for a quick monthly pass.
+function updateBalancesDialog(nw) {
+  const rows = nw.vaults.filter((v) => v.valued === "typed").map((v) => {
+    const input = tidyMoneyInput(el("input.input.num", { inputmode: "decimal", autocomplete: "off", placeholder: "0.00",
+      "aria-label": `${v.name} ${v.kind === "debt" ? "owed" : "balance"}`, value: v.value_cents == null ? "" : centsToGrouped(Math.abs(v.value_cents)) }));
+    return { v, input, before: input.value, row: el("div.upd-row", {}, pixIcon(VAULT_ICON[v.kind]),
+      el("div.upd-name", {}, el("b", {}, v.name), el("div.small.faint", {},
+        [ownerName(nw, v.owner_id), v.as_of ? `updated ${dateLabel(v.as_of)}` : "no balance yet", v.kind === "debt" ? "owed" : ""].filter(Boolean).join(" · "))),
+      input) };
+  });
+  const err = el("p.err", { role: "alert" });
+  const saveBtn = el("button.btn.primary", { type: "submit" }, "Save");
+  const close = modal("Update balances", el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      const todo = [];
+      for (const r of rows) {
+        if (r.input.value.trim() === r.before) continue;   // unchanged: not saved again
+        const [c, msg] = readAmount(r.input, r.v.kind === "debt");
+        if (msg) { err.textContent = `${r.v.name}: ${msg}`; return r.input.focus(); }
+        todo.push([r.v, c]);
+      }
+      if (!todo.length) { close(); toast("Nothing changed"); return; }
+      saveBtn.disabled = true;
+      let done = 0;
+      try {
+        for (const [v, c] of todo) {
+          if (v.builtin) await api("PATCH", "/api/household/fund", { fund_cents: c });
+          else await api("POST", `/api/vaults/${v.id}/balance`, { cents: c });
+          done++;
+        }
+        close(); NW = null; toast(`Updated ${plural(done, "balance")}`); render();
+      } catch (x) { err.textContent = `${done ? `Saved ${done}, then: ` : ""}${x.message}`; saveBtn.disabled = false; NW = null; }
+    } },
+    el("p.small.muted", { style: "margin:0" }, "The vaults you type in. Investment vaults price themselves every day, so they aren't here. Debts are what's owed, without a minus sign."),
+    el("div.upd-list", {}, rows.map((r) => r.row)), err,
+    el("div.actions", {}, el("span.grow", {}), el("button.btn", { type: "button", onclick: () => close() }, "Later"), saveBtn)));
+}
+
+function importDialog(v) {
+  let text = null, account = null;
+  const file = el("input.input", { type: "file", accept: ".csv,text/csv,text/plain", id: "pos-file" });
+  const out = el("div.imp-out"), err = el("p.err", { role: "alert" });
+  const goBtn = el("button.btn.primary", { type: "button", disabled: true }, "Replace holdings");
+  const preview = async () => {
+    err.textContent = ""; goBtn.disabled = true; out.replaceChildren();
+    try {
+      const p = await api("POST", `/api/vaults/${v.id}/positions/preview`, { csv: text, account });
+      if (p.needs_account) {
+        out.replaceChildren(el("p.small", { style: "margin:10px 0 6px" }, "This file has more than one account. Which one is ", el("b", {}, v.name), "?"),
+          el("div.vk-grid.two", { role: "radiogroup", "aria-label": "Account" }, p.accounts.map((a) => el("button.vk-card", { type: "button", role: "radio", "aria-checked": "false",
+            onclick: () => { account = a.key; preview(); } }, el("b", {}, a.label), el("span", {}, `${plural(a.count, "position")} · ${money(a.total_cents)}`)))));
+        return;
+      }
+      if (!p.rows.length) { err.textContent = "No positions found for that account."; return; }
+      out.replaceChildren(
+        el("div.card.table-wrap.imp-table", {}, el("table.t", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "Fund"), el("th.r", {}, "Shares"), el("th.r", {}, "Value in file"))),
+          el("tbody", {}, p.rows.map((r) => el("tr", {},
+            el("td", {}, el("b", {}, r.label), el("div.small.faint", {}, r.name, !r.symbol ? (r.cash ? " · cash" : " · no ticker, keeps this value") : "")),
+            el("td.r.num", {}, r.shares == null ? "" : r.shares.toLocaleString("en-US", { maximumFractionDigits: 3 })),
+            el("td.r.num", {}, money(r.value_cents))))),
+          el("tfoot", {}, el("tr.tot", {}, el("td", { colspan: 2 }, plural(p.rows.length, "position")), el("td.r.num.gold", {}, money(p.total_cents)))))),
+        el("p.small.faint", { style: "margin:6px 0 0" },
+          account ? `Account: ${p.accounts.find((a) => a.key === account)?.label}. ` : "",
+          p.skipped ? `Skipped ${plural(p.skipped, "line")} that aren't positions (pending activity, totals, notes). ` : "",
+          v.holdings?.length ? `This replaces the ${plural(v.holdings.length, "holding")} there now.` : ""));
+      goBtn.disabled = false;
+    } catch (x) { err.textContent = x.message; }
+  };
+  file.addEventListener("change", async () => {
+    const f = file.files[0]; account = null; text = null; out.replaceChildren(); err.textContent = ""; goBtn.disabled = true;
+    if (!f) return;
+    if (f.size > 2_000_000) { err.textContent = "That file is too big for a positions export (over 2 MB)."; return; }
+    try { text = await f.text(); } catch { err.textContent = "Couldn't read that file."; return; }
+    preview();
+  });
+  goBtn.addEventListener("click", async () => {
+    goBtn.disabled = true;
+    try {
+      const r = await api("POST", `/api/vaults/${v.id}/positions`, { csv: text, account });
+      close(); NW = null; toast(`Imported ${plural(r.count, "position")} (${money(r.total_cents)})`); render();
+    } catch (x) { err.textContent = x.message; goBtn.disabled = false; }
+  });
+  const close = modal(`Import positions: ${v.name}`, el("div.form", {},
+    el("p.small.muted", { style: "margin:0" }, "Pick the positions (holdings) CSV from your brokerage. Nothing is saved until you press Replace holdings."),
+    importHelp(),
+    el("div.field", {}, el("label", { for: "pos-file" }, "Positions file"), file), out, err,
+    el("div.actions", {}, el("span.grow", {}), el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), goBtn)));
+}
+
 // ------------------------------------------------------------------ router
 
 // A new screen starts at the top; redrawing the same one (after a save, switching Reports tabs, coming
@@ -4691,6 +5183,8 @@ async function renderRoute() {
       case "trackers": return await renderTrackers(params);
       case "tracker": return await renderTracker(+parts[1], params);
       case "fund": return await renderFund();
+      case "networth": return await renderNetWorth(params);
+      case "vault": return await renderVault(+parts[1]);
       case "cards": return await renderCards(params);
       case "settings": return await renderSettings(params);
       default: return go("#/bank");
@@ -4706,7 +5200,7 @@ window.addEventListener("hashchange", render);
 // only show numbers, so they include what anyone else in the household logged meanwhile. Screens you
 // type into (Add, a statement review, Settings) are left alone so nothing half-typed is lost.
 let hiddenAt = 0;
-const REFRESHABLE = ["bank", "month", "cat", "reports", "trackers", "tracker", "fund", "search"];
+const REFRESHABLE = ["bank", "month", "cat", "reports", "trackers", "tracker", "fund", "networth", "vault", "search"];
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   const route = (location.hash.replace(/^#\/?/, "") || "bank").split(/[/?]/)[0];

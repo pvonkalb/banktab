@@ -175,3 +175,54 @@ CREATE TABLE IF NOT EXISTS category_tag_members (
     category_id  INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
     PRIMARY KEY (tag_id, category_id)
 );
+
+-- Vaults: what the household owns or owes outside the budget (savings, brokerage, retirement,
+-- the home, loans), for net worth. The budget never reads these. owner_id NULL = joint.
+-- valued: 'typed' (a balance people enter) or 'holdings' (positions re-priced daily).
+-- category_id: a budget category that feeds it (spending there counts as a contribution).
+CREATE TABLE IF NOT EXISTS vaults (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('cash', 'invest', 'retire', 'property', 'debt', 'other')),
+    owner_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    valued       TEXT NOT NULL DEFAULT 'typed' CHECK (valued IN ('typed', 'holdings')),
+    where_note   TEXT NOT NULL DEFAULT '',
+    category_id  INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    sort         INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Balance history. typed=1: entered by someone (debts stored as the positive amount owed);
+-- typed=0: a holdings vault's value remembered for the day, for the chart.
+CREATE TABLE IF NOT EXISTS vault_balances (
+    vault_id  INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+    day       TEXT NOT NULL,
+    cents     INTEGER NOT NULL,
+    typed     INTEGER NOT NULL DEFAULT 1,
+    set_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (vault_id, day)
+);
+
+-- Positions from the last brokerage export. symbol NULL = no ticker (cash, a 401(k) stable value
+-- fund): value_cents from the file is used as-is.
+CREATE TABLE IF NOT EXISTS vault_holdings (
+    id            INTEGER PRIMARY KEY,
+    vault_id      INTEGER NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+    symbol        TEXT,
+    label         TEXT NOT NULL DEFAULT '',
+    name          TEXT NOT NULL DEFAULT '',
+    shares_micro  INTEGER,
+    value_cents   INTEGER NOT NULL,
+    cash          INTEGER NOT NULL DEFAULT 0,
+    imported_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_vault_holdings ON vault_holdings(vault_id);
+
+-- Latest price per ticker (only tickers are ever sent out to fetch these).
+CREATE TABLE IF NOT EXISTS prices (
+    symbol       TEXT PRIMARY KEY,
+    price        REAL,
+    prev_close   REAL,
+    market_time  INTEGER,
+    checked_at   REAL NOT NULL
+);
