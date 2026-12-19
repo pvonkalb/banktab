@@ -649,7 +649,9 @@ function vaultList() {
       onclick: () => { railTagsOnWorth = true; render(); } }, "← Tags"), el("span", {}, "Vaults")),
     el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults up", "data-d": "-1" }, "▲"),
     list,
-    el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults down", "data-d": "1" }, "▼")];
+    el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults down", "data-d": "1" }, "▼"),
+    el("button.pt-slot.pt-add", { type: "button", title: "Add a vault: savings, a brokerage or 401(k), your home, a loan", "data-tip": "Add vault",
+      onclick: () => vaultEditor(null) }, el("span.pt-letter", {}, "+"), el("span.pt-nm", {}, "Add vault"))];
 }
 // Pinned above the signed-in pill: Net worth. Clicking it lists the vaults that make it up (the Emergency fund among them).
 function railAnchor() {
