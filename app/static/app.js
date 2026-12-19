@@ -838,7 +838,12 @@ function shell(active, ...content) {
   return el("div.shell", {},
     el("nav.nav", { "aria-label": "Main", onclick: toTop },
       railToggle(),
-      el("a.brand", { href: "#/bank", "aria-label": "Banktab home" },
+      el("a.brand", { href: "#/bank", "aria-label": "Banktab home: the Bank, showing every category",
+        onclick: (e) => {   // home means everything: clear a picked tag
+          e.preventDefault();
+          try { localStorage.removeItem(TAG_ON_KEY); } catch { /* fine */ }
+          go("#/bank");
+        } },
         logo(),
         el("span", {}, el("b", {}, S.household.name), el("small", {}, "Banktab"))),
       link(`#/bank/${viewYm()}`, "bank", "Bank", "bank"),
