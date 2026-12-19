@@ -581,8 +581,9 @@ function tagEditor(tag) {
 // ("← Tags" switches back for that visit). Net worth and the Emergency fund are always pinned at the bottom.
 let railTagsOnWorth = false;
 function tagRail(active) {
-  if (active !== "networth") railTagsOnWorth = false;
-  const vaultMode = active === "networth" && !railTagsOnWorth;
+  const worthPage = active === "networth" || active === "fund";
+  if (!worthPage) railTagsOnWorth = false;
+  const vaultMode = worthPage && !railTagsOnWorth;
   return el("div.pt-rail", {}, ...(vaultMode ? vaultList() : tagList()), railAnchor(), userBadge());
 }
 function tagList() {
@@ -631,15 +632,16 @@ function vaultSlot(v, nw) {
   return el("a.pt-slot.pt-vault", { href: vaultHref(v), class: [v.kind === "debt" ? "pt-debt" : "", here ? "on" : ""].join(" ").trim() || null,
     title: `${v.name}${who ? ` (${who})` : ""}: ${v.value_cents == null ? "no balance yet" : money(v.value_cents)}`, "data-tip": `${v.name} · ${v.value_cents == null ? "no balance yet" : money(v.value_cents)}` },
     pixIcon(VAULT_ICON[v.kind] || "pouch"),
-    el("span.pt-nm2", {}, el("span.pt-nm", {}, v.name), el("span.pt-bal.num", {}, v.value_cents == null ? "no balance yet" : money(v.value_cents))),
+    el("span.pt-nm2", {}, el("span.pt-nm", {}, v.name), el("span.pt-bal.num", {}, v.value_cents == null ? (v.builtin ? "set it up" : "no balance yet") : money(v.value_cents))),
     who ? el("span.pt-own", { "aria-hidden": "true" }, who[0].toUpperCase()) : null);
 }
-// On the Net worth pages: every vault that makes up net worth, in place of the tags.
+// On the Net worth, vault and Emergency fund pages: every vault that makes up net worth, in place of the tags.
 function vaultList() {
   const list = el("div.pt-list.pt-vlist", {});
   if (matchMedia("(min-width: 860px)").matches) loadNetWorth().then((nw) => {
-    list.replaceChildren(...VAULT_ORDER.flatMap((k) => nw.vaults.filter((v) => v.kind === k)).map((v) => vaultSlot(v, nw)));
-    if (!nw.vaults.length) list.replaceChildren(el("p.pt-empty", {}, "No vaults yet"));
+    const ef = nw.vaults.find((v) => v.builtin) || { id: "fund", builtin: true, name: "Emergency fund", kind: "cash", owner_id: null, value_cents: null };
+    const rest = VAULT_ORDER.flatMap((k) => nw.vaults.filter((v) => v.kind === k && !v.builtin));
+    list.replaceChildren(...[ef, ...rest].map((v) => vaultSlot(v, nw)));
     fitRail();
   }).catch(() => {});
   return [
@@ -649,26 +651,17 @@ function vaultList() {
     list,
     el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults down", "data-d": "1" }, "▼")];
 }
-// Pinned above the signed-in pill: Net worth and the Emergency fund, one click each.
+// Pinned above the signed-in pill: Net worth. Clicking it lists the vaults that make it up (the Emergency fund among them).
 function railAnchor() {
-  const route = location.hash.split("?")[0];
-  const slot = (href, ic, name, title, on) => {
-    const bal = el("span.pt-bal.num", {});
-    const a = el("a.pt-slot.pt-vault", { href, class: on ? "on" : null, title, "data-tip": name },
-      pixIcon(ic), el("span.pt-nm2", {}, el("span.pt-nm", {}, name), bal));
-    return [a, bal];
-  };
-  const [nwA, nwBal] = slot("#/networth", "crown", "Net worth", "Net worth: everything in your vaults, minus what you owe (not the budget)", route === "#/networth");
-  const [efA, efBal] = slot("#/fund", "shield", "Emergency fund", "Emergency fund: your off-budget savings and how many months it covers", route === "#/fund");
-  nwA.classList.add("pt-nw");
+  const bal = el("span.pt-bal.num", {});
+  const a = el("a.pt-slot.pt-vault.pt-nw", { href: "#/networth", class: location.hash.split("?")[0] === "#/networth" ? "on" : null,
+    title: "Net worth: everything in your vaults, minus what you owe (not the budget)", "data-tip": "Net worth" },
+    pixIcon("crown"), el("span.pt-nm2", {}, el("span.pt-nm", {}, "Net worth"), bal));
   if (matchMedia("(min-width: 860px)").matches) loadNetWorth().then((nw) => {
-    const ef = nw.vaults.find((v) => v.builtin);
-    nwBal.textContent = money(nw.total_cents);
-    efBal.textContent = ef ? money(ef.value_cents) : "set it up";
-    nwA.dataset.tip = `Net worth · ${money(nw.total_cents)}`;
-    efA.dataset.tip = `Emergency fund · ${ef ? money(ef.value_cents) : "not set yet"}`;
+    bal.textContent = money(nw.total_cents);
+    a.dataset.tip = `Net worth · ${money(nw.total_cents)}`;
   }).catch(() => {});
-  return el("div.pt-vaults", {}, nwA, efA);
+  return el("div.pt-vaults", {}, a);
 }
 // The rail's list (tags, or vaults on the Net worth pages) gets the space left under the pages: whole rows (a slot is
 // never cut in half) and scrolls with its ▲▼ arrows; no scroll bar is drawn. Arrows only show when needed.
@@ -2700,7 +2693,7 @@ function fundDialog(f) {
     value: had == null ? "" : centsToGrouped(had) }));
   const err = el("p.small", { class: "neg", style: "margin:0;min-height:1.2em", role: "alert" });
   const save = async (cents, msg) => {
-    await api("PATCH", "/api/household/fund", { fund_cents: cents });
+    await api("PATCH", "/api/household/fund", { fund_cents: cents }); NW = null;
     close(); toast(msg); await renderFund();
   };
   const close = modal("Emergency fund balance", el("form.form", {
