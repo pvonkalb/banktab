@@ -579,12 +579,24 @@ function tagEditor(tag) {
 }
 // The rail's middle shows one list at a time: tags normally, the vaults on the Net worth pages
 // ("← Tags" switches back for that visit). Net worth and the Emergency fund are always pinned at the bottom.
-let railTagsOnWorth = false;
+// A Tags | Vaults switch sits on top: it follows the page (Vaults on the Net worth pages, Tags elsewhere)
+// and can be flipped on any page without leaving it. Moving to another screen goes back to the page's default.
+let railPick = null, railPickScreen = null;
 function tagRail(active) {
-  const worthPage = active === "networth" || active === "fund";
-  if (!worthPage) railTagsOnWorth = false;
-  const vaultMode = worthPage && !railTagsOnWorth;
-  return el("div.pt-rail", {}, ...(vaultMode ? vaultList() : tagList()), railAnchor(), userBadge());
+  if (active !== railPickScreen) { railPick = null; railPickScreen = active; }
+  const mode = railPick || (active === "networth" || active === "fund" ? "vaults" : "tags");
+  const flip = (m) => {
+    railPick = m;
+    document.querySelector(".nav .pt-rail")?.replaceWith(tagRail(active));
+    fitRail();
+    document.querySelector(`.pt-tabs [data-m="${m}"]`)?.focus();
+  };
+  const tab = (m, label, ic) => el("button.pt-tab", { type: "button", role: "tab", "data-m": m, "aria-selected": String(mode === m),
+    class: mode === m ? "on" : null, title: label, "data-tip": label, onclick: () => { if (mode !== m) flip(m); } },
+    icon(ic), el("span", {}, label));
+  return el("div.pt-rail", {},
+    el("div.pt-tabs", { role: "tablist", "aria-label": "Side list" }, tab("tags", "Tags", "tag"), tab("vaults", "Vaults", "worth")),
+    ...(mode === "vaults" ? vaultList() : tagList()), railAnchor(), userBadge());
 }
 function tagList() {
   const on = activeTag(), here = tagFilterPage(), tags = railTags();
@@ -597,7 +609,6 @@ function tagList() {
       tagBadge(t), el("span.pt-nm", {}, t.name));
   }));
   return [
-    el("div.pt-div", {}, el("span", {}, "Tags")),
     el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags up", "data-d": "-1" }, "▲"),
     list,
     el("button.pt-arrow", { type: "button", "aria-label": "Scroll tags down", "data-d": "1" }, "▼"),
@@ -635,7 +646,7 @@ function vaultSlot(v, nw) {
     el("span.pt-nm2", {}, el("span.pt-nm", {}, v.name), el("span.pt-bal.num", {}, v.value_cents == null ? (v.builtin ? "set it up" : "no balance yet") : money(v.value_cents))),
     who ? el("span.pt-own", { "aria-hidden": "true" }, who[0].toUpperCase()) : null);
 }
-// On the Net worth, vault and Emergency fund pages: every vault that makes up net worth, in place of the tags.
+// The Vaults side of the switch: every vault that makes up net worth.
 function vaultList() {
   const list = el("div.pt-list.pt-vlist", {});
   if (matchMedia("(min-width: 860px)").matches) loadNetWorth().then((nw) => {
@@ -645,8 +656,6 @@ function vaultList() {
     fitRail();
   }).catch(() => {});
   return [
-    el("div.pt-div.pt-div-back", {}, el("button.pt-back", { type: "button", title: "Show tags", "data-tip": "Show tags",
-      onclick: () => { railTagsOnWorth = true; render(); } }, "← Tags"), el("span", {}, "Vaults")),
     el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults up", "data-d": "-1" }, "▲"),
     list,
     el("button.pt-arrow", { type: "button", "aria-label": "Scroll vaults down", "data-d": "1" }, "▼"),
