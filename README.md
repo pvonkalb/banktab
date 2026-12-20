@@ -325,6 +325,7 @@ show when they were last used, and can be revoked at any time.
 ```sh
 python -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m playwright install chromium   # once, for the browser tests
 .venv/bin/python -m pytest -q tests
 .venv/bin/python -m uvicorn app.main:app --reload --port 8000
 ```
@@ -337,6 +338,7 @@ python -m venv .venv
 | `app/static/` | the whole front end: `app.js`, `styles.css`, service worker |
 | `tools/` | admin CLI, backups, demo data |
 | `tests/` | API, isolation, security and budget-logic tests |
+| `tests/browser/` | clicks through the app in a real browser on demo data (skipped without Playwright) |
 
 ## Roadmap
 
