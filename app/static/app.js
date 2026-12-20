@@ -747,7 +747,7 @@ window.addEventListener("resize", () => fitRail());
 // Who is signed in, pinned at the bottom of the rail (the household's name stays at the top).
 function userBadge() {
   const full = S.user.display_name || S.user.username, first = full.split(/\s+/)[0] || full;
-  const logout = async () => { await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; };
+  const logout = async () => { forgetDrafts(); await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; };
   const menu = el("div.ub-menu", { role: "menu", hidden: true },
     el("div.ub-who", {}, el("b", {}, full), el("span.small.faint", {}, S.user.email || S.user.username)),
     el("a", { href: "#/settings?tab=account", role: "menuitem" }, "Account settings"),
@@ -903,12 +903,12 @@ function modal(title, body, { onClose } = {}) {
 }
 
 // onCancel runs when the box is closed without OK (Cancel, Escape or a tap outside).
-function confirmBox(title, text, okLabel, onOk, danger = false, onCancel = null) {
+function confirmBox(title, text, okLabel, onOk, danger = false, onCancel = null, cancelLabel = "Cancel") {
   let ok = false;
   const close = modal(title, el("div.form", {},
     el("p.muted", { style: "margin:0" }, text),
     el("div.actions", {},
-      el("button.btn", { onclick: () => close() }, "Cancel"),
+      el("button.btn", { onclick: () => close() }, cancelLabel),
       el("button.btn.primary", {
         class: danger ? "danger" : null, onclick: async (e) => {
           e.target.disabled = true;
@@ -975,6 +975,24 @@ function takeDraft() {  // the draft for this page, if there is one (used once)
     return d;
   } catch { return null; }
 }
+// Add several keeps its rows on this device as you type, until they're added or cleared, so leaving the
+// page, closing the tab or a dead battery doesn't lose them. Kept per household and person; log out clears it.
+const batchDraftKey = () => (S ? `banktab.batch.${S.household.id}.${S.user.id}` : null);
+function batchDraft() {
+  try { const d = JSON.parse(localStorage.getItem(batchDraftKey()) || "null"); return d?.rows?.length ? d : null; }
+  catch { return null; }
+}
+function setBatchDraft(d) {
+  try { if (d?.rows?.length) localStorage.setItem(batchDraftKey(), JSON.stringify(d)); else localStorage.removeItem(batchDraftKey()); }
+  catch { /* private mode: rows just aren't kept */ }
+}
+const batchLabel = () => { const n = batchDraft()?.rows.length; return n ? `Add several · ${n} not added` : "Add several"; };
+// A screen with unsaved typing sets leaveGuard: () => { title, text } to ask before leaving it, or null.
+// render() clears it on every page change.
+let leaveGuard = null, shownHash = null, leaving = false;
+function forgetDrafts() { leaveGuard = null; setBatchDraft(null); }  // on log out
+window.addEventListener("beforeunload", (e) => { if (leaveGuard?.()) { e.preventDefault(); e.returnValue = ""; } });
+
 const draftBanner = () => el("div.banner.info", { style: "margin:0 0 12px" }, el("div.grow", {},
   el("strong", {}, "Your login ended before this was saved. "), "Here's what you typed: check it, then save."));
 
@@ -1899,7 +1917,7 @@ async function renderMonth(ym) {
     monthHeader("#/month", monthAction()), tagBanner(), tagChips(), banner, overIncomeBanner(m), tabsHolder, quickHolder,
     el("div.section-h.entries-h", {}, entriesH, countEl,
       el("div.actions", {}, find, phoneSort,
-        isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, "Add several") : null,
+        isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, batchLabel()) : null,
         isOpen ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
     allMonths, listHolder,
     el("p.small.faint", {}, "Oldest first, like a statement. Click Date or Amount to sort; click an entry to change or delete it.",
@@ -2558,7 +2576,7 @@ async function renderEntryForm(params, editId) {
     : isRecord ? "Tracking-only record" : "Add";
   $app.replaceChildren(shell("add",
     topBar(title, existing ? () => (history.length > 1 ? history.back() : go("#/month")) : null,
-      existing || isRecord ? null : el("a.btn.sm", { href: `#/batch${params.get("ym") ? "?ym=" + params.get("ym") : ""}` }, "Add several")),
+      existing || isRecord ? null : el("a.btn.sm", { href: `#/batch${params.get("ym") ? "?ym=" + params.get("ym") : ""}` }, batchLabel())),
     el("form.form.card.pad", { onsubmit: (e) => { e.preventDefault(); submit(); }, style: "max-width:560px" },
       seg,
       el("div.amount-wrap", {}, el("span", {}, "$"), amount),
@@ -2928,8 +2946,8 @@ async function renderBatch(params) {
     r.amount.addEventListener("input", () => { grow(); updateTotal(); recheck(r); });
     r.date.addEventListener("change", () => recheck(r));
     const del = el("button.icon-btn", { type: "button", "aria-label": "Remove row", tabindex: "-1", onclick: () => {
-      if (rows.length === 1) { r.desc.value = r.amount.value = r.date.value = r.notes.value = ""; r.cat.value = ""; return; }
-      rows.splice(rows.indexOf(r), 1); r.tr.remove(); updateTotal();
+      if (rows.length === 1) { r.desc.value = r.amount.value = r.date.value = r.notes.value = ""; r.cat.value = ""; keep(); return; }
+      rows.splice(rows.indexOf(r), 1); r.tr.remove(); updateTotal(); keep();
     } }, "×");
     r.descTd = el("td", {}, r.desc, r.note); r.notesTd = el("td.opt", {});
     r.tr = el("tr", {}, r.descTd, el("td", {}, r.amount), el("td", {}, r.cat), el("td.opt", {}, r.date), r.notesTd, el("td", {}, del));
@@ -3055,6 +3073,7 @@ async function renderBatch(params) {
     try {
       await api("POST", "/api/entries/batch", { rows: ready.map((x) => x.row) }, { once: batchKey });
       suggestionCache = null; frequentCache = null;
+      forgetDrafts();  // added: nothing left to keep or ask about
       toast(`Added ${ready.length} entr${ready.length === 1 ? "y" : "ies"}`);
       go(`#/month/${month.value}`);
     } catch (x) {
@@ -3075,14 +3094,16 @@ async function renderBatch(params) {
   $app.replaceChildren(shell("add",
     topBar("Add several", () => (history.length > 1 ? history.back() : go("#/month")), el("a.btn.sm", { href: "#/add" }, "Just one")),
     el("p.muted", { style: "margin-top:0" }, "Type all the places, then all the prices: ", el("kbd", {}, "Enter"), " moves down a column, ",
-      el("kbd", {}, "Tab"), " moves across. A minus amount adds money to a category. You can also paste a list."),
+      el("kbd", {}, "Tab"), " moves across. A minus amount adds money to a category. You can also paste a list. ",
+      "Rows stay on this device until you add them, so you can leave and finish later."),
     el("div.actions", { style: "margin-bottom:10px;align-items:center" }, el("label.small.muted", {}, "Counts toward "), month, dateHint),
     list,
     el("div.card.table-wrap", {}, el("table.t.batch", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Description"), el("th", {}, "Amount"), el("th", {}, "Category"), el("th.opt", {}, "Date (optional)"), el("th.opt", {}, "Notes (optional)"), el("th", {}))),
       body)),
     el("div.actions.batch-foot", {}, el("span", {}, status, total), saveBtn)));
-  const draft = takeDraft();
+  const fromLogin = takeDraft();
+  const draft = fromLogin?.rows?.length ? fromLogin : batchDraft();
   if (draft?.rows?.length) {
     if (opens.includes(draft.ym)) month.value = draft.ym;
     draft.rows.forEach((d, i) => {
@@ -3091,10 +3112,26 @@ async function renderBatch(params) {
       rows[i].notes.value = d.notes || "";
       rows[i].catAuto = false;
     });
-    grow();
-    $app.querySelector("table.batch")?.closest(".card").before(draftBanner());
+    grow(); showDateHint();
+    const n = draft.rows.length;
+    const kept = el("div.banner.info", { style: "margin:0 0 12px" },
+      el("div.grow", {}, el("strong", {}, `${n === 1 ? "1 row" : n + " rows"} from before ${n === 1 ? "isn't" : "aren't"} added yet. `),
+        "Check them, then press Add all. Nothing counts toward your budget until you do."),
+      el("button.btn.sm", { type: "button", onclick: () => confirmBox(`Clear ${n === 1 ? "this row" : "these rows"}?`,
+        "They were never added, so nothing in your budget changes.", "Clear", () => { forgetDrafts(); render(); }, true, null, "Keep them") }, "Clear"));
+    $app.querySelector("table.batch")?.closest(".card").before(fromLogin ? draftBanner() : kept);
+    rows.filter(filled).forEach(recheck);  // flags any that were added after all
   }
-  draftSaver = () => ({ ym: month.value, rows: rows.filter(filled).map((r) => ({ desc: r.desc.value, amount: r.amount.value, cat: r.cat.value, date: r.date.value, notes: r.notes.value })) });
+  const snap = () => ({ ym: month.value, rows: rows.filter(filled).map((r) => ({ desc: r.desc.value, amount: r.amount.value, cat: r.cat.value, date: r.date.value, notes: r.notes.value })) });
+  draftSaver = snap;
+  function keep() { if (body.isConnected) setBatchDraft(snap()); }
+  body.addEventListener("input", keep); body.addEventListener("change", keep); month.addEventListener("change", keep);
+  keep();
+  leaveGuard = () => {
+    const n = rows.filter(filled).length;
+    return n ? { title: `${n === 1 ? "1 row isn't" : n + " rows aren't"} added yet`,
+      text: "Press Add all to add them. If you leave, they stay here on this device so you can finish later, but they don't count toward your budget until you add them." } : null;
+  };
   updateTotal();
   rows[0].desc.focus();
 }
@@ -4298,7 +4335,7 @@ function settingsAccount(body) {
         el("a.btn", { href: "/api/export.csv" }, "Download all entries (CSV)"),
         el("a.btn", { href: "#/privacy" }, "Privacy"),
         el("button.btn", { onclick: async () => { try { const r = await api("POST", "/api/account/logout-others"); toast(r.signed_out ? `Signed out ${r.signed_out} other device${r.signed_out > 1 ? "s" : ""}` : "No other devices were signed in"); } catch (x) { toast(x.message, true); } } }, "Sign out other devices"),
-        el("button.btn.danger", { onclick: async () => { await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; } }, "Log out")),
+        el("button.btn.danger", { onclick: async () => { forgetDrafts(); await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; } }, "Log out")),
       el("p.small.faint.about", { style: "margin:0" })));
   getConfig().then(() => {
     const about = body.querySelector("p.about");
@@ -5200,6 +5237,17 @@ function importDialog(v) {
 // back to the app) keeps your place. Tapping a menu link always goes to the top.
 let lastScreen = null, toTopNext = false;
 async function render() {
+  // Leaving a screen with unsaved typing: put the address back and ask first.
+  if (leaveGuard && !leaving && shownHash !== null && location.hash !== shownHash) {
+    const ask = leaveGuard();
+    if (ask) {
+      const to = location.hash;
+      history.replaceState(null, "", shownHash || location.pathname);
+      confirmBox(ask.title, ask.text, "Leave", () => { leaving = true; go(to || "#/bank"); }, false, null, "Keep editing");
+      return;
+    }
+  }
+  leaving = false;
   const screen = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0]) || "bank";
   const toTop = toTopNext || screen !== lastScreen;
   toTopNext = false;
@@ -5211,7 +5259,7 @@ async function render() {
 }
 
 async function renderRoute() {
-  draftSaver = null;
+  draftSaver = null; leaveGuard = null; shownHash = location.hash;
   dbg.log("screen", { hash: location.hash || "#/bank" });
   const raw = location.hash.replace(/^#/, "") || "/bank";
   const [path, query = ""] = raw.split("?");
