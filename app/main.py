@@ -1388,6 +1388,30 @@ def _tx_out(rows):
     return out
 
 
+_AMOUNT_RE = re.compile(r"^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d{0,2})?$")
+
+
+def amount_range(q):
+    """A search that looks like an amount -> the cents range it means, else None. Typed precision sets
+    the range, so it narrows as you type: "45" = $45.00-45.99, "45.5" = $45.50-45.59, "45.57" exactly.
+    $, commas, spaces and a sign are ignored (refunds and money in match by size)."""
+    s = (q or "").replace(" ", "")
+    if not _AMOUNT_RE.match(s):
+        return None
+    s = s.lstrip("+-").lstrip("$").replace(",", "")
+    whole, _, frac = s.partition(".")
+    if len(whole) > 10:
+        return None
+    lo = int(whole) * 100 + (int(frac.ljust(2, "0")) if frac else 0)
+    span = {0: 99, 1: 9, 2: 0}[len(frac)]
+    return lo, lo + span
+
+
+def _like(q):
+    """q as a LIKE pattern that matches it literally: % and _ are wildcards in SQL, not in a search box."""
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def _tx_where(ym, category_id, q, tag_id):
     where, args = [], []
     if ym:
@@ -1397,7 +1421,12 @@ def _tx_where(ym, category_id, q, tag_id):
     if tag_id:
         where.append("t.id IN (SELECT transaction_id FROM transaction_tags WHERE tag_id=?)"); args.append(tag_id)
     if q:
-        where.append("(t.description LIKE ? OR t.notes LIKE ?)"); args += [f"%{q}%", f"%{q}%"]
+        rng = amount_range(q)
+        if rng:   # a number: its amount range, or that text in a description / note ("Store 45")
+            where.append("(ABS(t.amount_cents) BETWEEN ? AND ? OR t.description LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')")
+            args += [rng[0], rng[1], _like(q.strip()), _like(q.strip())]
+        else:
+            where.append("(t.description LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')"); args += [_like(q), _like(q)]
     if not where:
         raise HTTPException(400, "Pick a month, category, tag or search")
     return " AND ".join(where), args

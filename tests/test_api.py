@@ -1010,3 +1010,38 @@ def test_batch_rows_keep_notes(client):
     assert bad.status_code == 422 and len(client.get(f"/api/transactions?ym={ym}").json()) == n
     assert client.post("/api/entries/batch", headers=H, json={"rows": [
         {"ym": ym, "category_id": 1, "amount_cents": 100, "notes": "x" * 1000}]}).status_code == 200
+
+
+def test_search_finds_amounts(client):
+    """A number in the search finds entries by amount; typed precision sets the range."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    for cents, desc in [(4500, "groceries"), (4599, "gas"), (4557, "pharmacy"), (14500, "rent-ish"), (1245, "coffee"),
+                        (123456, "laptop"), (999, "Store 45 snack")]:
+        assert client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": cents,
+                                                            "description": desc}).status_code == 200
+    # a refund of 45.00 (money back in) matches by size
+    client.post("/api/entries", headers=H, json={"kind": "add", "ym": ym, "category_id": 2, "amount_cents": 4500, "description": "returned"})
+    found = lambda q: sorted(t["description"] for t in client.get("/api/transactions", params={"q": q}).json())
+    assert found("45") == sorted(["groceries", "gas", "pharmacy", "returned", "Store 45 snack"])   # not 145.00 / 12.45
+    assert found("$45") == sorted(["groceries", "gas", "pharmacy", "returned"])          # "$45" is only an amount
+    assert found("45.") == found("$45") and found(" 45 ") == found("45")
+    assert found("45.5") == ["pharmacy"]
+    assert found("45.57") == ["pharmacy"]
+    assert found("45.00") == ["groceries", "returned"]
+    assert found("-45.00") == ["groceries", "returned"]
+    assert found("1,234.56") == ["laptop"] and found("1234.56") == ["laptop"] and found("$1,234") == ["laptop"]
+    assert found("coffee") == ["coffee"]                       # words still work
+    # totals agree with the list
+    tot = client.get("/api/transactions/totals", params={"q": "45"}).json()
+    assert tot["count"] == 5
+    # junk that isn't an amount is just text: no crash, no amount matches
+    for q in ["$", ",", ".", "4,5", "45.123", "1,23", "99999999999999", "45..", "$$45", "%", "_", "' OR 1=1 --"]:
+        r = client.get("/api/transactions", params={"q": q})
+        assert r.status_code == 200, q
+    assert found("45.123") == [] and found("%") == [] and found("_") == [] and found("4,5") == []
+    # % and _ are literal characters, not SQL wildcards
+    client.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 700, "description": "50% off_sale"})
+    assert found("%") == ["50% off_sale"] and found("_") == ["50% off_sale"] and found("0% o") == ["50% off_sale"]
+    assert main.amount_range("99999999999") is None            # 11-digit dollars: too big to be an amount
+    assert main.amount_range("12") == (1200, 1299) and main.amount_range("0.5") == (50, 59)

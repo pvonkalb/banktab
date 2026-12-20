@@ -184,6 +184,17 @@ function parseMoney(s) {
   return Math.round(parseFloat(clean) * 100);
 }
 function centsToInput(c) { return (c / 100).toFixed(2); }
+// A search that looks like an amount -> [lo, hi] cents, else null. Same rule as the server's amount_range:
+// what you've typed sets the range, so it narrows as you type: "45" = $45.00-45.99, "45.5" = $45.50-45.59,
+// "45.57" exactly. $, commas, spaces and a sign are ignored, so refunds and money in match by size.
+function amountRange(q) {
+  const s = String(q || "").replace(/\s/g, "");
+  if (!/^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d{0,2})?$/.test(s)) return null;
+  const [whole, frac = null] = s.replace(/^[+-]/, "").replace("$", "").replace(/,/g, "").split(".");
+  if (whole.length > 10) return null;
+  const lo = Number(whole) * 100 + (frac ? Number(frac.padEnd(2, "0")) : 0);
+  return [lo, lo + (frac === null || frac === "" ? 99 : frac.length === 1 ? 9 : 0)];
+}
 // The server refuses amounts of $100,000,000 or more; anything from $10,000 up asks "are you sure?" first,
 // since an extra zero or two is the easiest typo to make and the hardest to spot later.
 const MAX_CENTS = 10 ** 10 - 1, BIG_CENTS = 10 ** 6;
@@ -800,7 +811,8 @@ function stageNote(c, ym) {
 })();
 // Quick actions above every page on a laptop: Add, search, Trackers. (Phones keep the bottom bar.)
 function quickBar(active) {
-  const q = el("input.input.qb-find", { type: "search", placeholder: "Search entries", "aria-label": "Search all entries",
+  const q = el("input.input.qb-find", { type: "search", placeholder: "Search names or amounts", "aria-label": "Search all entries",
+    title: "Search every month by name, note or amount (45 finds every $45.xx). Press Enter.",
     onkeydown: (e) => { if (e.key === "Enter" && q.value.trim()) go(`#/search/${encodeURIComponent(q.value.trim())}`); } });
   return el("div.quickbar", {},
     el("a.qb-add", { href: "#/add" }, icon("plus"), "Add"),
@@ -1668,7 +1680,9 @@ async function renderMonth(ym) {
   const tabsHolder = el("div", {}), quickHolder = el("div", {}), listHolder = el("div", {});
   const countEl = el("span.small.faint.entries-count", {});
   const entriesH = el("h2", {}, "Entries");
-  const find = el("input.input", { type: "search", placeholder: "Find in this month", "aria-label": "Find in this month", style: "max-width:220px" });
+  const find = el("input.input", { type: "search", placeholder: "Find a name, note or amount", "aria-label": "Find in this month",
+    title: "Type words to match names, notes, categories and tags, or an amount: 45 finds every $45.xx, 45.57 finds exactly $45.57.",
+    style: "max-width:240px" });
   const allMonths = el("a.small", { hidden: true });
   find.addEventListener("input", () => drawEntries());
   find.addEventListener("keydown", (e) => { if (e.key === "Escape") { find.value = ""; drawEntries(); } });
@@ -1730,8 +1744,9 @@ async function renderMonth(ym) {
   const descOf = (t) => t.description || (t.kind === "move" ? (t.amount_cents < 0 ? `Moved from ${t.move_other || "?"}` : `Moved to ${t.move_other || "?"}`)
     : t.kind === "add" ? "Added money" : "(no description)");
   const catOf = (t) => t.kind === "move" && t.move_other ? `${t.category} ${t.amount_cents < 0 ? "←" : "→"} ${t.move_other}` : t.category || "";
-  const textOf = (t) => [descOf(t), t.notes, catOf(t), (Math.abs(t.amount_cents) / 100).toFixed(2), centsToGrouped(Math.abs(t.amount_cents)),
-    ...t.tag_ids.map((id) => tagById(id)?.name || "")].join(" ").toLowerCase();
+  const textOf = (t) => [descOf(t), t.notes, catOf(t), ...t.tag_ids.map((id) => tagById(id)?.name || "")].join(" ").toLowerCase();
+  // A number in the box finds amounts by value (see amountRange), as well as that text in names/notes.
+  const matches = (t, q, rng) => textOf(t).includes(q) || (rng && Math.abs(t.amount_cents) >= rng[0] && Math.abs(t.amount_cents) <= rng[1]);
 
   function entryRow(t) {
     const label = kindLabel(t), money_in = t.amount_cents < 0;
@@ -1773,7 +1788,8 @@ async function renderMonth(ym) {
     const tab = tabs.tab, ids = tab === "All" && !activeTag() ? null : new Set(catsIn(tab).map((c) => c.id));
     const q = find.value.trim().toLowerCase();
     let shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
-    if (q) shown = shown.filter((t) => textOf(t).includes(q));
+    const rng = amountRange(q);
+    if (q) shown = shown.filter((t) => matches(t, q, rng));
     shown = sorted(shown);
     const spent = shown.filter((t) => t.kind === "spend").reduce((a, t) => a + t.amount_cents, 0);
     entriesH.replaceChildren("Entries", tab === "All" ? "" : el("span.entries-tab", {}, ` · ${tab}`));
@@ -2589,7 +2605,11 @@ async function renderSearch(q) {
   const wrap = el("div.card.tx-list", {}, el("div.empty", {}, "Searching…"));
   const input = el("input.input", { type: "search", value: q, "aria-label": "Search", style: "flex:1" });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && input.value.trim()) go(`#/search/${encodeURIComponent(input.value.trim())}`); });
-  $app.replaceChildren(shell("month", topBar("Search", `#/month`), el("div.actions", { style: "margin-bottom:12px" }, input), wrap));
+  const rng = amountRange(q);
+  const how = rng ? `Entries of ${money(rng[0])}${rng[1] > rng[0] ? `–${money(rng[1])}` : ""} (money in or out), plus names and notes with “${q}” in them.`
+    : "Searches names and notes in every month. Type an amount to find it by value: 45 finds every $45.xx, 45.57 finds exactly $45.57.";
+  $app.replaceChildren(shell("month", topBar("Search", `#/month`), el("div.actions", { style: "margin-bottom:6px" }, input),
+    el("p.small.faint", { style: "margin:0 0 12px" }, how), wrap));
   const qs = `q=${encodeURIComponent(q)}`;
   // Totals come from the server over every match; the list itself shows the newest 2,000.
   const [rows, tot] = await Promise.all([api("GET", `/api/transactions?${qs}`), api("GET", `/api/transactions/totals?${qs}`)]);
