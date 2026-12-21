@@ -993,6 +993,71 @@ let leaveGuard = null, shownHash = null, leaving = false;
 function forgetDrafts() { leaveGuard = null; setBatchDraft(null); }  // on log out
 window.addEventListener("beforeunload", (e) => { if (leaveGuard?.()) { e.preventDefault(); e.returnValue = ""; } });
 
+// Ghost finish for description boxes: as you type, the rest of your most-used past description that
+// starts the same way shows faintly in the box, with its category. Tab takes it (and moves on), → at the
+// end takes it, and so does a tap on the faint text; Esc hides it. Taking it fires "input", so whatever
+// fills the category from an exact description still does. Replaces the browser's own suggestion list,
+// which looked different on every device and put the likely pick anywhere in a long list.
+// sugs: () => the /api/suggestions list (most used first). showTag: name the category in the box too (the Add
+// screen; in the grid and the Month row the category box is right next to it). Returns the box to put on the page.
+function ghostFill(input, sugs, { showTag = false } = {}) {
+  input.autocomplete = "off";
+  input.title ||= "Past descriptions finish themselves faintly as you type: Tab or → takes it, Esc hides it.";
+  const typed = el("span.ghost-typed", {}), rest = el("span.ghost-rest", {});
+  const ghost = el("span.ghost", { "aria-hidden": "true", hidden: true }, typed, rest);
+  const tag = el("span.ghost-tag", { "aria-hidden": "true", hidden: true });
+  const wrap = el("span.ghostwrap", {}, input, ghost, tag);
+  let best = null, dismissed = null;
+  const catName = (x) => catById(x.usual_category_id ?? x.category_id)?.name || "";
+  function find() {
+    const q = input.value, ql = q.toLowerCase();
+    if (!q.trim() || q === dismissed) return [null, null];
+    const list = sugs() || [];
+    const exact = list.find((x) => x.description.toLowerCase() === ql.trim());
+    const more = list.find((x) => x.description.length > q.length && x.description.toLowerCase().startsWith(ql));
+    return [more, exact];
+  }
+  function draw() {
+    const [more, exact] = document.activeElement === input ? find() : [null, null];
+    // Only at the end of the text, and only while it all fits (a scrolled box would misplace it).
+    best = more && input.selectionStart === input.value.length && input.scrollWidth <= input.clientWidth + 1 ? more : null;
+    if (best) {
+      const cs = getComputedStyle(input);
+      Object.assign(ghost.style, { fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, fontStyle: cs.fontStyle, letterSpacing: cs.letterSpacing, paddingLeft: cs.paddingLeft,
+        left: `${input.offsetLeft + parseFloat(cs.borderLeftWidth)}px`, top: `${input.offsetTop}px`, height: `${input.offsetHeight}px` });
+      typed.textContent = input.value; rest.textContent = best.description.slice(input.value.length);
+    }
+    ghost.hidden = !best;
+    const shown = best || exact;
+    tag.textContent = shown ? catName(shown) : "";
+    tag.hidden = !showTag || !tag.textContent || wrap.clientWidth < 240;   // no room on a very narrow screen
+    input.style.paddingRight = tag.hidden ? "" : `${tag.offsetWidth + 16}px`;
+  }
+  function take() {
+    if (!best) return false;
+    input.value = best.description;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  }
+  input.addEventListener("input", draw);
+  input.addEventListener("focus", draw);
+  input.addEventListener("blur", () => { ghost.hidden = true; tag.hidden = true; input.style.paddingRight = ""; });
+  input.addEventListener("keyup", (e) => { if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End") draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing || !best || ghost.hidden) return;
+    if (e.key === "Tab" && !e.shiftKey) take();   // and let Tab move on as usual
+    else if (e.key === "ArrowRight" && input.selectionStart === input.value.length) { e.preventDefault(); take(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissed = input.value; draw(); }
+  });
+  // A tap on the faint text (past what's typed) takes it.
+  input.addEventListener("click", (e) => {
+    if (!best || ghost.hidden) return;
+    const typedEnd = typed.getBoundingClientRect().right;
+    if (e.clientX >= typedEnd - 2) { take(); input.setSelectionRange(input.value.length, input.value.length); }
+  });
+  return wrap;
+}
+
 const draftBanner = () => el("div.banner.info", { style: "margin:0 0 12px" }, el("div.grow", {},
   el("strong", {}, "Your login ended before this was saved. "), "Here's what you typed: check it, then save."));
 
@@ -1831,12 +1896,11 @@ async function renderMonth(ym) {
   function makeAddRow() {
     const inMonth = thisMonth === m.ym;
     const date = el("input.input", { type: "date", "aria-label": "Date", value: inMonth ? todayISO() : "" });
-    const desc = el("input.input", { placeholder: "Add a charge…", "aria-label": "Description", list: "month-desc", autocomplete: "off", maxlength: "200" });
+    const desc = el("input.input", { placeholder: "Add a charge…", "aria-label": "Description", autocomplete: "off", maxlength: "200" });
     const cat = el("select.input", { "aria-label": "Category" });
     const amt = el("input.input.num", { placeholder: "0.00", inputmode: "decimal", "aria-label": "Amount", autocomplete: "off" });
     const notes = el("input.input", { placeholder: "Notes", "aria-label": "Notes", maxlength: "1000" });
     const btn = el("button.btn.primary.sm", { type: "submit" }, "Add");
-    const list = el("datalist", { id: "month-desc" });
     const hint = el("p.small.faint.add-hint", {}, "Saw a charge on the bank's site that isn't here? Type it in the last row; Enter saves it and starts a new one.");
     const fill = () => {
       const keep = cat.value;
@@ -1849,7 +1913,8 @@ async function renderMonth(ym) {
     };
     fill();
     let sug = [], autoCat = false, key = newKey(), busy = false;
-    getSuggestions().then((x) => { sug = x; list.replaceChildren(...sug.map((s) => el("option", { value: s.description }))); });
+    getSuggestions().then((x) => { sug = x; });
+    const descBox = ghostFill(desc, () => sug);
     desc.addEventListener("input", () => {
       const hit = sug.find((s) => s.description.toLowerCase() === desc.value.trim().toLowerCase());
       if (hit && (!cat.value || autoCat)) {
@@ -1890,7 +1955,7 @@ async function renderMonth(ym) {
     }
     const form = (...kids) => el("form.add-form", { onsubmit: save }, ...kids);
     // Laptop: a table row inside the entries table. Phone: a small form above the list.
-    const row = el("tr.add-row", {}, el("td.e-date", {}, date), el("td.e-desc", {}, desc, list), el("td.e-cat", {}, cat),
+    const row = el("tr.add-row", {}, el("td.e-date", {}, date), el("td.e-desc", {}, descBox), el("td.e-cat", {}, cat),
       el("td.e-amt", {}, amt), el("td.e-notes", {}, el("div.add-last", {}, notes, btn)));
     // Enter in any box of the row saves it (a table row can't be a <form>).
     row.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName !== "BUTTON") save(e); });
@@ -1898,8 +1963,8 @@ async function renderMonth(ym) {
     const block = el("div.card.add-block", {}, form());
     // The same inputs move between the two layouts, so what's typed survives a resize.
     const place = () => {
-      if (narrow.matches) block.firstChild.replaceChildren(desc, list, el("div.add-pair", {}, cat, amt), el("div.add-pair", {}, date, notes), btn);
-      else { row.children[0].replaceChildren(date); row.children[1].replaceChildren(desc, list); row.children[2].replaceChildren(cat);
+      if (narrow.matches) block.firstChild.replaceChildren(descBox, el("div.add-pair", {}, cat, amt), el("div.add-pair", {}, date, notes), btn);
+      else { row.children[0].replaceChildren(date); row.children[1].replaceChildren(descBox); row.children[2].replaceChildren(cat);
         row.children[3].replaceChildren(amt); row.children[4].firstChild.replaceChildren(notes, btn); }
     };
     place();
@@ -2246,7 +2311,7 @@ async function renderEntryForm(params, editId) {
     inputmode: "decimal", placeholder: "0.00", "aria-label": "Amount", autocomplete: "off",
     value: existing ? centsToInput(Math.abs(existing.amount_cents)) : params.get("amount") > 0 ? centsToInput(+params.get("amount")) : "",
   });
-  const desc = el("input.input", { list: "desc-list", placeholder: "e.g. costco", value: existing?.description || params.get("desc") || "", autocomplete: "off", maxlength: 200 });
+  const desc = el("input.input", { placeholder: "e.g. costco", value: existing?.description || params.get("desc") || "", autocomplete: "off", maxlength: 200 });
   const notes = el("textarea.input", { placeholder: "Optional", maxlength: 1000 }, existing?.notes || "");
   const date = el("input.input", { type: "date", value: existing ? (existing.date || "") : todayISO(), "aria-label": "Date" });
   const defaultYm = () => {
@@ -2266,7 +2331,6 @@ async function renderEntryForm(params, editId) {
   const fundTitle = el("span", {});
   const err = el("p.err", { role: "alert" });
 
-  const datalist = el("datalist", { id: "desc-list" });
   // Pick the category this description was last used with, unless the user already chose one.
   let sug = [];
   const autoPick = () => {
@@ -2279,7 +2343,6 @@ async function renderEntryForm(params, editId) {
   desc.addEventListener("change", autoPick);
   getSuggestions().then((list) => {
     sug = list;
-    datalist.replaceChildren(...sug.map((s) => el("option", { value: s.description })));
     if (!existing) autoPick(); // in case they typed before the list arrived
   });
 
@@ -2457,7 +2520,7 @@ async function renderEntryForm(params, editId) {
   }
 
   const seg = el("div.seg", { role: "tablist" });
-  const descField = el("div.field", {}, el("label", {}, "Description"), desc);
+  const descField = el("div.field", {}, el("label", {}, "Description"), ghostFill(desc, () => sug, { showTag: true }));
   const extras = el("details.more", { open: !!(existing && (existing.intent || existing.tag_ids.length || existing.notes || existing.fund)) || st.tags.size > 0 },
     el("summary", {}, "More: notes, type, trackers, emergency fund"),
     el("div.form", {},
@@ -2580,7 +2643,7 @@ async function renderEntryForm(params, editId) {
     el("form.form.card.pad", { onsubmit: (e) => { e.preventDefault(); submit(); }, style: "max-width:560px" },
       seg,
       el("div.amount-wrap", {}, el("span", {}, "$"), amount),
-      descField, datalist, catArea,
+      descField, catArea,
       el("div.row2", {}, el("div.field", {}, el("label", {}, "Date"), date), monthField),
       isRecord ? el("p.small.muted", { style: "margin:0" }, "Tracking-only records count toward trackers but not toward any envelope (e.g. something paid with points).") : null,
       extras,
@@ -2921,7 +2984,6 @@ async function renderBatch(params) {
 
   const month = el("select.input", { "aria-label": "Counts toward", style: "width:auto" }, opens.map((m) => el("option", { value: m }, ymLabel(m))));
   month.value = opens.includes(params.get("ym")) ? params.get("ym") : latestOpen();
-  const list = el("datalist", { id: "batch-desc" }, sug.map((s) => el("option", { value: s.description })));
   const body = el("tbody", {});
   const rows = [];
   const total = el("strong.num", {});
@@ -2929,7 +2991,7 @@ async function renderBatch(params) {
 
   function makeRow() {
     const r = {};
-    r.desc = el("input.input", { list: "batch-desc", maxlength: 200, placeholder: rows.length ? "" : "e.g. costco", "aria-label": "Description" });
+    r.desc = el("input.input", { maxlength: 200, autocomplete: "off", placeholder: rows.length ? "" : "e.g. costco", "aria-label": "Description" });
     r.amount = el("input.input.num", { inputmode: "decimal", placeholder: rows.length ? "" : "12.34", "aria-label": "Amount" });
     r.cat = el("select.input", { "aria-label": "Category" }, el("option", { value: "" }, ""), cats.map((c) => el("option", { value: c.id }, c.name)));
     r.date = el("input.input", { type: "date", "aria-label": "Date (optional)" });
@@ -2949,7 +3011,7 @@ async function renderBatch(params) {
       if (rows.length === 1) { r.desc.value = r.amount.value = r.date.value = r.notes.value = ""; r.cat.value = ""; keep(); return; }
       rows.splice(rows.indexOf(r), 1); r.tr.remove(); updateTotal(); keep();
     } }, "×");
-    r.descTd = el("td", {}, r.desc, r.note); r.notesTd = el("td.opt", {});
+    r.descTd = el("td", {}, ghostFill(r.desc, () => sug), r.note); r.notesTd = el("td.opt", {});
     r.tr = el("tr", {}, r.descTd, el("td", {}, r.amount), el("td", {}, r.cat), el("td.opt", {}, r.date), r.notesTd, el("td", {}, del));
     placeNotes(r);
     r.notes.addEventListener("input", () => grow());
@@ -3095,9 +3157,9 @@ async function renderBatch(params) {
     topBar("Add several", () => (history.length > 1 ? history.back() : go("#/month")), el("a.btn.sm", { href: "#/add" }, "Just one")),
     el("p.muted", { style: "margin-top:0" }, "Type all the places, then all the prices: ", el("kbd", {}, "Enter"), " moves down a column, ",
       el("kbd", {}, "Tab"), " moves across. A minus amount adds money to a category. You can also paste a list. ",
+      "Places you've used before finish themselves faintly: ", el("kbd", {}, "Tab"), " or ", el("kbd", {}, "→"), " takes it. ",
       "Rows stay on this device until you add them, so you can leave and finish later."),
     el("div.actions", { style: "margin-bottom:10px;align-items:center" }, el("label.small.muted", {}, "Counts toward "), month, dateHint),
-    list,
     el("div.card.table-wrap", {}, el("table.t.batch", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Description"), el("th", {}, "Amount"), el("th", {}, "Category"), el("th.opt", {}, "Date (optional)"), el("th.opt", {}, "Notes (optional)"), el("th", {}))),
       body)),
