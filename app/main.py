@@ -1724,6 +1724,28 @@ def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
     return {"rows": rows, "intents": [dict(r) for r in intents], "bank": bank}
 
 
+@app.get("/api/reports/places")
+def report_places(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
+    """Reports → Top places for months start..end (core.top_places)."""
+    if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
+        raise HTTPException(400, "Bad month range")
+    return core.top_places(conn, start, end)
+
+
+@app.get("/api/reports/place")
+def report_place(d: str, start: str, end: str, user=Depends(current_user), conn=Depends(db)):
+    """One place's entries behind a Top places row: the same months and the same shopping-only rule
+    (core.SHOP_WHERE), matched on the description with case and spaces ignored."""
+    if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
+        raise HTTPException(400, "Bad month range")
+    k = d.strip().lower()
+    if not k:
+        raise HTTPException(400, "Which place?")
+    sql = (TX_SELECT + " WHERE " + core.SHOP_WHERE + " AND lower(trim(t.description)) = ?"
+           + " ORDER BY t.ym DESC, t.sort DESC, t.id DESC")
+    return _tx_out(conn.execute(sql, (start, end, k)))
+
+
 @app.get("/api/budget-check")
 def budget_check(months: int = 12, user=Depends(current_user), conn=Depends(db)):
     """Reports → Budget check: each category's average budget against its average spending over the

@@ -1066,3 +1066,46 @@ def test_search_finds_amounts(client):
     assert found("%") == ["50% off_sale"] and found("_") == ["50% off_sale"] and found("0% o") == ["50% off_sale"]
     assert main.amount_range("99999999999") is None            # 11-digit dollars: too big to be an amount
     assert main.amount_range("12") == (1200, 1299) and main.amount_range("0.5") == (50, 59)
+
+
+def test_top_places_groups_counts_and_leaves_out_saving(client):
+    """Reports → Top places: one row per place however it's typed, with the count, total, middle amount and the
+    category used most. Investments, emergency fund transfers, other months and money added aren't shopping."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    prev = client.get("/api/state").json()["months"][0]["ym"]
+    post = lambda d, c, cat=1, **kw: client.post("/api/entries", headers=H, json={
+        "ym": kw.pop("ym", ym), "category_id": cat, "amount_cents": c, "description": d, **kw}).json()
+    for c in (1000, 2000, 3000):
+        post("Kings", c, 1)
+    post("  kings ", 500, 2)                                   # same place, other spelling, another category
+    post("Costco", 9000, 1)
+    post("", 777, 1)                                           # no description: totalled, not listed
+    inv = client.post("/api/categories", headers=H, json={"name": "Brokerage"}).json()["id"]
+    client.patch(f"/api/categories/{inv}", headers=H, json={"is_investment": True})
+    post("Kings", 50000, inv)                                  # investing isn't shopping
+    post("Kings", 40000, 1, fund=True)                         # nor is a transfer to the emergency fund
+    post("Kings", 1200, 1, kind="add")                         # money added isn't a purchase
+    if prev != ym:
+        post("Kings", 99999, 1, ym=prev)                       # another month
+    out = client.get(f"/api/reports/places?start={ym}&end={ym}").json()
+    by = {p["description"].lower(): p for p in out["places"]}
+    k = by["kings"]
+    assert (k["n"], k["spent_cents"], k["usual_cents"]) == (4, 6500, 1500)   # middle of 5/10/20/30 dollars
+    assert (k["category_id"], k["category_n"]) == (1, 3)
+    assert [p["description"] for p in out["places"]][:2] == ["Costco", k["description"]]   # most spent first
+    assert out["unnamed_cents"] == 777 and out["unnamed_n"] == 1
+    assert "brokerage" not in by
+    assert client.get("/api/reports/places?start=2026-13&end=2026-01").status_code == 400
+    # A bill (the mortgage) would top every list; bills aren't shopping either.
+    bill = client.post("/api/categories", headers=H, json={"name": "Mortgage"}).json()["id"]
+    client.patch(f"/api/categories/{bill}", headers=H, json={"track": "bill"})
+    post("Home loan", 180000, bill); post("Kings", 3333, bill)
+    out = client.get(f"/api/reports/places?start={ym}&end={ym}").json()
+    by = {p["description"].lower(): p for p in out["places"]}
+    assert "home loan" not in by and by["kings"]["n"] == 4
+    # Each place's own page lists exactly the entries its row counts, however the name was typed.
+    for p in out["places"]:
+        rows = client.get("/api/reports/place", params={"d": p["description"].upper() + "  ", "start": ym, "end": ym}).json()
+        assert len(rows) == p["n"] and sum(r["amount_cents"] for r in rows) == p["spent_cents"], p["description"]
+    assert client.get("/api/reports/place", params={"d": "  ", "start": ym, "end": ym}).status_code == 400

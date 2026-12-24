@@ -2854,6 +2854,32 @@ async function renderSearch(q) {
   wrap.replaceChildren(...(rows.length ? rows.map((t) => txRow(t, { showCategory: true, showMonth: true })) : [el("div.empty", {}, "No matches.")]));
 }
 
+// ------------------------------------------------------------------ one place (from Reports → Top places)
+// Every entry behind a Top places row: the same period and the same shopping-only rule, so the counts match.
+
+async function renderPlace(params) {
+  await loadState();
+  const d = (params.get("d") || "").trim();
+  const kind = ["month", "quarter", "year"].includes(params.get("by")) ? params.get("by") : "month";
+  const PERIOD = { month: /^\d{4}-(0[1-9]|1[0-2])$/, quarter: /^\d{4}-Q[1-4]$/, year: /^\d{4}$/ };
+  const p = PERIOD[kind].test(params.get("p") || "") ? params.get("p") : periodOf(kind, currentYm());
+  const back = `#/reports?by=${kind}&p=${p}`;
+  if (!d) return go(back);
+  const [start, end] = periodRange(kind, p);
+  const wrap = el("div.card.tx-list", {}, el("div.empty", {}, "Loading…"));
+  const sum = el("p.muted.small", { style: "margin:0 0 12px" });
+  $app.replaceChildren(shell("reports", topBar(d, back), el("p.small.faint", { style: "margin:-4px 0 8px" }, periodLabel(kind, p)), sum, wrap,
+    el("p.small.faint", {}, "Shopping only, like Top places: bills, savings, investments and emergency fund transfers aren't listed. ",
+      el("a", { href: `#/search/${encodeURIComponent(d)}` }, `Search every month for “${d}” ›`))));
+  const rows = await api("GET", `/api/reports/place?${new URLSearchParams({ d, start, end })}`);
+  const amts = rows.map((t) => t.amount_cents).sort((a, b) => a - b), mid = amts.length >> 1;
+  const usual = amts.length ? (amts.length % 2 ? amts[mid] : Math.round((amts[mid - 1] + amts[mid]) / 2)) : 0;
+  const total = amts.reduce((a, c) => a + c, 0);
+  sum.textContent = rows.length ? [`${rows.length} ${rows.length === 1 ? "entry" : "entries"}`, `${money(total)} spent`,
+    rows.length > 1 ? `usually ${money(usual)}` : null].filter(Boolean).join(" · ") : "";
+  wrap.replaceChildren(...(rows.length ? rows.map((t) => txRow(t, { showCategory: true, showMonth: true })) : [el("div.empty", {}, `No ${d} entries in ${periodLabel(kind, p)}.`)]));
+}
+
 // ------------------------------------------------------------------ emergency fund
 
 // What this month's budgets cost over 3, 6 and 12 months, and how long an emergency fund kept outside
@@ -3951,7 +3977,8 @@ async function renderReports(params) {
   if (isNow && openYm) fillDueCard(dueWrap, openYm).catch(() => {});
   if (n === 0 || start > thisMonth) { body.replaceChildren(el("div.empty", {}, "Nothing here yet.")); return; }
 
-  const data = await api("GET", `/api/reports?start=${fetchStart}&end=${end}`);
+  const [data, places] = await Promise.all([api("GET", `/api/reports?start=${fetchStart}&end=${end}`),
+    api("GET", `/api/reports/places?start=${start}&end=${end}`).catch(() => null)]);
   const cat = Object.fromEntries(S.categories.map((c) => [c.id, c]));
   // "Uncategorized" holds old sheet rows that never counted toward any envelope (e.g. travel paid with points).
   data.rows = data.rows.filter((r) => cat[r.category_id]?.name !== "Uncategorized");
@@ -4106,6 +4133,44 @@ async function renderReports(params) {
     el("div.section-title", {}, el("span", {}, "Where it went"), el("span.small.faint", {}, "by group, the same total as Spent")),
     shareView(), el("p.small.faint", { style: "margin:10px 0 0" }, "Tap a group to see its categories.")) : null;
 
+  // ---- Top places: where the purchases happen, by place (what was typed as the description), ranked by money
+  // or by how often. Shopping only, like the Most spent tile: savings, investments and fund transfers left out.
+  const placesCard = places?.places.length ? el("div.card.pad", { style: "margin-bottom:14px" }) : null;
+  // Opens on how often (where most purchases happen); Most spent is a tap away, and the choice is remembered.
+  let placeSort = localStorage.getItem("banktab.placesSort") === "spent" ? "spent" : "often", placeAll = false;
+  const p_ = p;   // the period on screen (the rows below use p for a place)
+  function drawPlaces() {
+    const often = placeSort === "often";
+    const ps = [...places.places].sort(often ? (a, b) => b.n - a.n || b.spent_cents - a.spent_cents
+      : (a, b) => b.spent_cents - a.spent_cents || b.n - a.n);
+    const top = Math.max(1, often ? ps[0].n : ps[0].spent_cents);
+    const entries = (n) => `${n} ${n === 1 ? "entry" : "entries"}`;
+    const row = (p) => {
+      const name = cat[p.category_id]?.name || "?";
+      const where = p.n === 1 ? name : `${p.category_n === p.n ? "all" : p.category_n} in ${name}`;
+      const sub = [often ? money(p.spent_cents) : entries(p.n), where, p.n > 1 ? `usually ${money(p.usual_cents)}` : null].filter(Boolean).join(" · ");
+      const share = Math.max(2, Math.round(((often ? p.n : p.spent_cents) / top) * 100));
+      return el("a.place", { href: `#/place?d=${encodeURIComponent(p.description)}&by=${kind}&p=${p_}`, title: `Every ${p.description} entry in ${periodLabel(kind, p_)}` },
+        el("div.place-top", {}, el("span.place-n", {}, p.description), el("span.num", {}, often ? entries(p.n) : money(p.spent_cents))),
+        el("div.place-bar", {}, el("i", { style: `width:${share}%` })),
+        el("div.place-sub", {}, sub));
+    };
+    const pick = (k, label) => el("button.chip", { type: "button", class: placeSort === k ? "on" : null, "aria-pressed": String(placeSort === k),
+      onclick: () => { placeSort = k; localStorage.setItem("banktab.placesSort", k); drawPlaces(); } }, label);
+    const more = ps.length > 10 ? el("button.btn.sm", { type: "button", style: "margin-top:10px",
+      onclick: () => { placeAll = !placeAll; drawPlaces(); } }, placeAll ? "Show the top 10" : `Show all ${ps.length}`) : null;
+    placesCard.replaceChildren(
+      el("div.places-head", {}, el("div.section-title", { style: "margin:0" }, el("span", {}, "Top places"),
+        el("span.small.faint", {}, `${ps.length} ${ps.length === 1 ? "place" : "places"}`)),
+        el("div.chips", { role: "group", "aria-label": "Rank places by" }, pick("spent", "Most spent"), pick("often", "Most often"))),
+      el("div.places", {}, (placeAll ? ps : ps.slice(0, 10)).map(row)), more,
+      el("p.small.faint", { style: "margin:10px 0 0" }, "Grouped by what you typed, so “kings” and “king soops” count as two places. " +
+        "Shopping only: bills (like the mortgage), savings, investments and emergency fund transfers aren't counted" +
+        (places.unnamed_n ? `, and ${entries(places.unnamed_n)} (${money(places.unnamed_cents)}) have no description to group by` : "") +
+        ". Tap a place to see every entry for it."));
+  }
+  if (placesCard) drawPlaces();
+
   // ---- The bank over the 12 months shown in the monthly chart.
   const bankPts = (data.bank || []).filter((x) => x.ym >= chartStart && x.ym <= lastDone);
   let bankCard = null;
@@ -4138,7 +4203,7 @@ async function renderReports(params) {
 
   const main = list.filter((t) => !isSaved(t.id)), inv = list.filter((t) => isSaved(t.id));
   body.replaceChildren(...[
-    stats, chart, bankCard, shareCard,
+    stats, chart, bankCard, shareCard, placesCard,
     el("div.group-h", {}, el("span", {}, "By category"), hasPrev ? el("span.small.faint", {}, `${prevName}`) : null),
     main.length ? catTable(main) : el("div.empty", {}, "No spending in this period."),
     inv.length ? [el("div.group-h", {}, el("span", {}, "Invested (part of Spent)")), catTable(inv)] : null,
@@ -5507,6 +5572,7 @@ async function renderRoute() {
       case "statement": return await renderStatement();
       case "edit": return await renderEntryForm(params, +parts[1]);
       case "search": return await renderSearch(decodeURIComponent(parts.slice(1).join("/")));
+      case "place": return await renderPlace(params);
       case "reports": return await renderReports(params);
       case "trackers": return await renderTrackers(params);
       case "tracker": return await renderTracker(+parts[1], params);

@@ -815,6 +815,43 @@ def delete_entry(conn, tx_id: int) -> None:
 UNCATEGORIZED = "Uncategorized"   # old sheet rows that never counted toward an envelope (left out of Reports)
 
 
+# Reports → Top places counts shopping only: purchases in months ? .. ?, not sent to the emergency fund, in a
+# category that isn't a bill, an investment or the old Uncategorized rows (bills like the mortgage would top every
+# list). One rule for the card and for a place's own page, so their counts always agree.
+SHOP_WHERE = """t.kind = 'spend' AND t.ym BETWEEN ? AND ? AND t.fund = 0
+    AND t.category_id IN (SELECT id FROM categories WHERE NOT is_investment AND track != 'bill' AND name != 'Uncategorized')"""
+
+
+def top_places(conn, start: str, end: str, limit: int = 500) -> dict:
+    """Reports → Top places: shopping (SHOP_WHERE) in months start..end grouped by description (case and spaces
+    ignored), with how many, how much, the middle amount, and the category used most (with how many went there).
+    Entries with no description can't be grouped; they're totalled as `unnamed`."""
+    rows = conn.execute(
+        f"""WITH base AS (
+                SELECT lower(trim(t.description)) AS k, trim(t.description) AS d, t.category_id, t.amount_cents AS amt,
+                       t.ym, t.sort, t.id FROM transactions t WHERE {SHOP_WHERE} AND trim(t.description) != ''),
+            agg AS (SELECT k, count(*) AS n, sum(amt) AS spent FROM base GROUP BY k),
+            name AS (SELECT k, d, row_number() OVER (PARTITION BY k ORDER BY ym DESC, sort DESC, id DESC) AS rn FROM base),
+            cat AS (SELECT k, category_id, count(*) AS cn,
+                           row_number() OVER (PARTITION BY k ORDER BY count(*) DESC, sum(amt) DESC) AS urn
+                    FROM base GROUP BY k, category_id),
+            ord AS (SELECT k, amt, row_number() OVER (PARTITION BY k ORDER BY amt) AS ar,
+                           count(*) OVER (PARTITION BY k) AS ac FROM base),
+            med AS (SELECT k, CAST(round(avg(CASE WHEN ar IN ((ac + 1) / 2, (ac + 2) / 2) THEN amt END)) AS INTEGER) AS usual
+                    FROM ord GROUP BY k)
+            SELECT nm.d AS description, a.n, a.spent AS spent_cents, m.usual AS usual_cents,
+                   ct.category_id, ct.cn AS category_n
+            FROM agg a JOIN name nm ON nm.k = a.k AND nm.rn = 1 JOIN cat ct ON ct.k = a.k AND ct.urn = 1
+            JOIN med m ON m.k = a.k
+            ORDER BY a.spent DESC, a.n DESC, nm.d LIMIT ?""", (start, end, limit)).fetchall()
+    tot = conn.execute(f"""SELECT count(*) AS n, COALESCE(sum(t.amount_cents), 0) AS spent,
+                                  COALESCE(sum(CASE WHEN trim(t.description) = '' THEN t.amount_cents END), 0) AS unnamed,
+                                  count(CASE WHEN trim(t.description) = '' THEN 1 END) AS unnamed_n
+                           FROM transactions t WHERE {SHOP_WHERE}""", (start, end)).fetchone()
+    return {"places": [dict(r) for r in rows], "total_cents": tot["spent"], "n": tot["n"],
+            "unnamed_cents": tot["unnamed"], "unnamed_n": tot["unnamed_n"]}
+
+
 def report_rows(conn, start: str, end: str) -> list[dict]:
     """Per month and category, months start..end: the month's budget, purchases ('spend'), money added
     ('add', positive = in), money moved ('move', positive = in), and the part of spent that went to the
