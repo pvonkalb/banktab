@@ -762,6 +762,7 @@ def test_suggestions_give_latest_and_usual_category(client):
         client.post("/api/entries", headers=H, json={"ym": ym, "category_id": cat, "amount_cents": 100, "description": "amazon"})
     s = next(x for x in client.get("/api/suggestions").json() if x["description"] == "amazon")
     assert s["category_id"] == 1 and s["usual_category_id"] == 2 and s["n"] == 4
+    assert s["usual_category_n"] == 3          # "4 entries · 3 in Misc"
 
 
 def test_suggestions_give_usual_and_fixed_amount(client):

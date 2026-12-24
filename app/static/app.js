@@ -993,6 +993,13 @@ let leaveGuard = null, shownHash = null, leaving = false;
 function forgetDrafts() { leaveGuard = null; setBatchDraft(null); }  // on log out
 window.addEventListener("beforeunload", (e) => { if (leaveGuard?.()) { e.preventDefault(); e.returnValue = ""; } });
 
+// The category a past description fills in: the one used most with it (what the list says, "255 in Food/Drink"),
+// or if that's retired, the latest one still in use. The same everywhere, so the list and the category box agree.
+function sugCat(s) {
+  const live = (id) => id != null && S.categories.some((c) => c.id === id && !c.archived);
+  return live(s.usual_category_id) ? s.usual_category_id : live(s.category_id) ? s.category_id : null;
+}
+
 // Ranking for the suggestion list: a place whose name starts with what you typed beats one where only a word
 // starts with it, which beats one that merely contains it, which beats one the letters only run through in order
 // (a typo like "cstco" -> "costco"). Ties go to the one used most.
@@ -1043,7 +1050,15 @@ function autoComplete(input, sugs, { amount = null, advance = false, skip = () =
   const wrap = el("span.ac-wrap", {}, input);
   let items = [], at = -1, open = false, quiet = false;
   const amtPh = amount?.placeholder ?? "";
-  const catName = (x) => catById(x.usual_category_id ?? x.category_id)?.name || "";
+  const catName = (x) => catById(sugCat(x))?.name || "";
+  // "285 entries · 255 in Food/Drink": how often you've logged it, and how many went to the category it'll fill.
+  const countLine = (p) => {
+    const cat = catName(p), un = p.usual_category_n;
+    if (!cat) return p.n === 1 ? "1 entry" : `${p.n} entries`;
+    if (p.n === 1) return `1 entry · ${cat}`;
+    if (un == null || sugCat(p) !== p.usual_category_id) return `${p.n} entries · ${cat}`;   // retired usual: no count to give
+    return `${p.n} entries · ${un === p.n ? "all" : un} in ${cat}`;
+  };
   const amtHint = (p) => p.fixed_amount_cents != null ? money(p.fixed_amount_cents)
     : p.usual_amount_cents ? "usually " + money(p.usual_amount_cents) : "";
   // What's actually visible, in the same coordinates as getBoundingClientRect: a phone's on-screen keyboard and
@@ -1093,11 +1108,11 @@ function autoComplete(input, sugs, { amount = null, advance = false, skip = () =
     if (at >= items.length) at = -1;
     list.replaceChildren(...items.map((p, i) => {
       const hint = amtHint(p), fixed = p.fixed_amount_cents != null;
-      return el("li.ac-opt", { role: "option", id: input.id ? `${input.id}-o${i}` : null, "aria-selected": String(i === at), "data-i": i },
+      return el("li.ac-opt", { class: fixed ? "fixed" : null, role: "option", id: input.id ? `${input.id}-o${i}` : null, "aria-selected": String(i === at), "data-i": i },
         el("span.ac-n", {}, acHighlight(p.description, q)),
         el("span.ac-a", {}, hint),
-        el("span.ac-c", {}, catName(p)),
-        el("span.ac-f", {}, fixed ? "same every time" : `${p.n}×`));
+        el("span.ac-c", {}, countLine(p)),
+        fixed ? el("span.ac-f", {}, "same every time") : null);
     }));
     if (!open) {
       document.body.append(list); open = true;
@@ -2043,8 +2058,8 @@ async function renderMonth(ym) {
     getSuggestions().then((x) => { sug = x; descBox.refresh(); });
     desc.addEventListener("input", () => {
       const hit = sug.find((s) => s.description.toLowerCase() === desc.value.trim().toLowerCase());
-      if (hit && (!cat.value || autoCat)) {
-        const id = String(hit.usual_category_id ?? hit.category_id);
+      if (hit && sugCat(hit) != null && (!cat.value || autoCat)) {
+        const id = String(sugCat(hit));
         if ([...cat.options].some((o) => o.value === id)) { cat.value = id; autoCat = true; }
       }
     });
@@ -2457,12 +2472,13 @@ async function renderEntryForm(params, editId) {
   const fundTitle = el("span", {});
   const err = el("p.err", { role: "alert" });
 
-  // Pick the category this description was last used with, unless the user already chose one.
+  // Pick the category this description is used with most, unless the user already chose one.
   let sug = [], redrawQuick = () => {}, refreshList = () => {};
   const autoPick = () => {
     const hit = sug.find((s) => s.description.toLowerCase() === desc.value.trim().toLowerCase());
-    if (hit && (st.cat === null || st.autoCat) && st.kind !== "move" && hit.category_id !== st.cat) {
-      st.cat = hit.category_id; st.autoCat = true; drawCats();
+    const want = hit ? sugCat(hit) : null;
+    if (want != null && (st.cat === null || st.autoCat) && st.kind !== "move" && want !== st.cat) {
+      st.cat = want; st.autoCat = true; drawCats();
     }
   };
   desc.addEventListener("input", autoPick);
@@ -3116,7 +3132,7 @@ async function renderBatch(params) {
   if (!opens.length) { toast("No open month", true); return go("#/bank"); }
   const cats = S.categories.filter((c) => !c.archived);
   const sug = await getSuggestions();
-  const byDesc = new Map(sug.map((s) => [s.description.toLowerCase(), s.category_id]));
+  const byDesc = new Map(sug.map((s) => [s.description.toLowerCase(), sugCat(s)]));
   const COLS = ["desc", "amount", "cat", "date", "notes"];
   // On a phone the Date and Notes columns don't fit; notes move under the description instead.
   const phone = matchMedia("(max-width: 700px)");
@@ -3140,7 +3156,7 @@ async function renderBatch(params) {
     r.catAuto = true;
     r.desc.addEventListener("input", () => {
       const hit = byDesc.get(r.desc.value.trim().toLowerCase());
-      if (hit && (r.catAuto || !r.cat.value)) { r.cat.value = String(hit); r.catAuto = true; }
+      if (hit != null && (r.catAuto || !r.cat.value)) { r.cat.value = String(hit); r.catAuto = true; }
       grow(); recheck(r);
     });
     r.cat.addEventListener("change", () => { r.catAuto = false; });
@@ -4938,7 +4954,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
     const hit = known(r.description);
     const desc = el("input.input", { value: hit ? hit.description : r.description, maxlength: 200, "aria-label": "Description" });
     const cat = el("select.input", { "aria-label": "Category" }, el("option", { value: "" }, "Pick…"), cats.map((c) => el("option", { value: c.id }, c.name)));
-    cat.value = hit ? String(hit.usual_category_id ?? hit.category_id) : "";
+    cat.value = hit && sugCat(hit) != null ? String(sugCat(hit)) : "";
     const month = el("select.input", { "aria-label": "Counts toward" }, opens.map((m) => el("option", { value: m }, ymLabel(m, true))));
     month.value = ym;
     const row = el("div.imp-row", { class: dup || payment || pay ? "dup" : null }, on,

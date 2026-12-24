@@ -1393,7 +1393,8 @@ table.nw-table td.num, table.hold-table td.num, .imp-table td.num { white-space:
 .ac-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .ac-n mark { background: none; color: var(--accent); font-weight: 700; }
 .ac-a { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--ink-2); text-align: right; white-space: nowrap; }
-.ac-c { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-c { font-size: 12px; color: var(--ink-3); }
+.ac-opt:not(.fixed) .ac-c { grid-column: 1 / -1; }   /* nothing on the right: the count line gets the full width (wraps if narrow) */
 .ac-f { font-size: 12px; color: var(--ink-3); text-align: right; white-space: nowrap; }
 /* Phone Add screen: most-used places as buttons under the description box. */
 .quick-picks { margin: 8px 0 0; }

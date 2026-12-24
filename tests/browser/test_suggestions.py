@@ -49,12 +49,13 @@ def test_list_shows_matches_with_category_and_amount(page, cats):
     first = page.p.locator(OPTS).first
     expect(first.locator(".ac-n")).to_have_text("Zephyr Coffee")           # the most used one first
     expect(first.locator(".ac-n mark")).to_have_text("Zep")                 # what you typed, marked
-    expect(first.locator(".ac-c")).to_have_text(cats["coffee"]["name"])
+    expect(first.locator(".ac-c")).to_have_text(f"3 entries · all in {cats['coffee']['name']}")
     expect(first.locator(".ac-a")).to_have_text("$12.34")                   # same every time: its amount
     expect(first.locator(".ac-f")).to_have_text("same every time")
     hw = page.p.locator(OPTS).filter(has_text="Zephyr Hardware")
     expect(hw.locator(".ac-a")).to_have_text("usually $12.34")
-    expect(hw.locator(".ac-f")).to_have_text("1×")
+    expect(hw.locator(".ac-c")).to_have_text(f"1 entry · {cats['hardware']['name']}")
+    expect(hw.locator(".ac-f")).to_have_count(0)                            # "same every time" only for fixed bills
     expect(box).to_have_attribute("aria-expanded", "true")
 
 
@@ -339,3 +340,68 @@ def test_month_add_box_keeps_focus_when_the_entries_arrive(request, cats, device
     box.press_sequentially("hyr h")                                        # carries on where it was
     expect(box).to_have_value("zephyr h")
     expect(pg.p.locator(OPTS)).to_have_count(1)
+
+
+# ------------------------------------------------------------------ most-used category, everywhere
+
+@pytest.fixture(scope="module")
+def mixed(browser, server, logged_in, cats):
+    """"Quokka Mix": 3x in the coffee category, then once (most recently) in hardware. "Quokka Old": 3x in a
+    category that's since been retired, then once in coffee."""
+    from .conftest import _page
+    pg = _page(browser, server, logged_in["mike"])
+    add = lambda d, cid: pg.api("POST", "/api/entries", {"ym": cats["ym"], "category_id": cid, "kind": "spend", "amount_cents": 700, "description": d})
+    for cid in [cats["coffee"]["id"]] * 3 + [cats["hardware"]["id"]]:
+        add("Quokka Mix", cid)
+    old = pg.api("POST", "/api/categories", {"name": "Quokka Retired"})["id"]
+    for cid in [old] * 3 + [cats["coffee"]["id"]]:
+        add("Quokka Old", cid)
+    pg.api("PATCH", f"/api/categories/{old}", {"archived": True})
+    pg.ctx.close()
+    return {"old": old}
+
+
+def test_list_names_the_most_used_category_and_the_count(page, cats, mixed):
+    box = add_form(page)
+    box.press_sequentially("quokka m")
+    expect(page.p.locator(OPTS).first.locator(".ac-c")).to_have_text(f"4 entries · 3 in {cats['coffee']['name']}")
+
+
+def test_add_screen_fills_the_most_used_not_the_latest(page, cats, mixed):
+    box = add_form(page)
+    box.press_sequentially("quokka m"); box.press("Enter")
+    expect(page.p.locator("#add-cat")).to_have_value(str(cats["coffee"]["id"]))
+    page.go("#/add"); box = page.p.locator(".field .ac-wrap input"); box.fill("Quokka Mix")   # typed in full, no list
+    expect(page.p.locator("#add-cat")).to_have_value(str(cats["coffee"]["id"]))
+
+
+def test_month_row_fills_the_most_used(page, cats, mixed):
+    page.go(f"#/month/{cats['ym']}")
+    box = page.p.locator("tr.add-row .ac-wrap input")
+    box.press_sequentially("quokka m"); box.press("Enter")
+    expect(page.p.locator("tr.add-row select[aria-label=Category]")).to_have_value(str(cats["coffee"]["id"]))
+
+
+def test_add_several_fills_the_most_used(page, cats, mixed):
+    page.go("#/batch")
+    descs = page.p.locator('table.batch input[aria-label="Description"]')
+    descs.nth(0).press_sequentially("quokka m"); descs.nth(0).press("Tab")
+    expect(page.p.locator('table.batch select[aria-label="Category"]').nth(0)).to_have_value(str(cats["coffee"]["id"]))
+    descs.nth(1).fill("quokka mix")                                         # typed in full, any case
+    expect(page.p.locator('table.batch select[aria-label="Category"]').nth(1)).to_have_value(str(cats["coffee"]["id"]))
+
+
+def test_retired_most_used_falls_back_to_a_live_category(page, cats, mixed):
+    """The most-used category was retired: it isn't offered in the category box, so the list and the box both
+    use the latest category still in use instead of claiming one you can't pick."""
+    box = add_form(page)
+    box.press_sequentially("quokka o")
+    line = page.p.locator(OPTS).first.locator(".ac-c")
+    expect(line).to_have_text(f"4 entries · {cats['coffee']['name']}")
+    assert "Quokka Retired" not in line.inner_text()
+    box.press("Enter")
+    expect(page.p.locator("#add-cat")).to_have_value(str(cats["coffee"]["id"]))
+    page.go("#/batch")
+    d0 = page.p.locator('table.batch input[aria-label="Description"]').nth(0)
+    d0.press_sequentially("quokka o"); d0.press("Tab")
+    expect(page.p.locator('table.batch select[aria-label="Category"]').nth(0)).to_have_value(str(cats["coffee"]["id"]))
