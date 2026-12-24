@@ -1562,6 +1562,131 @@ function monthAction() {
   return null;
 }
 
+// A date field that opens a calendar instead of the system one. The real <input type=date> stays (hidden)
+// and holds the value, so saving, drafts and its "change" listeners work as before; picking a day sets it
+// and fires "change". Today / Yesterday are one tap; "No date" clears it when the field allows that.
+// Keys in the calendar: arrows move a day/week, Page Up/Down a month, Enter picks, Esc closes.
+const isoOf = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+const isoParts = (iso) => iso.split("-").map(Number);
+const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+const isoAdd = (iso, n) => { const [y, m, d] = isoParts(iso); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const weekday = (iso) => { const [y, m, d] = isoParts(iso); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function dayLabel(iso) {
+  if (!iso) return "No date";
+  const today = todayISO(), wd = WEEKDAYS[weekday(iso)].slice(0, 3);
+  if (iso === today) return `Today · ${wd}, ${dateLabel(iso)}`;
+  if (iso === isoAdd(today, -1)) return `Yesterday · ${wd}, ${dateLabel(iso)}`;
+  return `${wd}, ${dateLabel(iso)}`;
+}
+function datePicker(input, { allowBlank = true } = {}) {
+  input.hidden = true;
+  input.tabIndex = -1;
+  const label = el("span.dp-text");
+  const btn = el("button.input.dp-btn", { type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" },
+    el("span.dp-ico", { "aria-hidden": "true" }, icon("month")), label);
+  const title = el("b.dp-title", { "aria-live": "polite" });
+  const prev = el("button.icon-btn.dp-nav", { type: "button", "aria-label": "Previous month", onclick: () => shift(-1) }, icon("left"));
+  const next = el("button.icon-btn.dp-nav", { type: "button", "aria-label": "Next month", onclick: () => shift(1) }, icon("right"));
+  const grid = el("div.dp-grid", { role: "grid", "aria-label": "Days" });
+  const quick = (text, iso) => el("button.chip.dp-q", { type: "button", onclick: () => pick(iso()) }, text);
+  const pop = el("div.dp-pop", { role: "dialog", "aria-label": "Pick a date", hidden: true },
+    el("div.dp-head", {}, prev, title, next),
+    el("div.dp-week", { "aria-hidden": "true" }, ...WEEKDAYS.map((w) => el("span", {}, w[0]))),
+    grid,
+    el("div.dp-foot", {}, quick("Today", () => todayISO()), quick("Yesterday", () => isoAdd(todayISO(), -1)),
+      allowBlank ? el("button.linkish.dp-clear", { type: "button", onclick: () => pick("") }, "No date") : null));
+  const wrap = el("div.dp", {}, input, btn, pop);
+  let view = { y: 0, m: 0 }, focus = "";
+  function sync() {
+    label.textContent = dayLabel(input.value);
+    btn.classList.toggle("empty", !input.value);
+    btn.disabled = input.disabled;
+    btn.setAttribute("aria-label", `Date: ${input.value ? dayLabel(input.value) : "none"}. Pick a date`);
+  }
+  function pick(iso) {
+    close();
+    if (iso === input.value) return;
+    input.value = iso;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    sync();
+  }
+  function draw() {
+    const { y, m } = view, today = todayISO(), sel = input.value;
+    title.textContent = `${MONTH_NAMES[m - 1]} ${y}`;
+    const lead = weekday(isoOf(y, m, 1)), n = daysIn(y, m);
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push(el("span.dp-pad", { "aria-hidden": "true" }));
+    for (let d = 1; d <= n; d++) {
+      const iso = isoOf(y, m, d);
+      cells.push(el("button.dp-d", {
+        type: "button", "data-d": iso, tabindex: iso === focus ? "0" : "-1",
+        class: [iso === sel ? "sel" : "", iso === today ? "now" : ""].filter(Boolean).join(" ") || null,
+        "aria-current": iso === today ? "date" : null, "aria-pressed": iso === sel ? "true" : "false",
+        "aria-label": `${WEEKDAYS[weekday(iso)]}, ${MONTH_NAMES[m - 1]} ${d}, ${y}${iso === today ? ", today" : ""}`,
+        onclick: () => pick(iso),
+      }, String(d)));
+    }
+    grid.replaceChildren(...cells);
+  }
+  function show(iso) {          // move the calendar (and the keyboard spot) to this day
+    const [y, m] = isoParts(iso);
+    focus = iso;
+    if (y !== view.y || m !== view.m) view = { y, m };
+    draw();
+  }
+  function shift(dm) {
+    let { y, m } = view; m += dm;
+    if (m < 1) { m = 12; y--; } else if (m > 12) { m = 1; y++; }
+    const [, , fd] = isoParts(focus);
+    show(isoOf(y, m, Math.min(fd, daysIn(y, m))));
+  }
+  const focusDay = () => grid.querySelector(`[data-d="${focus}"]`)?.focus({ preventScroll: true });
+  const outside = (e) => { if (!wrap.contains(e.target)) close(false); };
+  function open() {
+    if (input.disabled) return;
+    show(input.value || todayISO());
+    pop.hidden = false; btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+    place();
+    focusDay();
+  }
+  // Under the field if it fits above the phone tab bar; otherwise over the field if there's more room there;
+  // otherwise under it, scrolled into view.
+  function place() {
+    pop.classList.remove("up");
+    const r = btn.getBoundingClientRect(), h = pop.offsetHeight + 12;
+    const vh = window.visualViewport?.height || innerHeight;
+    const bar = document.querySelector(".nav")?.getBoundingClientRect();
+    const floor = bar && bar.top > vh / 2 ? Math.min(vh, bar.top) : vh;   // the tab bar, when it's along the bottom
+    const below = floor - r.bottom, above = r.top - (document.querySelector("header.top, .topbar")?.getBoundingClientRect().bottom || 0);
+    if (below < h && above >= h) pop.classList.add("up");
+    else if (below < h) requestAnimationFrame(() => pop.scrollIntoView({ block: "nearest" }));
+  }
+  function close(refocus = true) {
+    if (pop.hidden) return;
+    pop.hidden = true; btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    if (refocus) btn.focus({ preventScroll: true });
+  }
+  btn.addEventListener("click", () => (pop.hidden ? open() : close()));
+  pop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    // Enter on a day picks it (the button's click); it must not also submit the form.
+    if (e.key === "Enter") { e.stopPropagation(); return; }
+    if (e.key === "PageUp" || e.key === "PageDown") { e.preventDefault(); shift(e.key === "PageUp" ? -1 : 1); focusDay(); return; }
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+    if (!step || !e.target.classList.contains("dp-d")) return;
+    e.preventDefault();
+    show(isoAdd(e.target.dataset.d, step)); focusDay();   // from the day that has focus, however it got it
+  });
+  pop.addEventListener("focusout", (e) => { if (e.relatedTarget && !wrap.contains(e.relatedTarget)) close(false); });
+  sync();
+  wrap.sync = sync;
+  return wrap;
+}
+
 // The month name in the header opens a small calendar of months: a year with ‹ › and its twelve months.
 // Months the budget doesn't have yet are greyed out; closed months get a small lock; this month has a dot.
 // Keys: arrows move, Enter picks, Page Up/Down change year, Esc closes.
@@ -2544,6 +2669,7 @@ async function renderEntryForm(params, editId) {
   month.value = existing?.ym || (params.get("ym") && opens.includes(params.get("ym")) ? params.get("ym") : defaultYm());
   month.addEventListener("change", () => (st.monthTouched = true));
   date.addEventListener("change", () => { if (!st.monthTouched) month.value = defaultYm(); });
+  const dateBox = datePicker(date);
   const reimbursed = el("input", { type: "checkbox", checked: existing?.reimbursed });
   // Sent to / came from the emergency fund kept outside the budget. The budget maths is the same
   // either way; it only feeds the Emergency fund page's estimate and Reports' Saved & invested tile.
@@ -2878,7 +3004,7 @@ async function renderEntryForm(params, editId) {
       seg,
       el("div.amount-wrap", {}, el("span", {}, "$"), amount),
       descField, catArea,
-      el("div.row2", {}, el("div.field", {}, el("label", {}, "Date"), date), monthField),
+      el("div.row2", {}, el("div.field", {}, el("label", { onclick: () => dateBox.querySelector(".dp-btn").click() }, "Date"), dateBox), monthField),
       isRecord ? el("p.small.muted", { style: "margin:0" }, "Tracking-only records count toward trackers but not toward any envelope (e.g. something paid with points).") : null,
       extras,
       // The message sits inside the Save bar, which stays on screen on phones, so a refused Save always says why.
@@ -2888,6 +3014,7 @@ async function renderEntryForm(params, editId) {
   if (existing?.ym && monthStatus(existing.ym) === "closed") {
     const form = $app.querySelector("form");
     form.querySelectorAll("input, select, textarea, .chip, .seg button").forEach((x) => { x.disabled = true; });
+    dateBox.sync();
     [saveBtn, againBtn, delBtn].forEach((x) => x?.remove());
     form.prepend(el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
       el("strong", {}, `${ymLabel(existing.ym)} is closed. `),
@@ -2899,6 +3026,7 @@ async function renderEntryForm(params, editId) {
   if (draft) {
     amount.value = draft.amount ?? amount.value; desc.value = draft.desc ?? desc.value; notes.value = draft.notes ?? notes.value;
     date.value = draft.date ?? date.value;
+    dateBox.sync();
     if (draft.ym && [...month.options].some((o) => o.value === draft.ym)) month.value = draft.ym;
     $app.querySelector("form")?.before(draftBanner());
   }
