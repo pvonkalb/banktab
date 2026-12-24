@@ -993,69 +993,183 @@ let leaveGuard = null, shownHash = null, leaving = false;
 function forgetDrafts() { leaveGuard = null; setBatchDraft(null); }  // on log out
 window.addEventListener("beforeunload", (e) => { if (leaveGuard?.()) { e.preventDefault(); e.returnValue = ""; } });
 
-// Ghost finish for description boxes: as you type, the rest of your most-used past description that
-// starts the same way shows faintly in the box, with its category. Tab takes it (and moves on), → at the
-// end takes it, and so does a tap on the faint text; Esc hides it. Taking it fires "input", so whatever
-// fills the category from an exact description still does. Replaces the browser's own suggestion list,
-// which looked different on every device and put the likely pick anywhere in a long list.
-// sugs: () => the /api/suggestions list (most used first). showTag: name the category in the box too (the Add
-// screen; in the grid and the Month row the category box is right next to it). Returns the box to put on the page.
-function ghostFill(input, sugs, { showTag = false } = {}) {
+// Ranking for the suggestion list: a place whose name starts with what you typed beats one where only a word
+// starts with it, which beats one that merely contains it, which beats one the letters only run through in order
+// (a typo like "cstco" -> "costco"). Ties go to the one used most.
+function acScore(d, q) {
+  if (!q) return 1;
+  if (d.startsWith(q)) return 4;
+  if (d.split(/[\s&/-]+/).some((w) => w.startsWith(q))) return 3;
+  if (d.includes(q)) return 2;
+  let i = 0; for (const ch of d) if (ch === q[i]) i++;
+  return i === q.length && q.length >= 3 ? 1 : 0;
+}
+function acMatches(list, q, k = 6) {
+  const ql = (q || "").toLowerCase().trim();
+  return list.map((p) => [acScore(p.description.toLowerCase(), ql), p]).filter(([s]) => s > 0)
+    .sort((a, b) => b[0] - a[0] || b[1].n - a[1].n).slice(0, k).map(([, p]) => p);
+}
+// The matched letters of a name, marked, for the list (handles both a run and a scattered typo match).
+function acHighlight(name, q) {
+  q = (q || "").trim(); if (!q) return [name];
+  const i = name.toLowerCase().indexOf(q.toLowerCase());
+  if (i >= 0) return [name.slice(0, i), el("mark", {}, name.slice(i, i + q.length)), name.slice(i + q.length)].filter(Boolean);
+  let j = 0; const out = [];
+  for (const ch of name) { if (j < q.length && ch.toLowerCase() === q[j].toLowerCase()) { out.push(el("mark", {}, ch)); j++; } else out.push(ch); }
+  return out;
+}
+
+// Suggestion list for the description boxes. A short list drops under the box as you type: the best matches first,
+// each with its category and what you usually spend; a bill that's the same every time offers its amount. It
+// narrows as you type. Up/Down move the highlight, Enter or Tab take the highlighted one (Tab then moves to the
+// next box), Esc closes, a tap takes one. Taking one fires "input", so whatever fills the category from an exact
+// description still runs; for a fixed bill with an empty amount box it fills the amount too. The list hangs off
+// <body>, so a table cell or card can't clip it. Replaces the browser's own dropdown, which looked different
+// on every device and buried the likely pick in a long list.
+//   input    the description box.   sugs  () => the /api/suggestions list (most used first).
+//   amount   (optional) the amount box, to fill for a fixed bill and to hint the usual spend.
+//   advance  (default false) move focus to the amount box after taking one — the Add screen and Month row; the
+//            grid leaves focus so its own Enter (down) and Tab (across) still behave as a grid should.
+//   skip     () => true while something else is already showing the same suggestions (the phone Add screen's
+//            quick picks), so the same places aren't listed twice.
+// Returns the wrapper to place on the page; wrapper.refresh() redraws once the suggestions arrive (for someone who
+// started typing before they'd loaded).
+function autoComplete(input, sugs, { amount = null, advance = false, skip = () => false } = {}) {
   input.autocomplete = "off";
-  input.title ||= "Past descriptions finish themselves faintly as you type: Tab or → takes it, Esc hides it.";
-  const typed = el("span.ghost-typed", {}), rest = el("span.ghost-rest", {});
-  const ghost = el("span.ghost", { "aria-hidden": "true", hidden: true }, typed, rest);
-  const tag = el("span.ghost-tag", { "aria-hidden": "true", hidden: true });
-  const wrap = el("span.ghostwrap", {}, input, ghost, tag);
-  let best = null, dismissed = null;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  const list = el("ul.ac-list", { role: "listbox", hidden: true });
+  const wrap = el("span.ac-wrap", {}, input);
+  let items = [], at = -1, open = false, quiet = false;
+  const amtPh = amount?.placeholder ?? "";
   const catName = (x) => catById(x.usual_category_id ?? x.category_id)?.name || "";
-  function find() {
-    const q = input.value, ql = q.toLowerCase();
-    if (!q.trim() || q === dismissed) return [null, null];
-    const list = sugs() || [];
-    const exact = list.find((x) => x.description.toLowerCase() === ql.trim());
-    const more = list.find((x) => x.description.length > q.length && x.description.toLowerCase().startsWith(ql));
-    return [more, exact];
+  const amtHint = (p) => p.fixed_amount_cents != null ? money(p.fixed_amount_cents)
+    : p.usual_amount_cents ? "usually " + money(p.usual_amount_cents) : "";
+  // What's actually visible, in the same coordinates as getBoundingClientRect: a phone's on-screen keyboard and
+  // the browser panning to the box shrink/shift the visual viewport, and the tab bar covers the bottom.
+  function visible() {
+    const vv = window.visualViewport;
+    const top = vv ? vv.offsetTop : 0;
+    let bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const bar = document.querySelector(".nav")?.getBoundingClientRect();
+    if (bar && bar.width > bar.height && bar.top > bottom / 2) bottom = Math.min(bottom, bar.top);   // a bottom bar, not the side rail
+    return { top, bottom };
+  }
+  // Placed in page coordinates (absolute on <body>), so it scrolls with its box however the page or phone pans; a
+  // fixed list can end up off-screen when a phone pans to a box near the bottom.
+  function place() {
+    const r = input.getBoundingClientRect(), v = visible();
+    const below = v.bottom - r.bottom, above = r.top - v.top;
+    const up = below < 180 && above > below;   // not much room below: open upward instead
+    const w = Math.max(r.width, 240);
+    list.style.width = `${w}px`;
+    list.style.left = `${Math.max(4, Math.min(r.left, document.documentElement.clientWidth - w - 4)) + scrollX}px`;
+    list.style.maxHeight = `${Math.max(120, (up ? above : below) - 12)}px`;
+    list.style.top = up ? `${r.top + scrollY - list.offsetHeight - 4}px` : `${r.bottom + scrollY + 4}px`;
+  }
+  const reposition = () => { if (open) place(); };
+  function syncActive() {
+    [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === at)));
+    if (at >= 0 && input.id) input.setAttribute("aria-activedescendant", `${input.id}-o${at}`);
+    else input.removeAttribute("aria-activedescendant");
+    if (at >= 0) list.children[at]?.scrollIntoView({ block: "nearest" });
+  }
+  function close() {
+    if (!open) return;
+    window.removeEventListener("scroll", reposition, true);
+    window.removeEventListener("resize", reposition);
+    window.visualViewport?.removeEventListener("resize", reposition);
+    window.visualViewport?.removeEventListener("scroll", reposition);
+    list.remove(); list.hidden = true; open = false; at = -1;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
   }
   function draw() {
-    const [more, exact] = document.activeElement === input ? find() : [null, null];
-    // Only at the end of the text, and only while it all fits (a scrolled box would misplace it).
-    best = more && input.selectionStart === input.value.length && input.scrollWidth <= input.clientWidth + 1 ? more : null;
-    if (best) {
-      const cs = getComputedStyle(input);
-      Object.assign(ghost.style, { fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, fontStyle: cs.fontStyle, letterSpacing: cs.letterSpacing, paddingLeft: cs.paddingLeft,
-        left: `${input.offsetLeft + parseFloat(cs.borderLeftWidth)}px`, top: `${input.offsetTop}px`, height: `${input.offsetHeight}px` });
-      typed.textContent = input.value; rest.textContent = best.description.slice(input.value.length);
+    const q = input.value;
+    items = document.activeElement === input && !skip() ? acMatches(sugs() || [], q) : [];
+    if (items.length === 1 && items[0].description.toLowerCase() === q.trim().toLowerCase()) items = [];
+    if (!items.length) return close();
+    if (at >= items.length) at = -1;
+    list.replaceChildren(...items.map((p, i) => {
+      const hint = amtHint(p), fixed = p.fixed_amount_cents != null;
+      return el("li.ac-opt", { role: "option", id: input.id ? `${input.id}-o${i}` : null, "aria-selected": String(i === at), "data-i": i },
+        el("span.ac-n", {}, acHighlight(p.description, q)),
+        el("span.ac-a", {}, hint),
+        el("span.ac-c", {}, catName(p)),
+        el("span.ac-f", {}, fixed ? "same every time" : `${p.n}×`));
+    }));
+    if (!open) {
+      document.body.append(list); open = true;
+      window.addEventListener("scroll", reposition, true);
+      window.addEventListener("resize", reposition);
+      window.visualViewport?.addEventListener("resize", reposition);   // the keyboard opening or closing
+      window.visualViewport?.addEventListener("scroll", reposition);   // the phone panning (room above/below changes)
     }
-    ghost.hidden = !best;
-    const shown = best || exact;
-    tag.textContent = shown ? catName(shown) : "";
-    tag.hidden = !showTag || !tag.textContent || wrap.clientWidth < 240;   // no room on a very narrow screen
-    input.style.paddingRight = tag.hidden ? "" : `${tag.offsetWidth + 16}px`;
+    list.hidden = false; input.setAttribute("aria-expanded", "true");
+    place(); syncActive();
   }
-  function take() {
-    if (!best) return false;
-    input.value = best.description;
+  function choose(p, { refocus = true } = {}) {
+    input.value = p.description;
+    close();
+    // Fills the category from the exact description. Quiet, so the list doesn't reopen on the other matches.
+    quiet = true; input.dispatchEvent(new Event("input", { bubbles: true })); quiet = false;
+    if (amount) {
+      if (p.fixed_amount_cents != null && !amount.value.trim()) amount.value = centsToInput(p.fixed_amount_cents);
+      if (p.fixed_amount_cents != null) amount.placeholder = centsToInput(p.fixed_amount_cents);
+      else if (p.usual_amount_cents) amount.placeholder = `usually ${centsToInput(p.usual_amount_cents)}`;
+    }
+    if (advance && amount) amount.focus(); else if (refocus) input.focus();
+  }
+  // Typing again: back to the amount box's own placeholder (the hint was for the place you'd picked).
+  input.addEventListener("input", () => { if (amount) amount.placeholder = amtPh; at = -1; if (!quiet) draw(); });
+  input.addEventListener("focus", draw);
+  // Close a moment after leaving, so a tap on an option lands first; not if focus came straight back (the page
+  // moved the box while redrawing and put you back in it).
+  input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) close(); }, 150));
+  input.addEventListener("keydown", (e) => {
+    if (!open || e.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopImmediatePropagation();
+      at = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; syncActive();
+    } else if (e.key === "Enter") {
+      e.preventDefault(); e.stopImmediatePropagation(); choose(items[Math.max(at, 0)]);
+    } else if (e.key === "Tab" && !e.shiftKey) {
+      // take the highlighted one; when we don't advance (the grid) let Tab carry on to the next cell
+      if (advance) { e.preventDefault(); e.stopImmediatePropagation(); choose(items[Math.max(at, 0)]); }
+      else choose(items[Math.max(at, 0)], { refocus: false });
+    } else if (e.key === "Escape") {
+      e.preventDefault(); e.stopImmediatePropagation(); close();
+    }
+  });
+  list.addEventListener("pointerdown", (e) => {
+    const o = e.target.closest(".ac-opt"); if (!o) return;
+    e.preventDefault(); choose(items[+o.dataset.i]);   // preventDefault keeps focus off the list (no blur race)
+  });
+  wrap.refresh = () => { if (document.activeElement === input) draw(); };
+  return wrap;
+}
+
+// Phone Add screen only: your most-used places as buttons under the description box, narrowing as you type. One
+// tap fills the place and its category (and a fixed bill's amount). active() keeps it to the phone, and off the
+// Move screen where there's no description. The wider screens lean on the list under the box instead.
+function quickPicks(input, sugs, { amount = null, active = () => true } = {}) {
+  const box = el("div.chips.quick-picks", {});
+  function pick(p) {
+    input.value = p.description;
+    if (amount && p.fixed_amount_cents != null && !amount.value.trim()) amount.value = centsToInput(p.fixed_amount_cents);
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    return true;
+    draw(); (amount || input).focus();
+  }
+  function draw() {
+    if (!active()) { box.replaceChildren(); box.hidden = true; return; }
+    const src = sugs() || [], q = input.value.trim();
+    const list = q ? acMatches(src, q, 8) : [...src].sort((a, b) => b.n - a.n).slice(0, 8);
+    box.replaceChildren(...list.map((p) => el("button.chip", { type: "button", onclick: () => pick(p) }, p.description)));
+    box.hidden = !list.length;
   }
   input.addEventListener("input", draw);
-  input.addEventListener("focus", draw);
-  input.addEventListener("blur", () => { ghost.hidden = true; tag.hidden = true; input.style.paddingRight = ""; });
-  input.addEventListener("keyup", (e) => { if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End") draw(); });
-  input.addEventListener("keydown", (e) => {
-    if (e.isComposing || !best || ghost.hidden) return;
-    if (e.key === "Tab" && !e.shiftKey) take();   // and let Tab move on as usual
-    else if (e.key === "ArrowRight" && input.selectionStart === input.value.length) { e.preventDefault(); take(); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissed = input.value; draw(); }
-  });
-  // A tap on the faint text (past what's typed) takes it.
-  input.addEventListener("click", (e) => {
-    if (!best || ghost.hidden) return;
-    const typedEnd = typed.getBoundingClientRect().right;
-    if (e.clientX >= typedEnd - 2) { take(); input.setSelectionRange(input.value.length, input.value.length); }
-  });
-  return wrap;
+  return { box, draw };
 }
 
 const draftBanner = () => el("div.banner.info", { style: "margin:0 0 12px" }, el("div.grow", {},
@@ -1868,6 +1982,11 @@ async function renderMonth(ym) {
 
   let justAdded = null;
   function drawEntries() {
+    // Redrawing moves the add row into the new table. It redraws as the entries arrive just after the page opens
+    // (and as you search or sort), so if you'd already started typing in it, you're put back where you were
+    // instead of the box losing focus mid-word (on a phone, the keyboard dropping).
+    const was = document.activeElement, inAdd = !!was && was !== document.body && (addRow.row.contains(was) || addRow.block.contains(was));
+    const sel = inAdd && typeof was.selectionStart === "number" ? [was.selectionStart, was.selectionEnd] : null;
     const tab = tabs.tab, ids = tab === "All" && !activeTag() ? null : new Set(catsIn(tab).map((c) => c.id));
     const q = find.value.trim().toLowerCase();
     let shown = ids ? txs.filter((t) => ids.has(t.category_id)) : txs;
@@ -1887,8 +2006,15 @@ async function renderMonth(ym) {
         sortHead("amt", "Amount", "e-amt.r"), el("th.e-notes", {}, "Notes"))),
       el("tbody", {}, shown.length ? shown.map(entryRow) : el("tr", {}, el("td.empty", { colspan: "5" }, empty))),
       isOpen && !narrow.matches ? el("tfoot", {}, addRow.row) : null);
-    listHolder.replaceChildren(isOpen && narrow.matches ? addRow.block : "", el("div.card.table-wrap.entries-card", {}, table),
-      isOpen ? addRow.hint : "");
+    const rest = [el("div.card.table-wrap.entries-card", {}, table), isOpen ? addRow.hint : null].filter(Boolean);
+    if (isOpen && narrow.matches && listHolder.firstChild === addRow.block) {   // phone: leave the add form in place
+      while (addRow.block.nextSibling) addRow.block.nextSibling.remove();
+      addRow.block.after(...rest);
+    } else listHolder.replaceChildren(isOpen && narrow.matches ? addRow.block : "", ...rest);
+    if (inAdd && was.isConnected && document.activeElement !== was) {
+      was.focus({ preventScroll: true });
+      if (sel) try { was.setSelectionRange(...sel); } catch { /* not a text box */ }
+    }
   }
 
   // The add row: the "I see it on the bank's site but not here" path, without leaving the page.
@@ -1913,8 +2039,8 @@ async function renderMonth(ym) {
     };
     fill();
     let sug = [], autoCat = false, key = newKey(), busy = false;
-    getSuggestions().then((x) => { sug = x; });
-    const descBox = ghostFill(desc, () => sug);
+    const descBox = autoComplete(desc, () => sug, { amount: amt, advance: true });
+    getSuggestions().then((x) => { sug = x; descBox.refresh(); });
     desc.addEventListener("input", () => {
       const hit = sug.find((s) => s.description.toLowerCase() === desc.value.trim().toLowerCase());
       if (hit && (!cat.value || autoCat)) {
@@ -1939,7 +2065,7 @@ async function renderMonth(ym) {
           const r = await api("POST", "/api/entries", body, { once: key });
           key = newKey(); justAdded = r.id;
           suggestionCache = null; frequentCache = null;
-          desc.value = ""; amt.value = ""; notes.value = ""; cat.value = ""; autoCat = false;
+          desc.value = ""; amt.value = ""; notes.value = ""; cat.value = ""; autoCat = false; amt.placeholder = "0.00";
           say(`Added ${money(cents)}${body.description ? ` for ${body.description}` : ""} to ${catById(body.category_id)?.name}.`);
           await refresh();
           desc.focus();
@@ -2332,7 +2458,7 @@ async function renderEntryForm(params, editId) {
   const err = el("p.err", { role: "alert" });
 
   // Pick the category this description was last used with, unless the user already chose one.
-  let sug = [];
+  let sug = [], redrawQuick = () => {}, refreshList = () => {};
   const autoPick = () => {
     const hit = sug.find((s) => s.description.toLowerCase() === desc.value.trim().toLowerCase());
     if (hit && (st.cat === null || st.autoCat) && st.kind !== "move" && hit.category_id !== st.cat) {
@@ -2344,6 +2470,7 @@ async function renderEntryForm(params, editId) {
   getSuggestions().then((list) => {
     sug = list;
     if (!existing) autoPick(); // in case they typed before the list arrived
+    redrawQuick(); refreshList();
   });
 
   const balances = Object.fromEntries(S.summary.categories.map((c) => [c.id, c.left]));
@@ -2520,7 +2647,17 @@ async function renderEntryForm(params, editId) {
   }
 
   const seg = el("div.seg", { role: "tablist" });
-  const descField = el("div.field", {}, el("label", {}, "Description"), ghostFill(desc, () => sug, { showTag: true }));
+  // On a phone, your most-used places sit under the box as buttons, narrowing as you type (under, so the box you're
+  // typing in doesn't move as they narrow); they stand in for the list there, so the same places aren't shown twice. Elsewhere a short list under the box suggests matches with
+  // their category and usual spend.
+  const phoneMq = matchMedia("(max-width: 700px)");
+  const quick = quickPicks(desc, () => sug, { amount, active: () => phoneMq.matches && st.kind !== "move" && !existing });
+  const onPhoneChange = () => { if (!quick.box.isConnected) return phoneMq.removeEventListener("change", onPhoneChange); quick.draw(); };
+  phoneMq.addEventListener("change", onPhoneChange);
+  redrawQuick = quick.draw;
+  const descAc = autoComplete(desc, () => sug, { amount, advance: true, skip: () => !quick.box.hidden });
+  refreshList = descAc.refresh;
+  const descField = el("div.field", {}, el("label", {}, "Description"), descAc, quick.box);
   const extras = el("details.more", { open: !!(existing && (existing.intent || existing.tag_ids.length || existing.notes || existing.fund)) || st.tags.size > 0 },
     el("summary", {}, "More: notes, type, trackers, emergency fund"),
     el("div.form", {},
@@ -2542,6 +2679,7 @@ async function renderEntryForm(params, editId) {
   }
   function layout() {
     descField.classList.toggle("hidden", st.kind === "move");
+    quick.draw();
     monthField.classList.toggle("hidden", st.kind === "record");
     extras.querySelector(".intent-field").classList.toggle("hidden", st.kind !== "spend");
     extras.querySelector(".tags-field").classList.toggle("hidden", st.kind === "move");
@@ -2622,6 +2760,7 @@ async function renderEntryForm(params, editId) {
       toast(existing ? "Saved" : "Added " + money(cents));
       if (again) {
         amount.value = ""; desc.value = ""; notes.value = ""; st.cat = null; st.intent = null;
+        amount.placeholder = "0.00"; quick.draw();
         st.sources = [{ from: null, cents: null }];
         drawCats(); drawIntent(); amount.focus(); saveBtn.disabled = false;
         await loadState(month.value);
@@ -3011,7 +3150,7 @@ async function renderBatch(params) {
       if (rows.length === 1) { r.desc.value = r.amount.value = r.date.value = r.notes.value = ""; r.cat.value = ""; keep(); return; }
       rows.splice(rows.indexOf(r), 1); r.tr.remove(); updateTotal(); keep();
     } }, "×");
-    r.descTd = el("td", {}, ghostFill(r.desc, () => sug), r.note); r.notesTd = el("td.opt", {});
+    r.descTd = el("td", {}, autoComplete(r.desc, () => sug, { amount: r.amount }), r.note); r.notesTd = el("td.opt", {});
     r.tr = el("tr", {}, r.descTd, el("td", {}, r.amount), el("td", {}, r.cat), el("td.opt", {}, r.date), r.notesTd, el("td", {}, del));
     placeNotes(r);
     r.notes.addEventListener("input", () => grow());
@@ -3157,7 +3296,8 @@ async function renderBatch(params) {
     topBar("Add several", () => (history.length > 1 ? history.back() : go("#/month")), el("a.btn.sm", { href: "#/add" }, "Just one")),
     el("p.muted", { style: "margin-top:0" }, "Type all the places, then all the prices: ", el("kbd", {}, "Enter"), " moves down a column, ",
       el("kbd", {}, "Tab"), " moves across. A minus amount adds money to a category. You can also paste a list. ",
-      "Places you've used before finish themselves faintly: ", el("kbd", {}, "Tab"), " or ", el("kbd", {}, "→"), " takes it. ",
+      "Places you've used before pop up as you type, with their category and usual price: ", el("kbd", {}, "↑"), " ", el("kbd", {}, "↓"),
+      " pick one, ", el("kbd", {}, "Enter"), " or ", el("kbd", {}, "Tab"), " takes it. ",
       "Rows stay on this device until you add them, so you can leave and finish later."),
     el("div.actions", { style: "margin-bottom:10px;align-items:center" }, el("label.small.muted", {}, "Counts toward "), month, dateHint),
     el("div.card.table-wrap", {}, el("table.t.batch", {},

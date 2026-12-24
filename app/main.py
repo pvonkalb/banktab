@@ -2231,16 +2231,29 @@ def suggestions(user=Depends(current_user), conn=Depends(db)):
     """Recent descriptions with the category they were last used with (for autocomplete)."""
     rows = conn.execute(
         """WITH base AS (
-               SELECT lower(trim(description)) AS k, trim(description) AS description, category_id, ym, sort, id
+               SELECT lower(trim(description)) AS k, trim(description) AS description, category_id, ym, sort, id,
+                      abs(amount_cents) AS amt
                FROM transactions WHERE kind IN ('spend','add') AND description != '' AND ym >= ?),
            recent AS (
                SELECT k, description, category_id, count(*) OVER (PARTITION BY k) AS n,
                       row_number() OVER (PARTITION BY k ORDER BY ym DESC, sort DESC, id DESC) AS rn FROM base),
            usual AS (   -- the category used most often with it (the Add form uses the latest; a statement uses this)
                SELECT k, category_id, row_number() OVER (PARTITION BY k ORDER BY count(*) DESC, max(ym) DESC) AS urn
-               FROM base GROUP BY k, category_id)
-           SELECT r.description, r.category_id, r.n, u.category_id AS usual_category_id
+               FROM base GROUP BY k, category_id),
+           ord AS (     -- amounts in order, to take the middle one (median spend for this description)
+               SELECT k, amt, row_number() OVER (PARTITION BY k ORDER BY amt) AS ar,
+                      count(*) OVER (PARTITION BY k) AS ac FROM base),
+           amt AS (
+               SELECT k,
+                      CAST(round(avg(CASE WHEN ar IN ((ac + 1) / 2, (ac + 2) / 2) THEN amt END)) AS INTEGER) AS usual_amount_cents
+               FROM ord GROUP BY k),
+           fix AS (     -- a bill that's the same every time (>= 3 times, one amount) offers that amount
+               SELECT k, CASE WHEN count(DISTINCT amt) = 1 AND count(*) >= 3 THEN max(amt) END AS fixed_amount_cents
+               FROM base GROUP BY k)
+           SELECT r.description, r.category_id, r.n, u.category_id AS usual_category_id,
+                  a.usual_amount_cents, f.fixed_amount_cents
            FROM recent r JOIN usual u ON u.k = r.k AND u.urn = 1
+           JOIN amt a ON a.k = r.k JOIN fix f ON f.k = r.k
            WHERE r.rn = 1 ORDER BY r.n DESC LIMIT 1500""",
         (f"{dt.date.today().year - 2}-01",)).fetchall()
     return [dict(r) for r in rows]

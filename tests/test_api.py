@@ -764,6 +764,26 @@ def test_suggestions_give_latest_and_usual_category(client):
     assert s["category_id"] == 1 and s["usual_category_id"] == 2 and s["n"] == 4
 
 
+def test_suggestions_give_usual_and_fixed_amount(client):
+    """The suggestion list shows what you usually spend (the middle amount) and, for a bill that's the same every
+    time (3+ times, one amount), offers that amount. Money added counts by its size, not its sign."""
+    login(client)
+    ym = client.get("/api/state").json()["summary"]["ym"]
+    add = lambda d, c, kind="spend": client.post("/api/entries", headers=H, json={
+        "kind": kind, "ym": ym, "category_id": 1, "amount_cents": c, "description": d})
+    for c in (4000, 1000, 9000, 3000):           # median of 1000/3000/4000/9000 = 3500
+        add("corner market", c)
+    for _ in range(3):
+        add("phone bill", 18970)
+    add("pizza", 2500); add("pizza", 2500)       # same amount but only twice: not "fixed"
+    add("refund", 1200, "add")
+    sug = {x["description"]: x for x in client.get("/api/suggestions").json()}
+    assert sug["corner market"]["usual_amount_cents"] == 3500 and sug["corner market"]["fixed_amount_cents"] is None
+    assert sug["phone bill"]["usual_amount_cents"] == 18970 and sug["phone bill"]["fixed_amount_cents"] == 18970
+    assert sug["pizza"]["fixed_amount_cents"] is None and sug["pizza"]["usual_amount_cents"] == 2500
+    assert sug["refund"]["usual_amount_cents"] == 1200
+
+
 def test_statement_check_many_split_orders(client):
     """A long statement (he reconciles about once a year): every split order links, not just the first few, quickly."""
     import random, time
