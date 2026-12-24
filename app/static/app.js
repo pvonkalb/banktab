@@ -1562,14 +1562,93 @@ function monthAction() {
   return null;
 }
 
+// The month name in the header opens a small calendar of months: a year with ‹ › and its twelve months.
+// Months the budget doesn't have yet are greyed out; closed months get a small lock; this month has a dot.
+// Keys: arrows move, Enter picks, Page Up/Down change year, Esc closes.
+function monthPicker(cur, base, narrow) {
+  const have = new Map(S.months.map((x) => [x.ym, x]));
+  const years = S.months.map((x) => +x.ym.slice(0, 4));
+  const minY = Math.min(...years), maxY = Math.max(...years);
+  const now = currentYm();
+  let year = +cur.slice(0, 4), focusM = +cur.slice(5, 7);
+  const btn = el("button.mp-btn", { type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": `Month: ${ymLabel(cur)}. Pick another month` },
+    el("span.mp-label", {}, el("span.mp-long", {}, ymLabel(cur, narrow)), el("span.mp-short", {}, ymLabel(cur, true))),
+    el("span.mp-chev", { "aria-hidden": "true" }));
+  const yearLabel = el("b.mp-year", { "aria-live": "polite" });
+  const prevY = el("button.icon-btn.mp-yb", { type: "button", "aria-label": "Previous year", onclick: () => setYear(year - 1) }, icon("left"));
+  const nextY = el("button.icon-btn.mp-yb", { type: "button", "aria-label": "Next year", onclick: () => setYear(year + 1) }, icon("right"));
+  const grid = el("div.mp-grid", { role: "grid", "aria-label": "Months" });
+  const pop = el("div.mp-pop", { role: "dialog", "aria-label": "Pick a month", hidden: true },
+    el("div.mp-head", {}, prevY, yearLabel, nextY), grid,
+    now !== cur && have.has(now) ? el("button.btn.sm.mp-now", { type: "button", onclick: () => pick(now) }, "Jump to this month") : null);
+  const wrap = el("div.mp", {}, btn, pop);
+  const ymOf = (y, mo) => `${y}-${String(mo).padStart(2, "0")}`;
+  function pick(ym) { close(false); if (ym !== cur) go(`${base}/${ym}`); }
+  function draw() {
+    yearLabel.textContent = String(year);
+    prevY.disabled = year <= minY; nextY.disabled = year >= maxY;
+    grid.replaceChildren(...MONTH_NAMES.map((name, i) => {
+      const ym = ymOf(year, i + 1), info = have.get(ym);
+      return el("button.mp-m", {
+        type: "button", "data-m": i + 1, disabled: !info, tabindex: i + 1 === focusM ? "0" : "-1",
+        class: [ym === cur ? "sel" : "", ym === now ? "now" : "", info?.status === "closed" ? "closed" : ""].filter(Boolean).join(" ") || null,
+        "aria-current": ym === cur ? "true" : null,
+        "aria-label": `${name} ${year}${info ? (info.status === "closed" ? ", closed" : ", open") : ", not in your budget yet"}${ym === now ? ", this month" : ""}`,
+        onclick: () => pick(ym),
+      }, name.slice(0, 3), info?.status === "closed" ? el("span.mp-lock", { "aria-hidden": "true" }, icon("lock")) : null);
+    }));
+  }
+  function setYear(y) {
+    year = Math.max(minY, Math.min(maxY, y));
+    // Keep the focus on a month this year has, nearest to the one it was on.
+    const ok = (mo) => have.has(ymOf(year, mo));
+    if (!ok(focusM)) { for (let d = 1; d < 12; d++) { if (ok(focusM - d)) { focusM -= d; break; } if (ok(focusM + d)) { focusM += d; break; } } }
+    draw();
+  }
+  function focusCell() { grid.querySelector(`[data-m="${focusM}"]`)?.focus({ preventScroll: true }); }
+  const outside = (e) => { if (!wrap.contains(e.target)) close(false); };
+  function open() {
+    year = +cur.slice(0, 4); focusM = +cur.slice(5, 7); draw();
+    pop.hidden = false; btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+    focusCell();
+  }
+  function close(refocus = true) {
+    if (pop.hidden) return;
+    pop.hidden = true; btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    if (refocus) btn.focus();
+  }
+  btn.addEventListener("click", () => (pop.hidden ? open() : close()));
+  pop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key === "PageUp" || e.key === "PageDown") { e.preventDefault(); setYear(year + (e.key === "PageUp" ? -1 : 1)); focusCell(); return; }
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 }[e.key];
+    if (!step || !e.target.classList.contains("mp-m")) return;
+    e.preventDefault();
+    // Walk to the next month the budget has, crossing into the next/previous year when needed.
+    let y = year, mo = focusM;
+    for (let i = 0; i < 24; i++) {
+      mo += step;
+      if (mo < 1) { mo += 12; y--; } else if (mo > 12) { mo -= 12; y++; }
+      if (y < minY || y > maxY) return;
+      if (have.has(ymOf(y, mo))) break;
+    }
+    if (!have.has(ymOf(y, mo))) return;
+    focusM = mo; if (y !== year) { year = y; draw(); } else draw();
+    focusCell();
+  });
+  pop.addEventListener("focusout", (e) => { if (!wrap.contains(e.relatedTarget) && e.relatedTarget) close(false); });
+  return wrap;
+}
+
 // Month picker with prev/next arrows; `base` is the route to navigate to (e.g. "#/month").
 function monthHeader(base, ...right) {
   const m = S.summary, isOpen = m.status === "open";
   const months = S.months.map((x) => x.ym);
   const idx = months.indexOf(m.ym);
   const narrow = matchMedia("(max-width: 380px)").matches;  // small phones: "Dec 2026" so it isn't cut to "December 2…"
-  const select = el("select", { "aria-label": "Month", onchange: (e) => go(`${base}/${e.target.value}`) },
-    [...S.months].reverse().map((x) => el("option", { value: x.ym, selected: x.ym === m.ym }, ymLabel(x.ym, narrow))));
+  const select = monthPicker(m.ym, base, narrow);
   return el("header.top", { class: right.some(Boolean) ? "has-action" : null },
     el("div.month-switch", {},
       el("button.icon-btn", { "aria-label": "Previous month", disabled: idx <= 0, onclick: () => go(`${base}/${months[idx - 1]}`) }, icon("left")),

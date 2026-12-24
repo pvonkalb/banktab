@@ -143,10 +143,54 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 .icon-btn svg { width: 18px; height: 18px; }
 .month-switch { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .month-switch .now-btn { flex: none; margin-left: 4px; white-space: nowrap; }
-.month-switch select {
-  appearance: none; border: 0; background: none; font-size: 20px; font-weight: 700; padding: 0 2px; cursor: pointer;
-  min-width: 0; text-overflow: ellipsis;
+/* Month picker: the month name is a button that opens a calendar of months under it. */
+.mp { position: relative; min-width: 0; display: flex; flex: 0 1 auto; }
+.mp-btn {
+  display: inline-flex; align-items: center; gap: 9px; min-width: 0; flex: 0 1 auto;
+  border: 0; background: none; padding: 4px 8px; margin: 0 -2px; border-radius: 10px; cursor: pointer;
+  font-size: 20px; font-weight: 700; letter-spacing: -.01em;
 }
+.mp-btn:hover, .mp-btn[aria-expanded="true"] { background: var(--surface-2); }
+.mp-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mp-short { display: none; }
+/* Phones: "Dec 2026" so the year is never cut off. */
+@media (max-width: 480px) { .mp-long { display: none; } .mp-short { display: inline; } }
+.mp-chev {
+  flex: none; width: 7px; height: 7px; margin: -3px 2px 0 0; border: solid var(--ink-2); border-width: 0 2px 2px 0;
+  transform: rotate(45deg); transition: transform .15s ease;
+}
+.mp-btn[aria-expanded="true"] .mp-chev { transform: translateY(3px) rotate(-135deg); }
+.mp-pop {
+  position: absolute; top: calc(100% + 8px); left: -8px; z-index: 30; width: 292px; max-width: calc(100vw - 24px);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 12px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .06), 0 14px 40px rgba(0, 0, 0, .16);
+  animation: mp-in .14s ease-out; transform-origin: top left;
+}
+.mp-pop[hidden] { display: none; }
+@keyframes mp-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@media (prefers-reduced-motion: reduce) { .mp-pop { animation: none; } .mp-chev { transition: none; } }
+.mp-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.mp-head .mp-yb { width: 34px; height: 34px; border-color: transparent; background: none; }
+.mp-head .mp-yb:not(:disabled):hover { background: var(--surface-2); }
+.mp-year { font-size: 16px; font-variant-numeric: tabular-nums; }
+.mp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.mp-m {
+  position: relative; min-height: 44px; border: 0; border-radius: 10px; background: none; cursor: pointer;
+  font-size: 15px; font-weight: 550; color: var(--ink);
+}
+.mp-m:not(:disabled):hover { background: var(--surface-2); }
+.mp-m:disabled { color: var(--ink-3); opacity: .45; cursor: default; }
+.mp-m.closed:not(.sel) { color: var(--ink-2); }
+.mp-m.now::after {
+  content: ""; position: absolute; left: 50%; bottom: 6px; width: 4px; height: 4px; margin-left: -2px;
+  border-radius: 50%; background: var(--accent);
+}
+.mp-m.sel { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.mp-m.sel.now::after { background: var(--accent-ink); }
+.mp-m:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mp-lock { position: absolute; top: 5px; right: 6px; opacity: .55; }
+.mp-lock svg { width: 11px; height: 11px; display: block; }
+.mp-now { width: 100%; margin-top: 10px; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600;
   padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); white-space: nowrap;
