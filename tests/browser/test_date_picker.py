@@ -36,6 +36,18 @@ def entry(browser, server, logged_in):
     return {"id": e["id"], "ym": ym, "opens": opens, "locked": locked, "today": state.get("today") or date.today().isoformat()}
 
 
+@pytest.fixture(scope="module")
+def bill(browser, server, logged_in):
+    """A monthly bill due on the 15th, to log from Reports' "due this month" list."""
+    from .conftest import _page
+    pg = _page(browser, server, logged_in["mike"])
+    cat = next(c for c in pg.api("GET", "/api/state")["categories"] if not c.get("archived"))
+    b = pg.api("POST", "/api/bills", {"name": "Numbat Phone", "amount_cents": 4500, "frequency": "monthly", "due_day": 15,
+                                      "category_id": cat["id"], "renews": "", "notes": "", "active": True})
+    pg.ctx.close()
+    return {"id": b["id"], "name": "Numbat Phone"}
+
+
 def edit(page, entry):
     page.api("PATCH", f"/api/entries/{entry['id']}", {"date": f"{entry['ym']}-10"})   # each test starts on the 10th
     page.go("#/month")                          # Save goes back, like tapping an entry on the Month page
@@ -210,3 +222,106 @@ def test_desktop_look(page, entry):
         box = page.p.locator("form").bounding_box()
         page.p.screenshot(path=os.path.join(shots, "dp-desktop.png"),
                           clip={"x": box["x"] - 10, "y": box["y"] + 120, "width": 600, "height": 560})
+
+
+# ------------------------------------------------------------------ the other date boxes
+
+def test_month_page_add_row_uses_the_calendar(page, entry):
+    """Laptop: the add row's date is a small "Today" button in the table; its calendar isn't cut off by the
+    table, and Enter in it picks a day without saving the row."""
+    page.go(f"#/month/{entry['ym']}")
+    btn = page.p.locator("tr.add-row .dp-btn")
+    btn.wait_for()
+    expect(page.p.locator("tr.add-row input[type=date]")).to_be_hidden()
+    if entry["ym"] == entry["today"][:7]:
+        expect(btn).to_have_text("Today")
+    btn.click()
+    pop = page.p.locator(POP)
+    expect(pop).to_be_visible()
+    # Whole calendar on top: not clipped by the table's scroll box.
+    for sel in (".dp-title", ".dp-d >> nth=-1", ".dp-q >> nth=0"):
+        pt = page.p.locator(f"{POP} {sel}").evaluate("e => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+        assert page.p.evaluate("([x, y]) => !!document.elementFromPoint(x, y)?.closest('.dp-pop')", pt), sel
+    day = f"{entry['ym']}-02"
+    page.p.locator(f'{POP} [data-d="{day}"]').focus()
+    page.p.keyboard.press("Enter")
+    expect(pop).to_be_hidden()
+    expect(btn).to_have_text(re.compile(r"^\w{3} 2$"))
+    expect(page.p.locator("tr.add-row input[type=date]")).to_have_value(day)
+    expect(page.p.locator(".add-hint")).not_to_have_class(re.compile(r"\berr\b"))   # nothing was saved or refused
+
+
+def test_month_page_add_row_saves_the_picked_date(page, entry):
+    page.go(f"#/month/{entry['ym']}")
+    row = page.p.locator("tr.add-row")
+    row.locator(".dp-btn").click()
+    page.p.locator(f'{POP} [data-d="{entry["ym"]}-03"]').click()
+    row.get_by_label("Description").fill("Numbat Row")
+    row.get_by_label("Category").select_option(index=1)
+    row.get_by_label("Amount").fill("3.21")
+    row.get_by_label("Amount").press("Enter")
+    expect(page.p.locator(".add-hint")).to_contain_text("Added $3.21")
+    txs = page.api("GET", f"/api/transactions?ym={entry['ym']}")
+    hit = [t for t in txs if t.get("description") == "Numbat Row"]
+    assert hit and hit[-1]["date"] == f"{entry['ym']}-03"
+
+
+def test_phone_month_page_add_form_calendar(phone, entry):
+    phone.go(f"#/month/{entry['ym']}")
+    btn = phone.p.locator(".add-block .dp-btn")
+    btn.wait_for()
+    btn.tap()
+    pop = phone.p.locator(POP)
+    expect(pop).to_be_visible()
+    phone.p.wait_for_timeout(400)
+    r = pop.evaluate("e => { const r = e.getBoundingClientRect(); return [r.left, r.left + e.offsetWidth, r.top, r.top + e.offsetHeight]; }")
+    vh = phone.p.evaluate("visualViewport.height")
+    assert r[0] >= 0 and r[1] <= 390 and r[2] >= 0 and r[3] <= vh, (r, vh)
+    phone.p.locator(f'{POP} [data-d="{entry["ym"]}-04"]').tap()
+    expect(phone.p.locator(".add-block input[type=date]")).to_have_value(f"{entry['ym']}-04")
+
+
+def test_add_several_dates(page, entry):
+    """Add several: each row's date is a calendar button; clearing the only row clears its date too, and the
+    date is still saved with the rows."""
+    page.go(f"#/batch?ym={entry['ym']}")
+    first = page.p.locator("table.batch tbody tr").first
+    first.locator(".dp-btn").wait_for()
+    expect(first.locator(".dp-btn")).to_have_text("Date")         # blank = today when saved (said on the page)
+    first.locator(".dp-btn").click()
+    page.p.locator(f'{POP} [data-d="{entry["ym"]}-06"]').click()
+    expect(first.locator(".dp-btn")).to_have_text(re.compile(r"^\w{3} 6$"))
+    first.get_by_label("Remove row").click()                       # only row: it empties, date included
+    expect(first.locator(".dp-btn")).to_have_text("Date")
+    expect(first.locator("input[type=date]")).to_have_value("")
+
+
+def test_bill_log_dialog_keeps_to_its_month(page, entry, bill):
+    """Logging a bill: the calendar sits over the dialog, only offers days in that month, and Esc closes the
+    calendar but not the dialog."""
+    page.go(f"#/reports?by=month&p={entry['today'][:7]}")
+    row = page.p.locator(".due-row, .card.due > *", has_text=bill["name"]).first
+    row.get_by_role("button", name="Log", exact=True).click()
+    dlg = page.p.locator(".modal")
+    expect(dlg).to_be_visible()
+    btn = dlg.locator(".dp-btn")
+    expect(btn).to_contain_text(re.compile(r"\w{3} 15"))
+    btn.click()
+    pop = page.p.locator(POP)
+    expect(pop).to_be_visible()
+    expect(page.p.get_by_role("button", name="Previous month")).to_be_disabled()
+    expect(page.p.get_by_role("button", name="Next month")).to_be_disabled()
+    ym = entry["today"][:7]
+    assert pop.locator(".dp-d:not(:disabled)").count() == pop.locator(".dp-d").count()   # every day is in the month
+    page.p.locator(f'{POP} [data-d="{ym}-01"]').focus()
+    page.p.keyboard.press("ArrowLeft")                            # can't leave the month
+    expect(page.p.locator(f'{POP} [data-d="{ym}-01"]')).to_be_focused()
+    expect(page.p.locator(".dp-title")).to_have_text(re.compile(rf"\w+ {ym[:4]}"))
+    page.p.keyboard.press("Escape")
+    expect(pop).to_be_hidden()
+    expect(dlg).to_be_visible()                                   # the dialog stays
+    btn.click()
+    page.p.locator(f'{POP} [data-d="{ym}-12"]').click()
+    expect(btn).to_contain_text(re.compile(r"\w{3} 12"))
+    dlg.get_by_role("button", name="Cancel").click()
+    expect(dlg).to_have_count(0)

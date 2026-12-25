@@ -204,13 +204,16 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 .dp-ico svg { width: 17px; height: 17px; }
 .dp-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dp-pop {
-  position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: 304px; max-width: calc(100vw - 24px);
+  position: absolute; z-index: 80; width: 304px; max-width: calc(100vw - 24px);
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 12px;
   box-shadow: 0 2px 6px rgba(0, 0, 0, .06), 0 14px 40px rgba(0, 0, 0, .16);
   animation: mp-in .14s ease-out; transform-origin: top left; scroll-margin: 12px 0 96px;
 }
-.dp-pop.up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom left; }
-.dp-pop[hidden] { display: none; }
+.dp-pop.up { transform-origin: bottom left; }
+.dp-d:disabled { color: var(--ink-3); opacity: .35; cursor: default; background: none; }
+.dp-q:disabled { opacity: .4; cursor: default; }
+/* Compact (table cells): "Today" / "Dec 24", no icon on narrow cells. */
+.dp-btn.compact { gap: 6px; padding-left: 10px; padding-right: 8px; }
 @media (prefers-reduced-motion: reduce) { .dp-pop { animation: none; } }
 .dp-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
 .dp-head .dp-nav { width: 34px; height: 34px; border-color: transparent; background: none; }
