@@ -1,6 +1,8 @@
 // Budget front end. Plain JS, no build step. All user text goes through el() / textContent,
 // never innerHTML, so descriptions and notes can't inject markup.
 
+import { parseMoneyEx, amountRangeOf, symbolsFor, NOT_TWO_DECIMALS } from "/static/money.js?v=1";
+
 const $app = document.getElementById("app");
 const $toast = document.getElementById("toast");
 const GROUPS = ["Needs", "Fun", "Investing - Long", "Investing - Short"];
@@ -31,7 +33,8 @@ const PIX_ART = {
 };
 const GROUP_ICON = { All: "coins", Needs: "house", Fun: "pouch", "Investing - Long": "scroll", "Investing - Short": "shield", Other: "chest", Retired: "chest" };
 // A group's name, shortened on phones where "Investing - Long" would wrap ("Long").
-const groupName = (g) => GROUP_SHORT[g] ? [el("span.g-full", {}, g), el("span.g-short", {}, GROUP_SHORT[g])] : g;
+// A group someone typed (an import, the API) can be up to 40 characters: it is cut with an ellipsis and keeps the full name as a tooltip.
+const groupName = (g) => GROUP_SHORT[g] ? [el("span.g-full", {}, g), el("span.g-short", {}, GROUP_SHORT[g])] : el("span.g-name", { title: g }, g);
 // A group's icon (Retired is drawn gray).
 const gIcon = (group) => pixIcon(GROUP_ICON[group] || "chest", group === "Retired");
 function pixIcon(name, muted = false) {
@@ -147,7 +150,9 @@ function icon(name) {
 
 let fmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 function setCurrency(code) {
-  try { fmt = new Intl.NumberFormat(undefined, { style: "currency", currency: code || "USD" }); }
+  moneySymbols = symbolsFor(code || "USD");
+  // Always two decimals: CLDR shows a few ISO two-decimal currencies (HUF, COP...) with none, which would round cents away.
+  try { fmt = new Intl.NumberFormat(undefined, { style: "currency", currency: code || "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   catch { fmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }); }
 }
 
@@ -174,27 +179,44 @@ function applyTheme(theme, accent, style) {
   if (meta) meta.setAttribute("content", getComputedStyle(d).getPropertyValue("--bg").trim() || "#f6f7f5");
 }
 function money(cents) { return fmt.format((cents || 0) / 100); }
+// "$1,234,567.89" as text with a line-break chance after each thousands comma, for tiles too narrow for a huge
+// amount: it wraps whole instead of being cut. The text (and so the accessible name) is unchanged.
+const breakAtCommas = (s) => s.split(",").flatMap((part, i, all) => i < all.length - 1 ? [part + ",", el("wbr")] : [part]);
 function moneyEl(cents, { signClass = true } = {}) {
   return el("span.num", { class: signClass && cents < 0 ? "neg" : null }, money(cents));
 }
-function parseMoney(s) {
-  if (s === null || s === undefined) return null;
-  const clean = String(s).replace(/[$,\s]/g, "");
-  if (!/^-?\d*(\.\d{0,2})?$/.test(clean) || clean === "" || clean === "-" || clean === ".") return null;
-  return Math.round(parseFloat(clean) * 100);
+// The same, for table cells that must fit a phone however big the amount (category history): it may wrap after
+// a thousands comma rather than push the last column past the card's edge.
+function moneyWrapEl(cents) {
+  const s = moneyEl(cents);
+  s.replaceChildren(...breakAtCommas(s.textContent));
+  return s;
+}
+// Strict: a bad amount is refused with a reason, never guessed (see money.js). parseMoney gives cents or
+// null; moneyWhy(text, blank) gives the message to show for a null, or `blank` when the box is empty.
+let moneySymbols = [];
+function parseMoney(s) { const r = parseMoneyEx(s, moneySymbols); return r.error ? null : r.cents; }
+function moneyWhy(s, blank = "Enter an amount, like 12.50.") { return String(s ?? "").trim() ? parseMoneyEx(s, moneySymbols).error || blank : blank; }
+// Say why next to the box (aria-describedby), clear it as soon as the person types again. Returns msg.
+function flagMoney(input, msg) {
+  let note = input.nextElementSibling?.classList.contains("money-err") ? input.nextElementSibling : null;
+  if (!note) {
+    note = el("div.small.money-err", { id: "merr-" + Math.random().toString(36).slice(2, 8), style: "color:var(--bad, #b3261e);margin-top:4px;white-space:normal;font-weight:500" });
+    input.after(note);
+    input.addEventListener("input", () => { note.textContent = ""; input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby"); });
+  }
+  note.textContent = msg; input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", note.id);
+  return msg;
+}
+// Show the reason for a bad box: next to it and as a toast. Returns false so callers can `return`.
+function badMoney(input, fallback) {
+  const msg = flagMoney(input, moneyWhy(input.value, fallback)); toast(msg, true); return false;
 }
 function centsToInput(c) { return (c / 100).toFixed(2); }
 // A search that looks like an amount -> [lo, hi] cents, else null. Same rule as the server's amount_range:
 // what you've typed sets the range, so it narrows as you type: "45" = $45.00-45.99, "45.5" = $45.50-45.59,
 // "45.57" exactly. $, commas, spaces and a sign are ignored, so refunds and money in match by size.
-function amountRange(q) {
-  const s = String(q || "").replace(/\s/g, "");
-  if (!/^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d{0,2})?$/.test(s)) return null;
-  const [whole, frac = null] = s.replace(/^[+-]/, "").replace("$", "").replace(/,/g, "").split(".");
-  if (whole.length > 10) return null;
-  const lo = Number(whole) * 100 + (frac ? Number(frac.padEnd(2, "0")) : 0);
-  return [lo, lo + (frac === null || frac === "" ? 99 : frac.length === 1 ? 9 : 0)];
-}
+function amountRange(q) { return amountRangeOf(q, moneySymbols); }
 // The server refuses amounts of $100,000,000 or more; anything from $10,000 up asks "are you sure?" first,
 // since an extra zero or two is the easiest typo to make and the hardest to spot later.
 const MAX_CENTS = 10 ** 10 - 1, BIG_CENTS = 10 ** 6;
@@ -1180,7 +1202,7 @@ function quickPicks(input, sugs, { amount = null, active = () => true } = {}) {
     if (!active()) { box.replaceChildren(); box.hidden = true; return; }
     const src = sugs() || [], q = input.value.trim();
     const list = q ? acMatches(src, q, 8) : [...src].sort((a, b) => b.n - a.n).slice(0, 8);
-    box.replaceChildren(...list.map((p) => el("button.chip", { type: "button", onclick: () => pick(p) }, p.description)));
+    box.replaceChildren(...list.map((p) => el("button.chip", { type: "button", title: p.description, onclick: () => pick(p) }, p.description)));
     box.hidden = !list.length;
   }
   input.addEventListener("input", draw);
@@ -1330,6 +1352,8 @@ function renderPrivacy() {
         "Each household's budget is kept in its own separate file, so households can't see each other's data."),
       p("Only if you turn on Debug mode (Settings → Account): the screens you open, what you tap and what each save sends, kept on this server for 7 days to help fix a problem, then deleted. ",
         "It never records passwords or codes, turns itself off after an hour, and isn't in backups."),
+      p("Two cookies, both only for logging in: one keeps you logged in, and one remembers that this browser has logged in before. ",
+        "The second lets you log in even while someone elsewhere is trying lots of wrong passwords. It holds no name, email or password, and is forgotten when you change your password."),
       p("Only if you make an AI connector key (Settings → Account): an AI app you connect can read your household's budget, never change it, and each lookup is listed in Settings for 30 days. ",
         "With a cloud AI (Claude, Codex, Gemini), what it looks up is sent to that company to answer you; with a local one (Ollama) it stays on your network."),
       el("h2", {}, "Who can see it"),
@@ -1338,7 +1362,7 @@ function renderPrivacy() {
       el("h2", {}, "What's never done"),
       p("No selling or sharing your data, no tracking or analytics, no third-party scripts. The app doesn't connect to your bank. If you import a bank file, only the rows you choose are saved."),
       el("h2", {}, "Backups and deleting"),
-      p("The server keeps rolling backups for about 30 days. A household owner can delete the whole household in Settings → Household; it's removed right away and drops out of backups as they roll over. ",
+      p("The server keeps daily rolling backups, 14 days by default (whoever runs the server can change that). A household owner can delete the whole household in Settings → Household; it's removed right away and drops out of backups as they roll over. ",
         "You can download everything as a CSV file at any time from Settings → Account.")),
     el("a.btn.block", { href: S ? "#/bank" : "#/login" }, S ? "Back to the app" : "Back to log in"));
 }
@@ -1376,6 +1400,11 @@ async function renderSetup() {
   body.addEventListener("input", update); update();
 
   const submit = async (useRows) => {
+    // A mistyped amount must stop the save, never quietly become $0.
+    for (const r of useRows ? rows.filter((x) => x.on.checked && x.nm.value.trim()) : []) {
+      if (r.amt.value.trim() && parseMoney(r.amt.value) === null) { r.amt.focus(); return badMoney(r.amt, ""); }
+    }
+    if (income.value.trim() && parseMoney(income.value) === null) { income.focus(); return badMoney(income, ""); }
     const cats = useRows ? rows.filter((r) => r.on.checked && r.nm.value.trim()).map((r) => ({
       name: r.nm.value.trim(), grp: r.grp, budget_cents: parseMoney(r.amt.value) || 0, is_investment: r.invest })) : [];
     try {
@@ -1529,7 +1558,8 @@ function goalDialog(cat) {
     onsubmit: async (e) => {
       e.preventDefault();
       const v = parseMoney(amount.value);
-      if (v === null || v <= 0) return toast("Enter the amount you want saved", true);
+      if (v === null) return badMoney(amount, "Enter the amount you want saved");
+      if (v <= 0) return toast("Enter the amount you want saved", true);
       if (v > MAX_CENTS) return toast(`A goal can be at most ${money(MAX_CENTS)}`, true);
       if (month.value && !/^\d{4}-\d{2}$/.test(month.value)) return toast("Pick a month like 2027-06", true);
       if (month.value && month.value < thisYm && month.value !== cat.goal_ym) return toast(`Pick ${ymLabel(thisYm)} or later. That month has already gone by.`, true);
@@ -1874,6 +1904,7 @@ function groupTabs({ order, groups, storageKey, amount, dot, title, onPick }) {
   };
   const bar = order.length > 1 ? el("div.btabs", { role: "tablist", "aria-label": "Category groups" },
     def("All", order.flatMap((g) => groups[g])), order.map((g) => def(g, groups[g]))) : null;
+  if (bar) scrollRow(bar);   // on a small phone the tabs keep their full amounts and scroll; fade the edge that has more
   function pick(name, save = true) {
     tab = name;
     if (save) try { localStorage.setItem(storageKey, name); } catch { /* fine */ }
@@ -1942,11 +1973,11 @@ async function renderBank(ym) {
     const mk = markOf(c), on = open === c.id, amt = money(c.balance), line = monthLine(c);
     return [el("button.slot", { type: "button", "data-cat": c.id, "aria-expanded": String(on),
       class: [on && "sel", !c.balance && !mk && "zero"].filter(Boolean).join(" ") || null,
-      title: markText(c), "aria-label": `${c.name}, bank ${amt}, ${line}` + (markText(c) ? `. ${markText(c)}` : ""),
+      title: [c.name, markText(c)].filter(Boolean).join(" · "), "aria-label": `${c.name}, bank ${amt}, ${line}` + (markText(c) ? `. ${markText(c)}` : ""),
       onclick: () => toggle(c.id) },
       mk ? el("span.slot-mark", { class: mk, "aria-hidden": "true" }) : null,
       el("span.slot-ic", { "aria-hidden": "true" }, gIcon(groupOf(c))),
-      el("span.slot-amt.num", { class: [catTone(c), amt.length > 10 && "long"].filter(Boolean).join(" ") }, amt),
+      el("span.slot-amt.num", { class: [catTone(c), amt.length > 10 && "long"].filter(Boolean).join(" ") }, breakAtCommas(amt)),
       el("span.slot-nm", {}, c.name), isStage(c) ? el("span.stage-note.tile", {}, "↗ Staged for savings") : null,
       el("span.slot-mo.num", { class: payback(c) ? null : catLeftClass(c) }, line)),
       on ? detail(c) : null];
@@ -1982,7 +2013,7 @@ async function renderBank(ym) {
     const name = tabs.tab, all = name === "All", gs = all ? order : [name];
     if (!order.length) return content.replaceChildren(el("div.empty", {}, "No categories yet. Add some in Settings → Categories."));
     content.replaceChildren(...(view === "list" ? [listView(gs, all)] : gs.flatMap((g) => [
-      all ? el("div.bank-sep", {}, [gIcon(g), " ", g, " "], el("span.num", { class: bankTone(bankOf(groups[g])) }, money(bankOf(groups[g])))) : null,
+      all ? el("div.bank-sep", {}, [gIcon(g), " ", groupName(g), " "], el("span.num", { class: bankTone(bankOf(groups[g])) }, money(bankOf(groups[g])))) : null,
       el("div.slots", {}, groups[g].map(tile))]).filter(Boolean)));
   }
 
@@ -2083,7 +2114,8 @@ function logBillDialog(b, ym) {
     onsubmit: async (e) => {
       e.preventDefault();
       const v = parseMoney(amount.value);
-      if (v === null || v <= 0) return toast("Enter the amount you paid", true);
+      if (v === null) return badMoney(amount, "Enter the amount you paid");
+      if (v <= 0) return toast("Enter the amount you paid", true);
       if (v > MAX_CENTS) return toast(`Amounts can be at most ${money(MAX_CENTS)}`, true);
       if (!cat.value) return toast("Pick a category", true);
       if (date.value && date.value.slice(0, 7) !== ym) return toast(`Pick a date in ${ymLabel(ym)}`, true);
@@ -2163,6 +2195,11 @@ async function renderMonth(ym) {
     tabs.pick(prev && (prev === "All" || groups[prev]) ? prev : tabs.tab, false);
   }
 
+  // Phones (see .bk-stack in styles.css): the Bank column is hidden and its number is shown under the name instead,
+  // so all four numbers fit without sideways scrolling. Wider screens keep the plain column and hide this.
+  // A $1,234,567.89 may wrap after a thousands comma on a phone (styles.css); ordinary amounts never do.
+  const bigAmt = (s) => s.length > 10 ? el("span.wrap-amt", {}, breakAtCommas(s)) : s;
+  const bkStack = (cents, tone, cover) => el("span.bk-stack", {}, "Bank ", el("b.num", { class: tone || null }, bigAmt(money(cents))), cover ? " " : null, cover);
   // The quick table: one tight line per category, like the sheet's Category | spent | Left in Budget | The Bank.
   function drawQuick() {
     const tab = tabs.tab, all = tab === "All", shown = catsIn(tab);
@@ -2174,24 +2211,24 @@ async function renderMonth(ym) {
     const rows = [];
     for (const g of all ? order : [tab]) {
       const gc = groups[g];
-      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", groupName(g)]), el("td.r.num", {}, money(sumOf(gc, "spent"))),
-        el("td.r.num", {}, money(sumOf(gc, "left"))), el("td.r.num", { class: bankTone(sumOf(gc, "balance")) }, money(sumOf(gc, "balance")))));
+      if (all) rows.push(el("tr.grp", {}, el("td", {}, [gIcon(g), " ", groupName(g)], bkStack(sumOf(gc, "balance"), bankTone(sumOf(gc, "balance")))), el("td.r.num", {}, bigAmt(money(sumOf(gc, "spent")))),
+        el("td.r.num", {}, bigAmt(money(sumOf(gc, "left")))), el("td.r.num.bk-col", { class: bankTone(sumOf(gc, "balance")) }, bigAmt(money(sumOf(gc, "balance"))))));
       for (const c of gc) {
         const mk = markOf(c);
         rows.push(el("tr.click", { onclick: () => go(`#/cat/${c.id}/${m.ym}`), title: markText(c) },
           el("td", {}, el("span.lm", { class: mk, "aria-hidden": "true" }), el("a", { href: `#/cat/${c.id}/${m.ym}` }, starlessName(c)), stageNote(c, m.ym), c.budget_from_bills ? el("sup.bill-star", { title: "Budget comes from your Bills list" }, "*") : null,
-            payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null),
-          el("td.r.num", {}, money(c.spent)),
-          el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, money(c.left)),
-          el("td.r.num", { class: catTone(c) }, coverLink(c, m.ym), coverLink(c, m.ym) ? " " : null, money(c.balance))));
+            payback(c) ? el("span.cell-note.inline", {}, " Paid back") : null, bkStack(c.balance, catTone(c), coverLink(c, m.ym))),
+          el("td.r.num", {}, bigAmt(money(c.spent))),
+          el("td.r.num", { class: catLeftClass(c), title: payback(c) ? null : leftTitle(c.left, c.balance) }, bigAmt(money(c.left))),
+          el("td.r.num.bk-col", { class: catTone(c) }, coverLink(c, m.ym), coverLink(c, m.ym) ? " " : null, bigAmt(money(c.balance)))));
       }
     }
     quickHolder.replaceChildren(head, el("div.card.table-wrap", {}, el("table.t.month-quick", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Spent"), el("th.r", {}, "Left in budget"), el("th.r", {}, "Bank"))),
+      el("thead", {}, el("tr", {}, el("th", {}, "Category"), el("th.r", {}, "Spent"), el("th.r", {}, "Left in budget"), el("th.r.bk-col", {}, "Bank"))),
       el("tbody", {}, rows),
-      el("tfoot", {}, el("tr", {}, el("td", {}, "Total"), el("td.r.num", {}, money(sumOf(shown, "spent"))),
-        el("td.r.num", { class: leftClass(sumOf(shown, "left"), sumOf(shown, "balance")) }, money(sumOf(shown, "left"))),
-        el("td.r.num", { class: bankTone(sumOf(shown, "balance")) }, money(sumOf(shown, "balance")))))), el("p.table-legend", {}, el("b", {}, "*"), " Budget set from your Bills list · ", el("span.gold", {}, "gold"), " funded · ", el("span.slate", {}, "gray"), " $0 · ", el("span.amber", {}, "amber"), " over this month (bank covers it) · ", el("span.neg", {}, "red"), " below $0")));
+      el("tfoot", {}, el("tr", {}, el("td", {}, "Total", bkStack(sumOf(shown, "balance"), bankTone(sumOf(shown, "balance")))), el("td.r.num", {}, bigAmt(money(sumOf(shown, "spent")))),
+        el("td.r.num", { class: leftClass(sumOf(shown, "left"), sumOf(shown, "balance")) }, bigAmt(money(sumOf(shown, "left")))),
+        el("td.r.num.bk-col", { class: bankTone(sumOf(shown, "balance")) }, bigAmt(money(sumOf(shown, "balance"))))))), el("p.table-legend", {}, el("b", {}, "*"), " Budget set from your Bills list · ", el("span.gold", {}, "gold"), " funded · ", el("span.slate", {}, "gray"), " $0 · ", el("span.amber", {}, "amber"), " over this month (bank covers it) · ", el("span.neg", {}, "red"), " below $0")));
   }
 
   // One entry, sheet style. Spending shows as a plain cost; money coming in shows as +, with a label.
@@ -2315,7 +2352,8 @@ async function renderMonth(ym) {
       if (busy) return;
       const cents = parseMoney(amt.value);
       if (!cat.value) { say("Pick a category for it.", true); return cat.focus(); }
-      if (cents === null || cents <= 0) { say("Enter the amount, like 42.17.", true); return amt.focus(); }
+      if (cents === null) { flagMoney(amt, moneyWhy(amt.value, "Enter the amount, like 42.17.")); say(moneyWhy(amt.value, "Enter the amount, like 42.17."), true); return amt.focus(); }
+      if (cents <= 0) { say("Enter the amount, like 42.17.", true); return amt.focus(); }
       if (cents > MAX_CENTS) { say(`Amounts can be at most ${money(MAX_CENTS)}.`, true); return amt.focus(); }
       if (date.value && !/^\d{4}-\d{2}-\d{2}$/.test(date.value)) { say("That date doesn't look right.", true); return date.focus(); }
       const body = { kind: "spend", ym: m.ym, category_id: +cat.value, amount_cents: cents, description: desc.value.trim(), notes: notes.value.trim(), date: date.value || null };
@@ -2415,6 +2453,7 @@ function assignDialog(m) {
     onsubmit: async (e) => {
       e.preventDefault();
       const v = parseMoney(amount.value);
+      if (v === null) return badMoney(amount, "Enter an amount");
       if (!v || v <= 0) return toast("Enter an amount", true);
       if (v > m.unassigned) return toast(`Only ${money(m.unassigned)} is left to assign`, true);
       if (!cat.value) return toast("Pick a category", true);
@@ -2601,7 +2640,8 @@ async function renderCategory(id, ym) {
   const budgetInput = el("input.input.num", { value: centsToInput(c.budget), inputmode: "decimal", style: "max-width:140px", disabled: !isOpen, "aria-label": "Budget this month" });
   const saveBudget = async () => {
     const v = parseMoney(budgetInput.value);
-    if (v === null || v < 0) { toast("Enter an amount like 250.00", true); return; }
+    if (v === null) { badMoney(budgetInput, "Enter an amount like 250.00"); return; }
+    if (v < 0) { toast("Enter an amount like 250.00", true); return; }
     if (v === c.budget) return;
     try { await api("PUT", `/api/months/${ym}/budgets/${id}`, { amount_cents: v }); toast("Budget updated for " + ymLabel(ym, true)); render(); }
     catch (x) { toast(x.message, true); }
@@ -2648,7 +2688,7 @@ async function renderCategory(id, ym) {
       // The "Moved in" column only when some month had money moved in or added (it's usually empty).
       el("thead", {}, el("tr", {}, el("th", {}, "Month"), el("th.r", {}, "Budget"), anyIn ? el("th.r", {}, "Moved in") : null, el("th.r", {}, "Spent"), el("th.r", {}, "Bank"))),
       el("tbody", {}, [...last].reverse().map((h) => el("tr.click", { onclick: () => go(`#/cat/${id}/${h.ym}`) },
-        el("td", {}, ymLabel(h.ym, true)), el("td.r", {}, moneyEl(h.budget)), anyIn ? el("td.r", {}, h.money_in ? moneyEl(h.money_in) : "") : null, el("td.r", {}, moneyEl(h.spent)), el("td.r", {}, moneyEl(h.balance))))))));
+        el("td", {}, ymLabel(h.ym, true)), el("td.r", {}, moneyWrapEl(h.budget)), anyIn ? el("td.r", {}, h.money_in ? moneyWrapEl(h.money_in) : "") : null, el("td.r", {}, moneyWrapEl(h.spent)), el("td.r", {}, moneyWrapEl(h.balance))))))));
 }
 
 // ------------------------------------------------------------------ add / edit
@@ -2965,8 +3005,7 @@ async function renderEntryForm(params, editId) {
   async function submit(again = false) {
     err.textContent = "";
     const cents = parseMoney(amount.value);
-    const problem = cents === null ? (/\.\d{3,}/.test(amount.value) ? "Use at most two decimal places, like 12.34."
-        : amount.value.trim() ? "That isn't an amount. Type something like 12.50." : "Enter an amount.")
+    const problem = cents === null ? moneyWhy(amount.value, "Enter an amount.")
       : cents === 0 ? "Enter an amount more than $0."
       : cents < 0 && st.kind !== "record" ? (st.kind === "spend" ? "Amounts are positive here. For money coming in (a refund or gift), use Add money."
         : "Amounts are positive here. To move money the other way, swap To and From.") : null;
@@ -3148,7 +3187,14 @@ async function renderFund() {
   const order = [...GROUPS, ...Object.keys(per).filter((g) => !GROUPS.includes(g))].filter((g) => per[g] > 0);
   const total = order.reduce((s, g) => s + per[g], 0), need = per.Needs || 0, fun = per.Fun || 0;
   // Rounded down, so "3.0 months" never shows while 3 months still has money to go.
-  const covers = (m) => `${(Math.floor((bal * 10) / m) / 10).toFixed(1)} mo`;
+  // Grouped like the money ("28,418.0 mo"), so a huge balance can wrap at a comma instead of running past a phone.
+  const oneDp = new Intl.NumberFormat(fmt.resolvedOptions().locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const covers = (m) => `${oneDp.format(Math.floor((bal * 10) / m) / 10)} mo`;
+  // Amounts of 10+ characters may wrap after a thousands comma on phones (styles: .wrap-amt), so a
+  // $2M group or a $99M balance never draws over its neighbour or pushes the page sideways. Ten, not the Month
+  // page's eleven: three "$10,556.67" columns beside "Investing" are 12px wider than a 320px card. They only wrap
+  // when the table has no room, and "$3,518.89" never does.
+  const amt = (s) => s.length >= 10 ? el("span.wrap-amt", {}, breakAtCommas(s)) : s;
   const glyph = (g) => el("span.g", { "aria-hidden": "true" }, gIcon(g));
 
   let savings;
@@ -3163,9 +3209,9 @@ async function renderFund() {
     const goal = (m) => {
       const target = need * m, done = bal >= target, pct = Math.max(0, Math.min(100, Math.floor((bal / target) * 100)));
       return el("div.fund-goal", {},
-        el("span", {}, `${m} months of Needs`), el("span.num.r", {}, money(target)),
+        el("span", {}, `${m} months of Needs`), el("span.num.r", {}, amt(money(target))),
         el("span.small.faint", {}, done ? "" : `${pct}% there`),
-        el("span.num.r", { class: done ? "good-text" : "faint" }, done ? "✓ covered" : `${money(target - bal)} to go`),
+        el("span.num.r", { class: done ? "good-text" : "faint" }, done ? "✓ covered" : [amt(money(target - bal)), " to go"]),
         el("span.hbar", { role: "img", "aria-label": `${done ? 100 : pct}% of ${m} months` }, el("i", { style: `width:${done ? 100 : pct}%` })));
     };
     const moved = bal - f.entered, ts = f.transfers;
@@ -3179,7 +3225,7 @@ async function renderFund() {
     savings = el("div.card.pad.fund-card", {},
       el("div.section-title", {}, el("span", {}, "Your emergency savings"),
         f.as_of ? el("span.small.faint", {}, ts.length ? `you entered ${money(f.entered)} on ${dateLabel(f.as_of)}` : `updated ${dateLabel(f.as_of)}`) : null),
-      el("div.fund-hy", {}, el("span.fund-big.num", {}, money(bal)), el("button.btn", { onclick: () => fundDialog(f) }, "Update balance")),
+      el("div.fund-hy", {}, el("span.fund-big.num", {}, amt(money(bal))), el("button.btn", { onclick: () => fundDialog(f) }, "Update balance")),
       since,
       need > 0 ? el("p.fund-covers", {}, "Covers ", el("strong", {}, `${covers(need).replace(" mo", " months")}`), " of Needs",
         fun > 0 ? [" · ", el("strong", {}, `${covers(need + fun).replace(" mo", " months")}`), " of Needs + Fun"] : null) : null,
@@ -3194,20 +3240,20 @@ async function renderFund() {
       el("thead", {}, el("tr", {}, el("th", {}, "Keep paying"), el("th.r", {}, "Monthly"), el("th.r", {}, "3 months"),
         el("th.r", {}, "6 months"), el("th.r", {}, "Savings covers"))),
       el("tbody", {}, scen.map(([n, c]) => el("tr", {},
-        el("td", {}, n), el("td.r.num", { "data-l": "Monthly" }, money(c)), el("td.r.num", { "data-l": "3 months" }, money(c * 3)),
-        el("td.r.num", { "data-l": "6 months" }, money(c * 6)), el("td.r.num", { "data-l": "Covers" }, bal == null ? "–" : covers(c)))))),
+        el("td", {}, n), el("td.r.num", { "data-l": "Monthly" }, amt(money(c))), el("td.r.num", { "data-l": "3 months" }, amt(money(c * 3))),
+        el("td.r.num", { "data-l": "6 months" }, amt(money(c * 6))), el("td.r.num", { "data-l": "Covers" }, bal == null ? "–" : amt(covers(c))))))),
     el("p.small.faint", { style: "margin:8px 0 0" }, "Needs only is the bare minimum; Needs + Fun keeps everyday life going but stops investing.")) : null;
 
   const row = (label, c, tag = "td") => el("tr", {},
-    el(tag, {}, label), el(`${tag}.r.num`, {}, money(c)), el(`${tag}.r.num.opt`, {}, total ? `${((c / total) * 100).toFixed(2)}%` : "–"),
-    el(`${tag}.r.num`, {}, money(c * 3)), el(`${tag}.r.num`, {}, money(c * 6)), el(`${tag}.r.num.opt`, {}, money(c * 12)));
+    el(tag, {}, label), el(`${tag}.r.num`, {}, amt(money(c))), el(`${tag}.r.num.opt`, {}, total ? `${((c / total) * 100).toFixed(2)}%` : "–"),
+    el(`${tag}.r.num`, {}, amt(money(c * 3))), el(`${tag}.r.num`, {}, amt(money(c * 6))), el(`${tag}.r.num.opt`, {}, amt(money(c * 12))));
   const groupCard = el("div.card.pad", {},
     el("div.section-title", {}, el("span", {}, "Monthly budget by group")),
-    order.length ? el("table.t.fund-grp", {},
+    order.length ? el("div.scroll-x", {}, el("table.t.fund-grp", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Group"), el("th.r", {}, "Monthly"), el("th.r.opt", {}, "Share"),
         el("th.r", {}, "3 months"), el("th.r", {}, "6 months"), el("th.r.opt", {}, "12 months"))),
-      el("tbody", {}, order.map((g) => row([glyph(g), g], per[g]))),
-      el("tfoot", {}, row(el("strong", {}, "Total"), total))) : el("div.empty", {}, `No budgets in ${ymLabel(ym)} yet.`),
+      el("tbody", {}, order.map((g) => row([glyph(g), groupName(g)], per[g]))),
+      el("tfoot", {}, row(el("strong", {}, "Total"), total)))) : el("div.empty", {}, `No budgets in ${ymLabel(ym)} yet.`),
     el("p.small.faint", { style: "margin:8px 0 0" },
       `From ${ymLabel(ym)}'s budgets. Change a budget on the Month page or in Settings and these update. ` +
       "Amounts are exact multiples of the budgets in cents."));
@@ -3257,7 +3303,8 @@ function fundDialog(f) {
       e.preventDefault();
       const raw = input.value.trim(), c = parseMoney(raw);
       err.textContent = !raw ? "Enter the balance, or use Clear to remove it."
-        : c === null || c < 0 ? "Enter a plain amount like 14,200.00 (no minus sign)."
+        : c === null ? moneyWhy(raw)
+        : c < 0 ? "Enter a plain amount like 14,200.00 (no minus sign)."
         : c > MAX_CENTS ? "That's more than Banktab can store. Check the amount." : "";
       if (err.textContent) return input.focus();
       try { await save(c, `Emergency fund set to ${money(c)}`); } catch (x) { err.textContent = x.message; }
@@ -3537,7 +3584,7 @@ async function renderBatch(params) {
       if (!filled(r)) return;
       const cents = parseMoney(r.amount.value);
       const why = !r.amount.value.trim() ? "needs an amount"
-        : cents === null ? `“${r.amount.value.trim()}” isn't an amount (like 12.50)`
+          : cents === null ? `“${r.amount.value.trim().slice(0, 30)}”: ${moneyWhy(r.amount.value)}`
         : cents === 0 ? "needs an amount more than $0"
         : Math.abs(cents) > MAX_CENTS ? `can be at most ${money(MAX_CENTS)}`
         : !r.cat.value ? "needs a category" : null;
@@ -3987,15 +4034,15 @@ function cardColumns(head) {
 
 function cardFileRows(rows, m) {
   const out = [], bad = [];
-  const amounts = m.debit >= 0 && m.credit >= 0 ? null : rows.slice(1).map((r) => moneyLoose(r[m.amt])).filter((a) => a);
+  const amounts = m.debit >= 0 && m.credit >= 0 ? null : rows.slice(1).map((r) => moneyLoose(r[m.amt])).filter((a) => a && !a.error);
   // One amount column: whichever sign most rows have is a purchase (most banks show spending as negative).
   const flip = amounts && amounts.filter((a) => a < 0).length > amounts.length / 2;
   for (const r of rows.slice(1)) {
     if (r.every((x) => !(x || "").trim())) continue;
     const date = parseDateLoose(r[m.date]);
     let cents;
-    if (!amounts) { const dd = moneyLoose(r[m.debit]), cc = moneyLoose(r[m.credit]); cents = dd ? Math.abs(dd) : cc ? -Math.abs(cc) : null; }
-    else { const a = moneyLoose(r[m.amt]); cents = a === null ? null : flip ? -a : a; }
+    if (!amounts) { const dd = moneyLoose(r[m.debit]), cc = moneyLoose(r[m.credit]); cents = dd?.error || cc?.error ? null : dd ? Math.abs(dd) : cc ? -Math.abs(cc) : null; }
+    else { const a = moneyLoose(r[m.amt]); cents = a === null || a.error ? null : flip ? -a : a; }
     if (!date || !cents || Math.abs(cents) > MAX_CENTS) { bad.push(r); continue; }
     const digits = m.card >= 0 ? (r[m.card] || "").replace(/\D/g, "").slice(-4) : "";
     out.push({ date, description: (r[m.desc] || "").trim().slice(0, 200), bank_category: m.cat >= 0 ? (r[m.cat] || "").trim().slice(0, 60) : "",
@@ -4375,7 +4422,7 @@ async function renderReports(params) {
         el("div", {}, el("span", {}, cat[t.id]?.name || "?"), el("span.num", {}, money(t.spent)))));
       return [el("button.share-g", { type: "button", "aria-expanded": "false", onclick: (e) => {
         sub.hidden = !sub.hidden; e.currentTarget.setAttribute("aria-expanded", String(!sub.hidden)); } },
-        el("i", { class: `gc${i % NCOL}` }), el("span", {}, g),
+        el("i", { class: `gc${i % NCOL}` }), el("span.share-gn", {}, groupName(g)),
         el("span.num.faint", {}, `${Math.round((groups[g].total / gTotal) * 100)}%`), el("span.num", {}, money(groups[g].total))), sub];
     })));
   };
@@ -4468,14 +4515,32 @@ async function renderReports(params) {
 
 // ------------------------------------------------------------------ settings
 
+// A segmented row that may be wider than a phone (.seg.tabs): it scrolls sideways instead of squeezing labels.
+// Fade whichever edge has more options past it, and bring the selected option into view. Call after it is on the page.
+function scrollRow(row) {
+  const edges = () => {
+    row.classList.toggle("more-l", row.scrollLeft > 6);
+    row.classList.toggle("more-r", row.scrollLeft + row.clientWidth < row.scrollWidth - 6);
+  };
+  row.addEventListener("scroll", edges, { passive: true });
+  new ResizeObserver(edges).observe(row);
+  const open = row.querySelector(".on");
+  if (open && row.scrollWidth > row.clientWidth) {
+    const x = open.getBoundingClientRect().left - row.getBoundingClientRect().left + row.scrollLeft;
+    row.scrollLeft = Math.max(0, x - (row.clientWidth - open.offsetWidth) / 2);
+  }
+  edges();
+}
+
 async function renderSettings(params) {
   await loadState();
   const tab = params.get("tab") || "categories";
   const tabs = el("div.seg.tabs", { style: "margin-bottom:14px;max-width:720px" },
     [["categories", "Categories"], ["bills", "Bills"], ["income", "Income"], ["import", "Import"], ["household", "Household"], ["appearance", "Appearance"], ["account", "Account"]].map(([k, l]) =>
-      el("button", { type: "button", class: tab === k ? "on" : null, onclick: () => go(`#/settings?tab=${k}`) }, l)));
+      el("button", { type: "button", class: tab === k ? "on" : null, "aria-current": tab === k ? "page" : null, onclick: () => go(`#/settings?tab=${k}`) }, l)));
   const body = el("div", {});
   $app.replaceChildren(shell("settings", topBar("Settings"), tabs, body));
+  scrollRow(tabs);
   if (tab === "categories") await settingsCategories(body);
   else if (tab === "bills") await settingsBills(body);
   else if (tab === "income") await settingsIncome(body);
@@ -4497,7 +4562,8 @@ async function settingsCategories(body) {
     budget.addEventListener("change", () => {
       const v = parseMoney(budget.value);
       const undo = () => { budget.value = centsToInput(c.default_budget_cents); };
-      if (v === null || v < 0) { undo(); return toast("Enter an amount like 250.00", true); }
+      if (v === null) { const why = moneyWhy(budget.value, "Enter an amount like 250.00"); undo(); return toast(why, true); }
+      if (v < 0) { undo(); return toast("Enter an amount like 250.00", true); }
       if (v > MAX_CENTS) { undo(); return toast(`A budget can be at most ${money(MAX_CENTS)}`, true); }
       if (v === c.default_budget_cents) return;
       // A big budget is usually an extra zero. Say what it would do to Left to assign before saving.
@@ -4563,7 +4629,8 @@ async function settingsCategories(body) {
         e.preventDefault();
         const v = parseMoney(newBudget.value || "0");
         if (!newName.value.trim()) return toast("Give the new category a name", true);
-        if (v === null || v < 0) return toast("Enter a monthly budget like 250.00, or leave it empty for $0", true);
+        if (v === null) return badMoney(newBudget, "Enter a monthly budget like 250.00, or leave it empty for $0");
+        if (v < 0) return toast("Enter a monthly budget like 250.00, or leave it empty for $0", true);
         if (v > MAX_CENTS) return toast(`A budget can be at most ${money(MAX_CENTS)}`, true);
         const add = async () => {
           try { await api("POST", "/api/categories", { name: newName.value, grp: newGrp.value, default_budget_cents: v }); toast(`Added ${newName.value.trim()}`); await loadState(); render(); }
@@ -4628,6 +4695,7 @@ function billDialog(b) {
     onsubmit: async (e) => {
       e.preventDefault();
       const v = parseMoney(amount.value);
+      if (v === null && amount.value.trim()) return badMoney(amount, "Enter a name and amount");
       if (!name.value.trim() || v === null || v < 0) return toast("Enter a name and amount", true);
       const day = dueDay.value ? +dueDay.value : null;
       if (day !== null && !(day >= 1 && day <= 31)) return toast("Due day is 1 to 31", true);
@@ -4665,6 +4733,7 @@ async function settingsIncome(body) {
     const amt = el("input.input.num", { value: i ? centsToInput(i.amount_cents) : "", inputmode: "decimal", placeholder: "Monthly", style: "width:130px" });
     const saveIt = async () => {
       const v = parseMoney(amt.value);
+      if (v === null && amt.value.trim()) { badMoney(amt, ""); return; }
       if (!name.value.trim() || v === null) return;
       try {
         if (i) await api("PUT", `/api/income/${i.id}`, { name: name.value, amount_cents: v, active: true });
@@ -4673,13 +4742,15 @@ async function settingsIncome(body) {
       } catch (x) { toast(x.message, true); }
     };
     if (i) { name.addEventListener("change", saveIt); amt.addEventListener("change", saveIt); }
-    return el("tr", {}, el("td", {}, name), el("td.r", {}, amt),
-      el("td", {}, i ? el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${i.name}?`, "", "Remove", async () => { await api("DELETE", `/api/income/${i.id}`); render(); }, true) }, "Remove")
+    name.setAttribute("aria-label", i ? "Income source name" : "New income source name");
+    amt.setAttribute("aria-label", i ? `${i.name} per month` : "New income per month");
+    return el("tr", {}, el("td.inc-name", { "data-l": "Source" }, name), el("td.r", { "data-l": "Per month" }, amt),
+      el("td.inc-act", {}, i ? el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${i.name}?`, "", "Remove", async () => { await api("DELETE", `/api/income/${i.id}`); render(); }, true) }, "Remove")
         : el("button.btn.sm.primary", { onclick: saveIt }, "Add")));
   };
   fill(body,
     el("p.muted", { style: "margin-top:0" }, "Monthly take-home income. Settings → Categories subtracts your category budgets from it to show what's left to assign."),
-    el("div.card.table-wrap", {}, el("table.t", {},
+    el("div.card.table-wrap", {}, el("table.t.inc-settings", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Source"), el("th.r", {}, "Per month"), el("th", {}))),
       el("tbody", {}, inc.map(row), row(null)),
       el("tfoot", {}, el("tr", {}, el("td", {}, el("strong", {}, "Total")), el("td.r", {}, moneyEl(total)), el("td", {}))))));
@@ -4693,7 +4764,7 @@ async function settingsHousehold(body) {
     if (!name.value.trim()) return;
     try { await api("PATCH", "/api/household", { name: name.value }); toast("Saved"); await loadState(); render(); } catch (x) { toast(x.message, true); }
   });
-  const CURRENCIES = ["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "MXN", "CHF", "SEK", "NOK", "DKK", "PLN", "JPY", "INR", "BRL", "ZAR", "SGD"];
+  const CURRENCIES = ["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "MXN", "CHF", "SEK", "NOK", "DKK", "PLN", "INR", "BRL", "ZAR", "SGD"];
   const currency = el("select.input", { disabled: !isOwner, "aria-label": "Currency", style: "max-width:220px" },
     [...new Set([S.household.currency, ...CURRENCIES])].map((c) => el("option", { value: c }, c)));
   currency.value = S.household.currency;
@@ -4705,14 +4776,15 @@ async function settingsHousehold(body) {
     style: "max-width:160px", value: S.household.buffer_cents ? centsToInput(S.household.buffer_cents) : "" });
   buffer.addEventListener("change", async () => {
     const v = buffer.value.trim() === "" ? 0 : parseMoney(buffer.value);
-    if (v === null || v < 0) return toast("Enter an amount like 25.00, or leave it empty", true);
+    if (v === null) return badMoney(buffer, "Enter an amount like 25.00, or leave it empty");
+    if (v < 0) return toast("Enter an amount like 25.00, or leave it empty", true);
     try { await api("PATCH", "/api/household", { buffer_cents: v }); toast(v ? `Buffer set to ${money(v)}` : "Buffer turned off"); await loadState(); }
     catch (x) { toast(x.message, true); }
   });
   const memberRow = (m) => el("tr", {},
     el("td", {}, m.display_name, m.id === S.user.id ? el("span.faint", {}, " (you)") : null, el("div.small.faint", {}, m.email || "")),
     el("td", {}, m.role === "owner" ? "Owner" : "Member"),
-    el("td.r", {}, isOwner && m.id !== S.user.id ? el("div.actions", { style: "justify-content:flex-end;flex-wrap:nowrap" },
+    el("td.r", {}, isOwner && m.id !== S.user.id ? el("div.actions", { style: "justify-content:flex-end;gap:6px" },   // wraps on a small phone instead of pushing Remove off the card
       el("button.btn.sm", { onclick: () => roleChange(m) }, m.role === "owner" ? "Make member" : "Make owner"),
       el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${m.display_name}?`, "Their login stops working right away. Entries they added stay, still labeled with their name.", "Remove",
         async () => { await api("DELETE", `/api/household/members/${m.id}`); toast("Removed"); render(); }, true) }, "Remove")) : null));
@@ -4724,7 +4796,9 @@ async function settingsHousehold(body) {
     el("div.card.pad.form", { style: "max-width:620px;margin-bottom:14px" },
       el("div.field", {}, el("label", {}, "Household name"), name,
         el("div.small.faint", {}, "Shown in the menu. Everyone in the household shares one budget.")),
-      el("div.field", {}, el("label", {}, "Currency"), currency, el("div.small.faint", {}, "How amounts are shown. Changing it doesn't convert anything.")),
+      el("div.field", {}, el("label", {}, "Currency"), currency, el("div.small.faint", {}, "How amounts are shown. Changing it doesn't convert anything. Only currencies with two decimal places (like dollars and euros) are offered, because Banktab keeps money in hundredths."),
+        NOT_TWO_DECIMALS.has(S.household.currency) ? el("div.banner.warn", { role: "status", style: "margin-top:8px" },
+          `${S.household.currency} doesn't use two decimal places, so amounts here may be shown 100 times too small (or too large). Nothing has been changed or deleted. Switch to a two-decimal currency, or ask for ${S.household.currency} support to be added.`) : null),
       el("div.field", {}, el("label", {}, "Left to assign buffer (optional)"), buffer,
         el("div.small.faint", {}, "The amount you like to keep unassigned for mistakes. Leave it empty to turn this off. When Left to assign (shown in Settings → Categories) is more than this, it's pointed out there so the extra can be given a job.")),
       isOwner ? el("div.actions", {}, el("a.btn.sm", { href: "/api/household/backup" }, "Download full backup (.db)"),
@@ -5125,15 +5199,19 @@ function parseDateLoose(s) {
   return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-// "1,234.56", "-12.00", "(12.00)", "12.00-". Also a decimal comma ("4,50", "1.234,56"), so a European
-// "4,50" is $4.50 and never $450. A comma before exactly three digits stays a thousands separator.
+// A bank file's amount cell: "1,234.56", "-12.00", "(12.00)", "12.00-", "$5". It uses the same strict rule as
+// typing (money.js). Returns cents, null for an empty cell, or { error } for one it can't read, so the preview
+// can mark that row as an error instead of importing a guess ("12abc" is NOT $12, "4,50" is NOT $450).
 function moneyLoose(s) {
-  s = (s || "").trim();
+  s = String(s ?? "").trim();
   if (!s) return null;
-  if (/\d,\d{1,2}\D*$/.test(s) && !/\.\d+\D*$/.test(s)) s = s.replace(/\./g, "").replace(/,(\d{1,2}\D*)$/, ".$1");
-  const neg = /^\(.*\)$/.test(s) || s.includes("-");
-  const n = parseFloat(s.replace(/[^0-9.]/g, ""));
-  return isNaN(n) ? null : Math.round(n * 100) * (neg ? -1 : 1);
+  let neg = false;
+  const paren = /^\((.*)\)$/.exec(s);
+  if (paren) { neg = true; s = paren[1].trim(); }
+  else if (/[0-9.]-$/.test(s)) { neg = true; s = s.slice(0, -1).trim(); }   // trailing minus, "12.00-"
+  const r = parseMoneyEx(s, moneySymbols);
+  if (r.error) return { error: r.error };
+  return neg ? (r.cents && -Math.abs(r.cents)) || 0 : r.cents;
 }
 
 async function renderImport(body) {
@@ -5162,16 +5240,18 @@ function rowsFromCsv(rows, m) {
   const out = [], skipped = [];
   for (const r of rows.slice(1)) {
     const date = parseDateLoose(r[m.date]);
-    let cents;
+    let cents, bad = null;
     if (m.mode === "split") {
       const d = moneyLoose(r[m.debit]), c = moneyLoose(r[m.credit]);
-      cents = d ? Math.abs(d) : c ? -Math.abs(c) : null;
+      bad = d?.error ? [r[m.debit], d.error] : c?.error ? [r[m.credit], c.error] : null;
+      cents = bad ? null : d ? Math.abs(d) : c ? -Math.abs(c) : null;
     } else {
       const a = moneyLoose(r[m.amt]);
-      cents = a === null ? null : m.mode === "neg" ? -a : a;
+      bad = a?.error ? [r[m.amt], a.error] : null;
+      cents = bad || a === null ? null : m.mode === "neg" ? -a : a;
     }
     if (!date || !cents || Math.abs(cents) > MAX_CENTS) {
-      skipped.push(`${(r[m.desc] || "").trim() || "(no description)"}: ${!date ? `date “${(r[m.date] || "").trim() || "blank"}” isn't a real date` : !cents ? "no amount" : "amount is far too large to be real"}`);
+      skipped.push(`${(r[m.desc] || "").trim() || "(no description)"}: ${!date ? `date “${(r[m.date] || "").trim() || "blank"}” isn't a real date` : bad ? `amount “${String(bad[0]).trim().slice(0, 30)}” not imported. ${bad[1]}` : !cents ? "no amount" : "amount is far too large to be real"}`);
       continue;
     }
     out.push({ date, description: (r[m.desc] || "").trim().slice(0, 200), amount_cents: cents });
@@ -5306,7 +5386,7 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
     remap ? el("p.small.faint", { style: "margin-top:0" }, fromSaved ? "Columns as last time for this bank. " : "Columns saved for this bank, so next time this step is skipped. ",
       el("button.link-btn", { type: "button", onclick: remap }, "Change columns")) : null,
     skipped.length ? el("details.card.pad.imp-skipped", { style: "margin-bottom:10px" },
-      el("summary", {}, `${skipped.length} row${skipped.length > 1 ? "s" : ""} from the file won't be imported (no real date or no amount, like a totals line)`),
+      el("summary", {}, `${skipped.length} row${skipped.length > 1 ? "s" : ""} from the file won't be imported (no real date, no amount, or an amount that can't be read exactly)`),
       el("ul.small", { style: "margin:8px 0 0" }, skipped.map((t) => el("li", {}, t)))) : null,
     el("h3.imp-h", {}, `Not logged yet (${fresh.length})`),
     fresh.length ? el("div.card.imp-list", { onchange: upd }, fresh.map((x) => x.row))
@@ -5425,7 +5505,7 @@ async function renderNetWorth(params) {
     return;
   }
 
-  const seg = el("div.seg.nw-who", { role: "group", "aria-label": "Whose net worth" },
+  const seg = el("div.seg.tabs.nw-who", { role: "group", "aria-label": "Whose net worth" },
     [["all", "Household"], ...nw.members.map((m) => [String(m.id), m.name]), ["joint", "Joint"]].map(([k, l]) =>
       el("button", { type: "button", class: k === who ? "on" : null, "aria-pressed": String(k === who),
         onclick: () => go(k === "all" ? "#/networth" : `#/networth?who=${k}`) }, l)));
@@ -5492,6 +5572,7 @@ async function renderNetWorth(params) {
       : el("p.muted", {}, who === "joint" ? "No joint vaults yet. Pick Joint for a vault you share, like the home." : "No vaults for them yet."),
     el("p.small.faint", { style: "margin-top:12px" }, "Investment vaults use the shares from your last positions file and each fund's latest price, checked at most every 30 minutes. ",
       "Only ticker symbols are sent to the price service (Yahoo Finance), never amounts or accounts. Typed vaults change when you update them.")));
+  scrollRow(seg);
 }
 
 async function renderVault(id) {
@@ -5645,7 +5726,8 @@ function vaultEditor(v) {
 function readAmount(input, debt) {
   const raw = input.value.trim(), c = parseMoney(raw);
   if (!raw) return [null, "Enter the amount."];
-  if (c === null || c < 0) return [null, `Enter a plain amount like 14,200.00${debt ? " (what's owed, no minus sign)" : ""}.`];
+  if (c === null) return [null, moneyWhy(raw)];
+  if (c < 0) return [null, `Enter a plain amount like 14,200.00${debt ? " (what's owed, no minus sign)" : ""}.`];
   if (c > MAX_CENTS) return [null, "That's more than Banktab can store. Check the amount."];
   return [c, ""];
 }

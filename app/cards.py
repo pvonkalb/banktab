@@ -15,7 +15,7 @@ import re
 import sqlite3
 from collections import defaultdict
 
-from .core import BudgetError
+from .core import BudgetError, valid_date
 
 MAX_RATE = 100.0          # 100% back or 100 points a dollar: anything above is a typo
 MAX_POINT_CENTS = 10.0
@@ -130,8 +130,8 @@ def list_cards(conn: sqlite3.Connection) -> dict:
 
 def _valid_date(s: str) -> str:
     try:
-        return dt.date.fromisoformat(s).isoformat()
-    except (TypeError, ValueError):
+        return valid_date(s)
+    except BudgetError:
         raise BudgetError(f"“{str(s)[:20]}” isn't a date")
 
 

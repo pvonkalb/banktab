@@ -125,6 +125,11 @@ def parse_positions(text: str) -> dict:
         if value is None:
             skipped += 1   # footnotes, disclaimers, blank lines
             continue
+        if value < 0 or (qty is not None and qty < 0):
+            # A vault is what you own; a short sale or a margin loan would quietly shrink the total
+            # (SEC-022). Saying so beats guessing what the row meant.
+            raise ValueError(f"“{(name or raw_sym)[:40]}” has a negative amount. Banktab can't import short positions "
+                             "or margin debt; remove that row, or type the account's balance instead.")
         sym = raw_sym.upper().replace("*", "").strip()
         cash = (sym in _MONEY_MARKETS or "**" in raw_sym or "money market" in name.lower()
                 or name.lower() in ("cash", "cash & cash investments", "cash and money market", "core position"))

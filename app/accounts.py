@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 import hmac
 import logging
 import os
@@ -178,13 +179,26 @@ def sha(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# An address is local@domain (RFC 5322 dot-atom, RFC 6531 for non-ASCII). The local part allows
+# what real providers hand out: letters in any script, digits and !#$%&'*+/=?^_`{|}~- (so
+# "sam+bills@" works), with single dots between. Each domain label is 1-63 letters or digits in any
+# script (IDN: "例え.jp", "bücher.de") with inner hyphens, and the last label isn't all digits.
+# Quoted local parts ("a b"@x) and IP literals are refused: no one types them into a budget app,
+# and they are where "><script>@example.com used to slip through (SEC-022).
+_EMAIL_LOCAL = re.compile(r"(?:[^\W_]|[!#$%&'*+/=?^_`{|}~-])+(?:\.(?:[^\W_]|[!#$%&'*+/=?^_`{|}~-])+)*")
+_EMAIL_LABEL = re.compile(r"[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?")
+
+
 def clean_email(email: str) -> str:
     email = (email or "").strip()
-    if len(email) > 254 or email.count("@") != 1:
-        raise AccountError("Enter a valid email address.")
+    bad = AccountError("Enter a valid email address.")
+    if len(email) > 254 or email.count("@") != 1 or not email.isprintable():   # also zero-width and RTL marks
+        raise bad
     local, domain = email.split("@")
-    if not local or "." not in domain or domain.startswith(".") or domain.endswith(".") or any(c.isspace() for c in email):
-        raise AccountError("Enter a valid email address.")
+    labels = domain.split(".")
+    if (len(local) > 64 or not _EMAIL_LOCAL.fullmatch(local) or len(labels) < 2
+            or not all(_EMAIL_LABEL.fullmatch(x) for x in labels) or labels[-1].isdigit()):
+        raise bad
     return email
 
 

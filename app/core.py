@@ -7,6 +7,7 @@ functions so the rules live in one place.
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sqlite3
 import uuid
 from fractions import Fraction
@@ -206,13 +207,33 @@ def next_ym(ym: str) -> str:
     return f"{y + (m == 12):04d}-{m % 12 + 1:02d}"
 
 
+# The years Banktab accepts for a month or a date (docs/DECISIONS/0011-input-limits.md). A budget
+# is about the near past and the near future; anything outside this is a typo ("0226", "9999")
+# that would otherwise sort first or last forever and stretch every chart and report.
+MIN_YEAR, MAX_YEAR = 1970, 2099
+
+# re.ASCII matters: without it \d also matches Arabic-Indic and full-width digits, which int()
+# happily reads, so "٢٠٢٦-١٢" would pass as a month and then match no stored rows.
+_YM_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])", re.ASCII)
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+
+
 def valid_ym(ym: str) -> str:
-    try:
-        dt.date(int(ym[:4]), int(ym[5:7]), 1)
-        assert len(ym) == 7 and ym[4] == "-"
-    except Exception:
-        raise BudgetError(f"Bad month '{ym}'")
+    """'2026-12' -> '2026-12', or BudgetError. No assert: `python -O` strips asserts."""
+    if not isinstance(ym, str) or not _YM_RE.fullmatch(ym) or not MIN_YEAR <= int(ym[:4]) <= MAX_YEAR:
+        raise BudgetError(f"Bad month '{str(ym)[:20]}'")
     return ym
+
+
+def valid_date(value: str) -> str:
+    """'2026-02-29' -> BudgetError (not a leap year); '2028-02-29' -> itself. Only the plain
+    YYYY-MM-DD form: date.fromisoformat also takes '20261225' and week dates since Python 3.11."""
+    if isinstance(value, str) and _DATE_RE.fullmatch(value) and MIN_YEAR <= int(value[:4]) <= MAX_YEAR:
+        try:
+            return dt.date.fromisoformat(value).isoformat()
+        except ValueError:
+            pass
+    raise BudgetError(f"Bad date '{str(value)[:20]}'")
 
 
 def months_between(a: str, b: str) -> int:
@@ -263,16 +284,34 @@ def bill_yearly_cents(conn, category_id: int) -> int:
     return sum(r["amount_cents"] * PER_YEAR[r["frequency"]] for r in rows)
 
 
-def bill_monthly_cents(conn, category_id: int) -> int:
+def bill_yearly_by_category(conn) -> dict[int, int]:
+    """bill_yearly_cents for every category at once, in one grouped query.
+
+    Month rollover and the bill-budget refresh used to run one query per category (and per
+    month). sum(amount) * n equals sum(amount * n) for whole cents, so the totals are identical.
+    Categories without active bills are absent: use .get(id, 0)."""
+    out: dict[int, int] = {}
+    for r in conn.execute(
+        "SELECT category_id, frequency, sum(amount_cents) AS cents FROM bills "
+        "WHERE active=1 AND category_id IS NOT NULL GROUP BY category_id, frequency"
+    ):
+        out[r["category_id"]] = out.get(r["category_id"], 0) + r["cents"] * PER_YEAR[r["frequency"]]
+    return out
+
+
+def bill_monthly_cents(conn, category_id: int, yearly: int | None = None) -> int:
     """The usual monthly amount (shown as the category's monthly budget)."""
-    return round(Fraction(bill_yearly_cents(conn, category_id), 12))
+    total = bill_yearly_cents(conn, category_id) if yearly is None else yearly
+    return round(Fraction(total, 12))
 
 
-def bill_month_cents(conn, category_id: int, ym: str) -> int:
+def bill_month_cents(conn, category_id: int, ym: str, yearly: int | None = None) -> int:
     """This month's share of the yearly bills. Leftover cents are spread across the year so the
     12 months add up to the yearly cost exactly: a $100.00 yearly bill gives $8.33 in most months
-    and $8.34 in four, never $99.96 a year."""
-    total, m = bill_yearly_cents(conn, category_id), int(ym[5:7])
+    and $8.34 in four, never $99.96 a year. Pass `yearly` (from bill_yearly_by_category) to skip
+    the per-category query."""
+    total = bill_yearly_cents(conn, category_id) if yearly is None else yearly
+    m = int(ym[5:7])
     return total * m // 12 - total * (m - 1) // 12
 
 
@@ -295,11 +334,13 @@ def ensure_months(conn, upto: str | None = None) -> None:
     cats = conn.execute(
         "SELECT id, default_budget_cents, budget_from_bills FROM categories WHERE archived=0"
     ).fetchall()
+    yearly = bill_yearly_by_category(conn)
     for ym in todo:
         conn.execute("INSERT OR IGNORE INTO months(ym) VALUES (?)", (ym,))
         conn.executemany(
             "INSERT OR IGNORE INTO month_budgets(ym, category_id, amount_cents) VALUES (?,?,?)",
-            [(ym, c["id"], bill_month_cents(conn, c["id"], ym) if c["budget_from_bills"] else c["default_budget_cents"])
+            [(ym, c["id"], bill_month_cents(conn, c["id"], ym, yearly.get(c["id"], 0)) if c["budget_from_bills"]
+              else c["default_budget_cents"])
              for c in cats],
         )
 
@@ -405,12 +446,14 @@ def set_default_budget(conn, category_id: int, cents: int) -> None:
 def refresh_bill_budgets(conn, force: bool = False) -> None:
     """Recompute categories whose budget comes from their bill list. Open months get their exact
     share of the year (see bill_month_cents). force=True after the bills themselves change."""
+    yearly = bill_yearly_by_category(conn)
     for c in conn.execute("SELECT id, default_budget_cents FROM categories WHERE budget_from_bills=1 AND archived=0").fetchall():
-        cents = bill_monthly_cents(conn, c["id"])
+        total = yearly.get(c["id"], 0)
+        cents = bill_monthly_cents(conn, c["id"], total)
         if cents != c["default_budget_cents"] or force:
             conn.execute("UPDATE categories SET default_budget_cents=? WHERE id=?", (cents, c["id"]))
             for ym in open_months(conn):
-                set_month_budget(conn, ym, c["id"], bill_month_cents(conn, c["id"], ym))
+                set_month_budget(conn, ym, c["id"], bill_month_cents(conn, c["id"], ym, total))
 
 
 # ---------------------------------------------------------------- summaries
@@ -568,12 +611,7 @@ def bank_history(conn) -> list[tuple[str, int]]:
 # ---------------------------------------------------------------- transactions
 
 def _clean_date(value: str | None) -> str | None:
-    if not value:
-        return None
-    try:
-        return dt.date.fromisoformat(value).isoformat()
-    except ValueError:
-        raise BudgetError(f"Bad date '{value}'")
+    return valid_date(value) if value else None
 
 
 def _clean_intent(value: str | None) -> str | None:

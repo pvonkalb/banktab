@@ -152,7 +152,7 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 - **Debug mode** (Settings → Account) for tracking down a problem: while it's on, a bar on every screen
   shows it's recording, and **Something's wrong** leaves a note where it happens. It records screens,
   taps, which fields changed and what each save sent and got back, plus errors. Off by default, one
-  person and one device at a time, off again after an hour; kept on the server only, 7 days.
+  person and one device at a time, off again after an hour (a session can be extended to 4 hours at most); kept on the server only, 7 days.
 
 **Households**
 - Several households per server, **each in its own database file**.
@@ -236,7 +236,7 @@ Browser (plain JS, no build step)  ──HTTPS──▶  FastAPI  ──▶  dat
   envelope balance is the sum of (budget + moved in + added − spent) over all months up to now.
 - **Each month keeps its own copy of every budget**, copied from the defaults when the month opens.
   Changing a default updates open and future months only, which is what makes closing a month safe.
-- **The front end** is about 5,200 lines of plain JavaScript that builds the DOM with `textContent`
+- **The front end** is plain JavaScript (no framework, no build step) that builds the DOM with `textContent`
   only (never `innerHTML`), so nothing a user types can become markup.
 
 ## Security
@@ -255,7 +255,8 @@ Built to be exposed to the internet by someone who isn't a security expert:
   a configured base URL rather than the request's Host header. "Forgot password" doesn't reveal
   whether an account exists.
 - **Strict Content-Security-Policy**, HSTS, COOP/CORP, Permissions-Policy. No third-party
-  scripts, fonts, analytics or trackers.
+  scripts, fonts, analytics or trackers in the browser. The server makes one outbound call besides
+  email and off-site backup: vault prices from Yahoo Finance (turn it off with `BANKTAB_NO_PRICES`).
 - CSV exports are **safe to open in Excel** (formula injection neutralized).
 - **AI connector keys** are read-only and scoped to one household: no tool can write, and tests check the
   database is byte-for-byte unchanged after every tool. Keys are stored hashed, limited to 5 per person,
@@ -266,10 +267,14 @@ Built to be exposed to the internet by someone who isn't a security expert:
   recovery fields are blanked in the browser and again on the server; login and password requests
   never record what was sent. Sessions are visible only to their owner, size-capped, kept in
   `<data>/debug` (not in backups) and deleted after 7 days.
-- The Docker image runs as a **non-root user on a read-only filesystem** with no Linux capabilities.
-- CI runs the test suite (140+ tests, including cross-household isolation), `pip-audit` and a Docker build.
+- The Docker image runs as a **non-root user**; the Compose file adds a **read-only filesystem**, no Linux capabilities and `no-new-privileges` (plain `docker run` doesn't get those unless you pass the same flags).
+- CI runs the test suite (unit, API and browser tests, including cross-household isolation), `pip-audit` and a Docker build.
 
 Found a problem? See [SECURITY.md](SECURITY.md).
+
+## Accessibility
+
+Banktab aims for WCAG 2.2 AA and **does not fully meet it yet**. [ACCESSIBILITY.md](ACCESSIBILITY.md) is the conformance report: every A and AA criterion, what passes, what is partial and which task fixes each gap.
 
 ## Configuration
 
@@ -281,11 +286,30 @@ All settings are optional environment variables (see [`.env.example`](.env.examp
 | `BUDGET_SIGNUP` | `closed` | `open` lets anyone create a household; invites work either way |
 | `BUDGET_MAX_HOUSEHOLDS` | `100` | cap on sign-ups |
 | `BUDGET_BASE_URL` | request URL | public address for emailed links; **required once email is on** |
-| `BUDGET_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM` | unset | outgoing email; without it, links are printed to the log |
+| `BUDGET_SMTP_HOST`, `BUDGET_SMTP_PORT`, `BUDGET_SMTP_USER`, `BUDGET_SMTP_PASSWORD`, `BUDGET_SMTP_FROM` | unset | outgoing email; without it, links are printed to the log |
 | `BUDGET_BACKUP_KEEP` | `14` | daily automatic backups kept in `<data>/backups`; `0` turns them off |
 | `BUDGET_SECURE_COOKIE` | auto | `1` forces HTTPS-only cookies |
 | `BUDGET_SOURCE_URL` | unset | link to this copy's source code, shown in Settings → Account |
-| `FORWARDED_ALLOW_IPS` | `*` in Docker | proxies allowed to set `X-Forwarded-*` |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` in Docker | address(es) of your reverse proxy, comma-separated; only these may set `X-Forwarded-*`. See below |
+| `BANKTAB_NO_PRICES` | unset | any value stops the Yahoo Finance price lookups for vaults |
+| `BUDGET_LEGACY_NAME` | `Our budget` | household name used by `migrate-legacy` |
+| `BANKTAB_BROWSER_PATH` | unset | developer tools only: an installed Chrome/Chromium for the browser tests and `tools/shots.py` |
+| `BUDGET_PASSWORD` | unset | password for `manage.py adduser` / `passwd` in scripts, instead of the prompt |
+| `OFFSITE_REMOTE`, `OFFSITE_RECIPIENT`, `OFFSITE_KEEP_DAILY` (30), `OFFSITE_KEEP_MONTHLY` (12), `RCLONE_CONFIG`, `HC_PING_URL` | unset | settings for `tools/offsite_backup.py`, below |
+
+### Running behind a proxy (Caddy, Cloudflare Tunnel)
+
+Rate limits are per client IP. The app only believes `X-Forwarded-For` when the request comes
+from an address in `FORWARDED_ALLOW_IPS`; anyone else can't fake their IP. If you skip this
+step, everyone behind the proxy looks like one IP (the proxy), so limits are shared.
+
+- Proxy on the same machine, app run directly: the default (`127.0.0.1`) is right.
+- Docker Compose: set it to the proxy container's address or network, e.g.
+  `FORWARDED_ALLOW_IPS=172.18.0.2` (find it with `docker inspect`). Cloudflare Tunnel's
+  `cloudflared` is the proxy here: use its container address.
+- Never use `*` unless port 8000 is reachable only by your proxy.
+
+Direct installs (no proxy) need no change.
 
 ## Command-line admin
 
@@ -296,6 +320,9 @@ python tools/manage.py adduser sam "Sam" 1 [--member] [--email sam@example.com]
 python tools/manage.py passwd sam
 python tools/manage.py disable-2fa sam                      # lost phone and recovery codes
 python tools/manage.py delete-household 2
+python tools/manage.py import-household FILE                # bring in a household exported from another server
+python tools/manage.py migrate-legacy                       # move an old single-household database into this layout
+python tools/manage.py logout-all                           # end every session: use after a suspected stolen login
 python tools/manage.py display-key 1 "Kitchen screen"       # read-only key for a wall display
 python tools/manage.py display-keys | revoke-display-key 3
 python tools/backup.py                                      # one-off backup of everything
@@ -304,7 +331,17 @@ python tools/manage.py ai-keys | revoke-ai-key 3            # AI connector keys 
 python tools/demo.py --data demo-data                       # made-up demo household
 ```
 
-With Docker, prefix these with `docker compose exec banktab`. Moving from a spreadsheet? Export
+With Docker, prefix these with `docker compose exec banktab`. The image contains `manage.py`,
+`backup.py`, `debug.py` and `demo.py`; `offsite_backup.py` needs `age` and `rclone`, so run it from a
+source checkout on the host (see below).
+
+### Off-site backups
+
+`<data>/backups` is on the same disk as the data. `tools/offsite_backup.py` makes a fresh, integrity-checked
+copy, encrypts it with [`age`](https://github.com/FiloSottile/age) to a key you keep off the server, uploads it with
+`rclone`, verifies the upload, prunes old copies and pings a [healthchecks.io](https://healthchecks.io) URL.
+Set the `OFFSITE_*` variables above, try `python tools/offsite_backup.py --dry-run`, then run it nightly from cron or a
+systemd timer. With Docker, run it on the host and point `BUDGET_DATA_DIR` at the volume's folder. Moving from a spreadsheet? Export
 transactions as CSV and use **Settings → Import** (the same review as Check a statement).
 
 ### Wall displays (Home Assistant and similar)
@@ -328,6 +365,14 @@ python -m venv .venv
 .venv/bin/python -m playwright install chromium   # once, for the browser tests
 .venv/bin/python -m pytest -q tests
 .venv/bin/python -m uvicorn app.main:app --reload --port 8000
+```
+
+No Playwright Chromium (for example on a server)? Point the browser tests at an installed one.
+`BANKTAB_BROWSER_PATH` is an exact path and fails fast if the file is missing; `BANKTAB_BROWSER_CHANNEL`
+(`chrome`, `msedge`) picks an installed browser by name. The path wins if both are set.
+
+```sh
+BANKTAB_BROWSER_PATH=/usr/bin/chromium .venv/bin/python -m pytest -q tests/browser
 ```
 
 | Path | |

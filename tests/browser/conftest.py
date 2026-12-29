@@ -4,7 +4,9 @@
     python -m pytest -q tests/browser
 
 Skipped when Playwright isn't installed (the plain `pytest tests` job). Uses Playwright's own Chromium;
-set BANKTAB_BROWSER_CHANNEL=msedge (or chrome) to use an installed browser instead. Every test gets a
+set BANKTAB_BROWSER_CHANNEL=msedge (or chrome) to use an installed browser instead, or
+BANKTAB_BROWSER_PATH=/usr/bin/chromium to use a Chromium binary at an exact path (fails fast if the
+file is missing; takes priority over the channel). Every test gets a
 fresh browser context (empty localStorage) already logged in, and fails on any JavaScript error.
 """
 from __future__ import annotations
@@ -68,6 +70,15 @@ def server(tmp_path_factory):
 @pytest.fixture(scope="session")
 def browser():
     with sync_playwright() as p:
+        path = os.environ.get("BANKTAB_BROWSER_PATH")
+        if path:
+            # Explicit path: never fall back to another browser, so a typo can't hide.
+            if not os.path.isfile(path):
+                pytest.exit(f"BANKTAB_BROWSER_PATH={path!r} does not exist or is not a file", returncode=2)
+            b = p.chromium.launch(executable_path=path)
+            yield b
+            b.close()
+            return
         channel = os.environ.get("BANKTAB_BROWSER_CHANNEL")
         try:
             b = p.chromium.launch(channel=channel) if channel else p.chromium.launch()

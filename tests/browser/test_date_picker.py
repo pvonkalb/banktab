@@ -53,7 +53,9 @@ def edit(page, entry):
     page.go("#/month")                          # Save goes back, like tapping an entry on the Month page
     page.p.locator("header.top").wait_for()
     page.p.evaluate("id => { location.hash = `#/edit/${id}`; }", entry["id"])
-    page.p.locator(BTN).wait_for()
+    # The Month page's add row has a .dp-btn too ("Today"); under load it was still there when a bare wait_for()
+    # returned, so tests read the wrong button. Wait for the edit page's own button, which shows the 10th.
+    expect(page.p.locator(BTN)).to_have_attribute("aria-label", re.compile(r"\b10\b"))
 
 
 def saved_date(page, entry):

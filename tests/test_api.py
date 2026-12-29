@@ -1109,3 +1109,20 @@ def test_top_places_groups_counts_and_leaves_out_saving(client):
         rows = client.get("/api/reports/place", params={"d": p["description"].upper() + "  ", "start": ym, "end": ym}).json()
         assert len(rows) == p["n"] and sum(r["amount_cents"] for r in rows) == p["spent_cents"], p["description"]
     assert client.get("/api/reports/place", params={"d": "  ", "start": ym, "end": ym}).status_code == 400
+
+
+def test_category_group_has_a_length_limit(client):
+    """A group name is capped at 40 characters (like first-run setup): a 5,000-character one widened every list page."""
+    login(client)
+    ok = client.post("/api/categories", headers=H, json={"name": "Long group", "grp": "G" * 40})
+    assert ok.status_code == 200
+    cid = ok.json()["id"]
+    assert client.post("/api/categories", headers=H, json={"name": "Too long", "grp": "H" * 41}).status_code == 422
+    assert client.post("/api/categories", headers=H, json={"name": "Way too long", "grp": "H" * 5000}).status_code == 422
+    assert client.patch(f"/api/categories/{cid}", headers=H, json={"grp": "H" * 41}).status_code == 422
+    assert client.patch(f"/api/categories/{cid}", headers=H, json={"grp": "Needs"}).status_code == 200
+    names = {c["id"]: c["grp"] for c in client.get("/api/state").json()["categories"]}
+    assert names[cid] == "Needs"
+    # A 60-character name with no spaces is the most the API allows; 61 is refused.
+    assert client.post("/api/categories", headers=H, json={"name": "C" * 60, "grp": "G" * 40}).status_code == 200
+    assert client.post("/api/categories", headers=H, json={"name": "D" * 61}).status_code == 422

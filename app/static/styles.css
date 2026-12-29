@@ -135,6 +135,17 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
   display: flex; align-items: center; gap: 8px; padding: calc(10px + env(safe-area-inset-top)) 0 10px;
 }
 .top h1 { font-size: 20px; margin: 0; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Small phones: a short title ("Net worth", "Dec 2026") is never cut to "N…" by the buttons beside it.
+   A long one (a 60-character category) still ends in an ellipsis. */
+@media (max-width: 380px) {
+  .top { flex-wrap: wrap; row-gap: 6px; }
+  .top:has(> h1 ~ .btn ~ .btn) > h1 { flex-basis: 100%; }   /* title on its own line, the buttons on the line below */
+  .top:has(> h1 ~ .btn ~ .btn) > .grow { display: none; }
+  /* Month header: "Dec 2026" needs 85px beside the arrows and "Close early"; win it back from padding and size. */
+  header.top .mp-btn { padding-left: 4px; padding-right: 4px; gap: 5px; }
+  header.top .mp-label { font-size: 18px; }
+  header.top.has-action > .btn.sm { padding-left: 9px; padding-right: 9px; }
+}
 .icon-btn {
   border: 1px solid var(--line); background: var(--surface); border-radius: 10px;
   width: 38px; height: 38px; display: grid; place-items: center; cursor: pointer; flex: none;
@@ -246,11 +257,15 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 /* ---------- cards & stats */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .pad { padding: 14px 16px; }
-.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0 14px; }
-@media (min-width: 640px) { .stats { grid-template-columns: repeat(4, 1fr); } }
-.stat { padding: 12px 14px; }
+/* minmax(0, 1fr): a long category name in a tile wraps inside its column instead of widening the grid past the screen. */
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 4px 0 14px; }
+@media (min-width: 640px) { .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.stat { padding: 12px 14px; min-width: 0; overflow-wrap: anywhere; }
 .stat .label { font-size: 12px; color: var(--ink-2); }
 .stat .value { font-size: 20px; font-weight: 650; margin-top: 2px; }
+/* Long words in a tile may wrap anywhere, but an amount never splits: it shrinks a little on the narrowest phones instead. */
+.stat .value, .stat .num { overflow-wrap: normal; white-space: nowrap; }
+@media (max-width: 400px) { .stat .value { font-size: clamp(16px, 5.2vw, 20px); } }
 .banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .banner.info { background: var(--accent-soft); }
 .banner.warn { background: var(--bad-soft); }
@@ -344,7 +359,7 @@ table.t tr:last-child td { border-bottom: 0; }
 table.t .r { text-align: right; }
 table.t tr.click { cursor: pointer; }
 table.t tr.click:hover td { background: var(--surface-2); }
-table.t input.input { min-height: 34px; padding: 5px 8px; }
+table.t input.input, table.t select.input { min-height: 34px; padding: 5px 8px; }
 
 /* ---------- history chart */
 .hist { display: flex; align-items: flex-end; gap: 3px; height: 90px; padding: 6px 2px 0; }
@@ -400,7 +415,7 @@ table.rep .c-used { width: 186px; }
 table.rep .c-chg { width: 78px; }
 table.rep .hbar i.over { background: var(--tile-bad); }
 table.rep .neg { color: var(--tile-bad); }
-table.rep td:first-child { white-space: normal; }
+table.rep td:first-child { white-space: normal; overflow-wrap: anywhere; }   /* a 60-character name with no spaces wraps instead of pushing the table past its card */
 table.rep td, table.rep th { padding: 7px 10px; }
 .rep-grid { display: grid; gap: 14px; margin-bottom: 4px; }
 @media (min-width: 900px) { .rep-grid.two { grid-template-columns: 1.3fr 1fr; align-items: start; } }
@@ -447,8 +462,18 @@ main.setup h1 { margin: 0 0 6px; font-size: 26px; }
 .setup-row input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 
 /* ---------- settings */
-.seg.tabs { overflow-x: auto; scrollbar-width: none; }
-.seg.tabs button { white-space: nowrap; padding-left: 10px; padding-right: 10px; }
+/* Settings tabs: each tab keeps its whole label. On phones the row scrolls sideways (snapping to a
+   tab), and a soft fade on an edge shows there are more tabs that way (.more-l / .more-r, set in
+   renderSettings). Wide screens share the row equally. `min-width: max-content` beats the
+   `.seg > * { min-width: 0 }` overflow guard below, which squeezed the labels into each other. */
+.seg.tabs { overflow-x: auto; scrollbar-width: none; grid-auto-columns: max-content; scroll-snap-type: x proximity; scroll-padding-inline: 3px; overscroll-behavior-x: contain; }
+.seg.tabs::-webkit-scrollbar { display: none; }
+.seg.tabs > * { min-width: max-content; scroll-snap-align: start; }
+.seg.tabs button { white-space: nowrap; padding-left: 14px; padding-right: 14px; }
+@media (min-width: 640px) { .seg.tabs { grid-auto-columns: 1fr; } .seg.tabs button { padding-left: 10px; padding-right: 10px; } }
+.seg.tabs.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+.seg.tabs.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent); }
+.seg.tabs.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
 .card-title { font-size: 15px; margin: 0; }
 .danger-card { border-color: var(--bad-soft); }
 
@@ -622,7 +647,10 @@ a.cover:hover { text-decoration: underline; }
 .share-g > i { width: 12px; height: 12px; border-radius: 3px; }
 .share-g:hover { background: var(--surface-2); }
 .share-cats { padding: 0 4px 8px 26px; font-size: 13px; color: var(--ink-2); }
-.share-cats > div { display: flex; justify-content: space-between; padding: 2px 0; }
+.share-cats > div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+.share-cats > div > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.share-gn { min-width: 0; overflow: hidden; }
+.share-gn .g-name { max-width: 100%; }
 @media (max-width: 600px) { .share { grid-template-columns: minmax(0, 1fr); } .share svg { max-width: 220px; margin: 0 auto; } }
 .bank-line { width: 100%; height: 140px; display: block; }
 .bank-line .area { fill: var(--accent); opacity: .16; }
@@ -647,7 +675,7 @@ a.cover:hover { text-decoration: underline; }
 .btab:hover { color: var(--ink); }
 .btab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .btab-ic { font-size: 20px; line-height: 1; font-weight: 700; color: var(--accent); }
-.btab-nm { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btab-nm { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btab-lf { font-size: 11px; color: var(--ink-3); }
 .btab.on { background: var(--surface); border-color: var(--accent); color: var(--ink); height: 74px; margin-top: -4px; box-shadow: 0 0 0 1px var(--accent); }
 .btab-dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; }
@@ -691,13 +719,44 @@ a.cover:hover { text-decoration: underline; }
 /* Category history table: fits a phone (short month names on one line, tighter cells) */
 .hist-table td:first-child { white-space: nowrap; }
 @media (max-width: 480px) {
-  .hist-table { font-size: 13px; }
-  .hist-table th, .hist-table td { padding: 7px 5px; }
-  .hist-table th:first-child, .hist-table td:first-child { padding-left: 10px; }
+  table.hist-table { font-size: 13px; }
+  table.hist-table th, table.hist-table td { padding: 7px 5px; }
+  table.hist-table th:first-child, table.hist-table td:first-child { padding-left: 10px; }
+}
+@media (max-width: 360px) {   /* four-figure amounts in four columns still fit a 320px phone */
+  table.hist-table { font-size: 12px; }
+  table.hist-table th, table.hist-table td { padding: 7px 3px; }
+  table.hist-table th:first-child, table.hist-table td:first-child { padding-left: 8px; }
 }
 
-/* Settings → Categories on a phone: each category is a small labeled card instead of a wide table */
+/* Settings → Income on a phone: the source name gets the whole line (no "Mike payc…"), the amount and its button below. */
 @media (max-width: 640px) {
+  .inc-settings thead { display: none; }
+  .inc-settings, .inc-settings tbody, .inc-settings tfoot { display: block; }
+  .inc-settings tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; align-items: end; padding: 12px; border-bottom: 1px solid var(--line); }
+  table.inc-settings td { display: block; padding: 0; border: 0; text-align: left; }
+  .inc-settings td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 3px; }
+  .inc-settings td.inc-name { grid-column: 1 / -1; }
+  .inc-settings td .input { width: 100% !important; min-width: 0; }
+  .inc-settings tfoot tr { border-bottom: 0; }
+  .inc-settings tfoot td:empty { display: none; }
+  table.inc-settings tbody td.r { text-align: left; }
+  table.inc-settings tfoot td.r { text-align: right; }
+}
+/* Small phones: two short fields side by side (Current / New password) stack, so a wrapped label can't push one box lower. */
+@media (max-width: 380px) { .row2 { grid-template-columns: 1fr; } }
+.actions > .btn.sm { white-space: nowrap; }
+/* The file picker's button matches the app's buttons instead of the browser's grey one. */
+input[type=file]::file-selector-button {
+  font: inherit; font-weight: 600; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 12px; margin-right: 10px; cursor: pointer;
+}
+input[type=file]::file-selector-button:hover { border-color: var(--accent); }
+input[type=file] { color: var(--ink-2); }
+
+/* Settings → Categories on a phone or small tablet: each category is a small labeled card instead of a wide table
+   (the table needs ~840px for its fields: more than a tablet, or a 900-1000px window beside the rail, gives it) */
+@media (max-width: 999px) {
   .cat-settings thead { display: none; }
   .cat-settings, .cat-settings tbody { display: block; }
   .cat-settings tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 10px; padding: 12px; border-bottom: 1px solid var(--line); }
@@ -706,9 +765,19 @@ a.cover:hover { text-decoration: underline; }
   .cat-settings td.cs-name, .cat-settings td.cs-acts { grid-column: 1 / -1; }
   .cat-settings td .input { width: 100% !important; min-width: 0 !important; }
   .cat-settings td.cs-acts .actions { justify-content: flex-end; }
+  /* Every label sits left like the rest of the card (the wide table right-aligns money), and the Investment box lines
+     up with the amount box beside it instead of floating above it. */
+  .cat-settings td.r, .cat-settings td.r .from-bills { text-align: left; }
+  .cat-settings td .check { min-height: 34px; }
+  .cat-settings td.cs-acts { margin-top: -2px; }
 }
 .assign-eq > span.assign-result { display: flex; align-items: flex-end; gap: 14px; }
-@media (max-width: 640px) { table.cat-settings td { border: 0; } }
+@media (max-width: 999px) { table.cat-settings td { border: 0; } }
+/* Tablets: three fields across, so a category is two rows (name, group, track / monthly, reports, buttons) */
+@media (min-width: 641px) and (max-width: 999px) {
+  .cat-settings tr { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+  .cat-settings td.cs-name, .cat-settings td.cs-acts { grid-column: auto; }
+}
 
 /* Add on a phone: Save stays on screen just above the bottom menu */
 @media (max-width: 859px) {
@@ -737,7 +806,8 @@ a.imp-link { padding: 9px 14px; }
 .bank-bar { display: flex; justify-content: flex-end; margin: 8px 0 4px; }
 .bank-sep { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-size: 12px; font-weight: 700; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
 .bank-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.bank-sep .num { text-transform: none; letter-spacing: 0; }
+.bank-sep .num { text-transform: none; letter-spacing: 0; flex: none; }
+.bank-sep .g-name { max-width: none; min-width: 0; }   /* as a flex item the name gives way first and keeps its ellipsis */
 /* dense flow: an open breakdown takes the row under its tile, and the rest of that row still fills in */
 .slots { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); grid-auto-flow: row dense; margin-bottom: 6px; }
 .slot { position: relative; min-width: 0; min-height: 100px; padding: 7px 8px; display: grid; grid-template-rows: auto 1fr auto auto; text-align: center;
@@ -780,6 +850,10 @@ table.bank-list tr.sel td { background: var(--surface-2); }
 table.bank-list tr.det > td { padding: 4px 6px 10px; }
 table.bank-list tfoot td { font-weight: 800; border-top: 2px solid var(--line); border-bottom: 0; }
 table.bank-list td.b { font-weight: 700; }
+table.bank-list td:first-child { overflow-wrap: anywhere; }   /* a 60-letter name with no spaces still wraps */
+/* Typed group names: cut to one line with an ellipsis (the full name is the tooltip). */
+.g-name { display: inline-block; max-width: 22ch; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { tr.grp .g-name { max-width: 14ch; } }   /* the group row shares its column with the names: keep it narrow */
 table.bank-list tr.click:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .lm { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
 .lm.bad { background: var(--tile-bad); }
@@ -832,7 +906,13 @@ tr.add-row td.e-cat .input { min-width: 130px; }
 /* phone: two lines per entry (description and amount, then date · category · notes), and the add form above */
 @media (max-width: 639px) {
   table.entries-table thead { display: none; }
-  table.entries-table tr.entry { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "d d d a" "t c n n"; gap: 1px 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  /* Each entry is its own two-line card, so the table mustn't size itself to its widest row: a transfer's
+     "Fun money → Dining out" and "moved out" tag pushed every amount past the right edge at 320px. */
+  table.entries-table, table.entries-table tbody { display: block; width: 100%; }
+  table.entries-table td.e-cat { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  table.entries-table tr.entry.move-row { background: color-mix(in srgb, var(--ink-3) 9%, transparent); }
+  table.entries-table tr.entry.move-row td { background: none; }   /* one tinted row, not a patch behind each cell */
+  table.entries-table tr.entry { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto; grid-template-areas: "d d d a" "t c n n"; gap: 1px 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   table.entries-table tr.entry td { padding: 0; border: 0; width: auto; }
   table.entries-table td.e-desc { grid-area: d; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   table.entries-table td.e-amt { grid-area: a; text-align: right; }
@@ -866,6 +946,9 @@ tr.add-row td.e-cat .input { min-width: 130px; }
 table.fund-grp .g { color: var(--ink-3); margin-right: 6px; }
 table.fund-grp tfoot td { font-weight: 700; border-top: 1px solid var(--line); border-bottom: 0; }
 table.fund-grp td, table.fund-scen td { white-space: nowrap; }
+table.fund-grp td:first-child { white-space: normal; }
+/* The last guard: if the numbers alone are wider than a tiny screen, the table scrolls inside its card, never the page. */
+.scroll-x { overflow-x: auto; max-width: 100%; }
 @media (max-width: 639px) {
   table.fund-grp .opt { display: none; }
   table.fund-grp { font-size: 13px; }
@@ -881,11 +964,21 @@ table.fund-grp td, table.fund-scen td { white-space: nowrap; }
   table.fund-scen td:nth-child(2)::after { content: "/mo"; font-weight: 400; color: var(--ink-3); font-size: 12px; }
   table.fund-scen td:nth-child(n+3)::before { content: attr(data-l); display: block; font-size: 11px; color: var(--ink-3); }
   table.fund-scen td:last-child { text-align: right; }
+  /* With a $2M group the four columns are wider than a phone. Headers may take two lines ("3 / months"),
+     big amounts wrap at a comma (.wrap-amt), and "/mo" may drop under a monthly figure that has no room for it. */
+  table.fund-grp thead th { white-space: normal; }
+  /* A long group name wraps whole instead of a 22ch ellipsis box, which left the four amounts 82px for three columns. */
+  /* Only a custom name may break mid-word: on the whole cell, "anywhere" let the table split "Investi/ng" on clean data. */
+  table.fund-grp .g-name { display: inline; max-width: none; white-space: normal; overflow-wrap: anywhere; }
+  table.fund-scen td:nth-child(2) { white-space: normal; }
+  table.fund-scen td:nth-child(2)::after { content: "\200B/mo"; }
 }
 @media (max-width: 380px) {
   table.fund-grp { font-size: 12px; }
   table.fund-grp th, table.fund-grp td { padding: 7px 2px; }
   table.fund-grp .g { margin-right: 3px; }
+  /* "MONTHLY" in spaced capitals is the widest thing in its column; plain "Monthly" gives a $2M row its 7px back. */
+  table.t.fund-grp thead th { text-transform: none; letter-spacing: 0; font-size: 12px; }
 }
 /* Emergency fund transfers: the tag on entries, the box on the Add form, the list on the fund page */
 .fund-tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 5px; border: 1px solid var(--accent); color: var(--accent); margin-left: 6px; white-space: nowrap; vertical-align: 1px; }
@@ -1064,8 +1157,9 @@ a.cd-wrong { font-size: 13px; }
 
 
 /* ================= Bank-tab look: bevels, pixel icons, state colors, quick bar ================= */
-:root { --bev-hi: #3a3226; --bev-lo: #1b1610; --slate: #7d8794; --amber: #ff8a3d; }
-:root[data-theme="paper"] { --bev-hi: #ffffff; --bev-lo: #c9bfa9; --slate: #8a8f96; --amber: #b8741a; }
+/* Slate and amber are text tones (12 px in the Month table): each keeps 4.5:1 or more on its theme's surface. */
+:root { --bev-hi: #3a3226; --bev-lo: #1b1610; --slate: #8f99a5; --amber: #ff8a3d; }
+:root[data-theme="paper"] { --bev-hi: #ffffff; --bev-lo: #c9bfa9; --slate: #5f646c; --amber: #a8480a; }
 .slate { color: var(--slate); }
 .amber { color: var(--amber); font-weight: 600; }
 .slot-amt.slate { opacity: .85; }
@@ -1154,7 +1248,7 @@ html.stone[data-theme="paper"] .card.table-wrap, html.stone[data-theme="paper"] 
   --surface: #efe8da; --surface-2: #e8e0d0;
   --accent: var(--a-light); --accent-ink: #ffffff; --accent-soft: var(--a-light-soft); --bar: var(--a-light);
   --good: #2f7a2a; --bad: #a93226; --tile-bad: #a93226; --bad-soft: #f3dcd5; --warn: #8f6510; --gold: #8f6510;
-  --slate: #7e858f; --amber: #b35a12; --bev-hi: rgba(255,255,255,.65); --bev-lo: rgba(92,76,54,.25);
+  --slate: #5f646c; --amber: #a8480a; --bev-hi: rgba(255,255,255,.65); --bev-lo: rgba(92,76,54,.25);
   color: var(--ink); color-scheme: light;
 }
 html.stone[data-theme="paper"] .card.table-wrap, html.stone[data-theme="paper"] .slots {
@@ -1503,4 +1597,126 @@ table.nw-table td.num, table.hold-table td.num, .imp-table td.num { white-space:
 .place-top .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .place-bar { height: 4px; margin: 6px 0 5px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
 .place-bar > i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
-.place-sub { font-size: 12px; color: var(--ink-3); }
+.place-sub { font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ nothing scrolls sideways
+   Long text (a 200-character description, a 40-character group name) is cut with an ellipsis inside its own box;
+   the full text stays in the element's title and its accessible name. */
+.chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chips, .quick-picks, .field, .form > * { min-width: 0; }   /* grid and flex children default to min-width:auto, which lets one long chip stretch the whole form */
+.seg > * { min-width: 0; }
+.seg.cd-tabs button { overflow: hidden; text-overflow: ellipsis; }
+input[type=file] { max-width: 100%; }
+
+/* Tiles: a name may use two lines before it is cut; the "Staged" badge wraps inside the tile instead of poking out. */
+.slot-nm { white-space: normal; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.25; }
+.stage-note.tile { white-space: normal; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; line-height: 1.25; text-align: center; }
+
+/* Month table on phones: the Bank number moves under the category name ("Bank $1,234"), so all four numbers
+   are readable with no sideways scrolling and no hidden column. Wider screens keep the column. */
+.bk-stack { display: none; }
+@media (max-width: 480px) {
+  table.month-quick .bk-col { display: none; }
+  table.month-quick .bk-stack { display: block; margin-top: 1px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+  /* "Bank $1,234" stays on one line; a Cover button may drop under it, so a big negative never widens the table. */
+  table.month-quick .bk-stack .num, table.month-quick .bk-stack .cover { white-space: nowrap; }
+  table.month-quick .bk-stack .num { font-weight: 800; }
+  /* Plain numbers read as ink; gold, amber and slate keep their tone so the legend under the table stays true. */
+  table.month-quick .bk-stack .num:not(.gold):not(.amber):not(.slate) { color: var(--ink); }
+  table.month-quick .bk-stack .num.neg, table.month-quick .bk-stack .num.bad { color: var(--tile-bad); }
+  table.month-quick th { white-space: normal; vertical-align: bottom; }
+  table.month-quick td:first-child { overflow-wrap: anywhere; }
+  table.month-quick td.r { white-space: nowrap; }
+  .table-wrap { overflow-x: auto; }
+}
+@media (max-width: 340px) { .seg.cd-tabs button { font-size: 12px; padding-left: 2px; padding-right: 2px; letter-spacing: -.01em; } }
+
+/* ---------- fit by content, not by font metrics
+   The sweep in a Linux Chromium (DejaVu-like fallback fonts) found controls cut by 3-10px that fit on Windows.
+   Phones vary the same way, so each fix below lets the content set the size, with a fallback that never hides
+   text: tabs scroll, buttons wrap to a second row, amounts break at a thousands comma. */
+
+/* Group tabs on phones: each tab is at least as wide as its amount; when five don't fit, the rail scrolls
+   (it already has overflow-x: auto) instead of cutting "$9,195.73" to "$9,195.7". */
+/* Wider screens: 86px is the least a tab takes, not the most; "$1,234,567.89" widens its tab instead of being cut. */
+.btab { width: auto; min-width: 86px; }
+@media (max-width: 480px) {
+  .btab { flex: 1 0 auto; min-width: 58px; padding: 0 3px; }
+}
+.btabs.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.btabs.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
+.btabs.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+
+/* Bank slots: the amount scales with the tile (container query units), and if a very large amount still
+   doesn't fit it wraps at a comma (renderBank puts <wbr> there), so no digit is ever hidden. */
+.slot { container-type: inline-size; }
+.slot-amt { white-space: normal; }
+@media (max-width: 480px) {
+  .slot-amt { font-size: min(16px, 18cqi); }
+  .slot-amt.long { font-size: min(13.5px, 14cqi); }
+}
+
+/* Page headers on phones: a short title or the month name keeps its full width; the buttons move to a second
+   line when there is no room beside it. A title longer than the line still ends in an ellipsis. */
+@media (max-width: 480px) {
+  .top { flex-wrap: wrap; row-gap: 6px; }
+  .top > h1 { flex: 1 0 auto; max-width: 100%; }
+  .top > .month-switch { flex: 1 0 auto; max-width: 100%; }
+  /* Two buttons: keep them together on the line under the title ("+ Vault" alone on a line looked lost). */
+  .top:has(> h1 ~ .btn ~ .btn) > h1 { flex-basis: 100%; }
+  .top:has(> h1 ~ .btn ~ .btn) > .grow { display: none; }
+}
+
+/* Reports on phones: numbers size the columns (auto layout); the category name column, which wraps anywhere,
+   takes what is left. The fixed widths cut "Change" in fonts a little wider than the one they were set in. */
+@media (max-width: 639px) {
+  table.rep { table-layout: auto; }
+  table.rep .c-sp, table.rep .c-had, table.rep .c-prev, table.rep .c-used, table.rep .c-chg { width: auto; }
+  table.rep th:first-child { white-space: normal; overflow-wrap: anywhere; }   /* last resort: "Categor-y" beats a hidden column */
+  table.rep .used .hbar { flex: 1 1 44px; width: auto; min-width: 24px; }   /* the bar gives way before any number does */
+}
+@media (max-width: 360px) {
+  table.rep td, table.rep th { padding-left: 4px; padding-right: 4px; }
+  table.rep td:first-child, table.rep th:first-child { padding-left: 6px; }
+  table.rep .used .hbar { display: none; }   /* "100%" says it; a 24px bar beside it adds nothing at this width */
+}
+
+/* Add several on phones: the header words ("Description", "Category") set the column minimums, so trim the
+   cell padding that pushed the table past its card. */
+@media (max-width: 480px) {
+  table.batch th, table.batch td { padding-left: 3px; padding-right: 3px; }
+}
+
+/* Cards tabs: buttons keep their full label and wrap to a second row when four don't fit,
+   at every width (at 1280 the 420px cap cut "Wrong card"). */
+.seg.cd-tabs { display: flex; flex-wrap: wrap; gap: 2px; }
+.seg.cd-tabs > button { flex: 1 0 auto; min-width: max-content; }
+
+/* ---------- hostile data (a 60-letter name with no spaces, $1,234,567.89, a pasted bank reference)
+   None of these may widen a table past its card. Names and descriptions wrap anywhere as a last resort; amounts
+   only wrap at a thousands comma (app.js puts a <wbr> there), so a number is never split mid-digit.
+   In auto table layout a cell only wraps when the table would otherwise overflow, so ordinary rows look the same. */
+table.month-quick td:first-child { overflow-wrap: anywhere; }
+/* Entry rows only: the add row's Notes cell holds the Add button, which "anywhere" squeezed to a vertical "A/d/d". */
+table.entries-table tr.entry td.e-desc, table.entries-table tr.entry td.e-notes { overflow-wrap: anywhere; }
+@media (min-width: 640px) { table.entries-table tr.entry td.e-cat { white-space: normal; overflow-wrap: anywhere; } }
+table.entries-table .add-last button { white-space: nowrap; }
+table.month-quick td.r { white-space: nowrap; }   /* the name column gives way first, never a number */
+/* A long group name wraps like a category name does, instead of a fixed 14ch ellipsis box that, next to a
+   $1.2M row, pushed the table 19px past a 320px card. The whole name stays readable. */
+@media (max-width: 480px) { table.month-quick tr.grp .g-name { display: inline; max-width: none; white-space: normal; overflow-wrap: anywhere; } }
+/* Only amounts over 10 characters ("$1,234,567.89") sit in this span with a <wbr> after each comma; the cell
+   around it stays nowrap, so "$1,850.00" and "Bank $91.13" never wrap and the name column keeps its width. */
+/* Phones only: on wider screens auto layout handed the long name's spare width to the name column and still
+   broke "$1,244,517.88" at 1280 px, though every amount fits on one line there. */
+.wrap-amt { white-space: nowrap; }
+@media (max-width: 480px) { .wrap-amt { white-space: normal; } }
+/* Category history with a $1.2M month and a "Moved in" column: five columns in 254px. The amounts wrap at their
+   commas, but the spaced capitals of the headers ("BUDGET" is 54px) still pushed the table 16px past the card.
+   On phones the headers may take two lines ("Moved / in"); on the narrowest they drop the capitals and tracking,
+   which leaves about 50px of room instead of tuning to one font's widths. */
+@media (max-width: 480px) { table.hist-table th { white-space: normal; vertical-align: bottom; } }
+@media (max-width: 360px) {
+  table.t.hist-table thead th { text-transform: none; letter-spacing: 0; font-size: 12px; }
+  table.hist-table td:first-child { white-space: normal; }   /* "Dec / 2026" only when a huge amount needs the room */
+}

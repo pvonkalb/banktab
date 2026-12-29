@@ -4,12 +4,14 @@ Run locally:  .venv/Scripts/python -m uvicorn app.main:app --reload
 
 Settings (environment variables):
   BUDGET_DATA_DIR       folder for accounts.db + households/ (default ./data)
-  BUDGET_SECURE_COOKIE  1 when served over HTTPS (required in production)
+  BUDGET_SECURE_COOKIE  1 forces HTTPS-only cookies (automatic when the request is HTTPS, so rarely needed)
   BUDGET_SIGNUP         "open" lets anyone create a household; default "closed" (invites still work)
   BUDGET_BASE_URL       public address used in emailed links, e.g. https://budget.example.com
   BUDGET_MAX_HOUSEHOLDS cap on households created by sign-up (default 100)
   BUDGET_SMTP_HOST / _PORT / _USER / _PASSWORD / _FROM   outgoing email; without it links go to the log
   BUDGET_BACKUP_KEEP    daily automatic backups to keep in <data>/backups (default 14, 0 = off)
+  BANKTAB_NO_PRICES     any value turns off the Yahoo Finance price lookups for vaults
+  BUDGET_LEGACY_NAME    household name used by migrate-legacy (default "Our budget")
   BUDGET_SOURCE_URL     where this copy's source code lives (AGPL-3.0: set it if you changed the code)
 
 Banktab is free software under the GNU Affero General Public License v3.0 (see LICENSE).
@@ -18,7 +20,10 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
+import hmac
 import io
+import ipaddress
 from itertools import combinations
 import json
 import os
@@ -27,18 +32,43 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from . import accounts, ai, cards, core, totp
 from . import vaults as V
 from .accounts import check_password, hash_password, sha
+
+# ---------------------------------------------------------------- shared input types
+# docs/DECISIONS/0011-input-limits.md. SQLite keeps an INTEGER in a signed 64-bit value; a bigger
+# Python int makes the driver raise OverflowError, which was a 500 with a traceback (SEC-007). So
+# every id is bounded where it comes in, and anything out of range is a plain 422.
+ID_MAX = 2**63
+# Body ids are strict: lax mode would read JSON true as 1 and "3" as 3 (found in review). The app always
+# sends numbers. Path and query ids arrive as text, so those stay lax.
+StrictId = Annotated[StrictInt, Field(ge=1, lt=ID_MAX)]
+PathId = Annotated[int, PathParam(ge=1, lt=ID_MAX)]
+QueryId = Annotated[int | None, Query(ge=1, lt=ID_MAX)]
+# Months and dates are checked for real by core.valid_ym / core.valid_date; these caps only stop
+# a megabyte of text reaching them (SEC-008). The longest valid values are 7 and 10 characters.
+Ym = Annotated[str, Field(max_length=7)]
+DateStr = Annotated[str, Field(max_length=10)]
+Intent = Annotated[str, Field(max_length=20)]
+Group = Annotated[str, Field(max_length=40)]   # the setup form's limit; a long one widened the Bank page
+YmPath = Annotated[str, PathParam(max_length=7)]
+YmQuery = Annotated[str | None, Query(max_length=7)]
+MonthQuery = Annotated[str, Query(max_length=7)]
+TAGS_MAX = 50   # trackers on one entry; also keeps the SQL well under SQLite's variable limit
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.environ.get("BUDGET_DATA_DIR", ROOT / "data"))
@@ -79,6 +109,11 @@ def _locked():
 
 
 def acct(_=Depends(_locked)):
+    return _open_acct()
+
+
+def _open_acct():
+    """The accounts database. The caller must hold _lock."""
     global _acct
     if _acct is None:
         first_run = not accounts.accounts_path(DATA_DIR).exists()
@@ -138,14 +173,39 @@ def _start_backups() -> None:
     _backup_thread.start()
 
 
+# hid -> (connection, month) whose months are known to exist through that month.
+_rolled: dict[int, tuple[object, str]] = {}
+
+
 def household_conn(hid: int):
     conn = _households.get(hid)
     if conn is None:
         conn = _households[hid] = accounts.open_household(DATA_DIR, hid)
+    _roll_months(hid, conn)
     return conn
 
 
+def _roll_months(hid: int, conn) -> None:
+    """Create this calendar month (and any skipped ones) once per household per month.
+
+    This used to run inside every GET /api/state, so each page view opened a write
+    transaction. Now it runs when a household is first opened and on the first request after
+    the month changes; every other read is read-only. Requests are serialised by _lock, so two
+    tabs loading at midnight still create the month once (and INSERT OR IGNORE backs that up).
+    The cache is keyed on the connection object too, so a reopened or replaced database is
+    checked again."""
+    ym = core.ym_of(dt.date.today())
+    seen = _rolled.get(hid)
+    if seen is not None and seen[0] is conn and seen[1] == ym:
+        return
+    if conn.execute("SELECT 1 FROM months WHERE ym >= ?", (ym,)).fetchone() is None:
+        with core.tx(conn):
+            core.ensure_months(conn, ym)
+    _rolled[hid] = (conn, ym)
+
+
 def close_household(hid: int) -> None:
+    _rolled.pop(hid, None)
     conn = _households.pop(hid, None)
     if conn is not None:
         conn.close()
@@ -170,8 +230,114 @@ def _hit(key: str) -> None:
     _hits[key].append(time.time())
 
 
+def _unlocked_verify(password: str, stored: str) -> bool:
+    """Check a password WITHOUT holding the global lock. scrypt takes ~190 ms; doing it under
+    the lock let a stream of wrong logins stall every other request. The caller must hold
+    _lock on entry (it is released for the hash, then taken again) and must re-read anything
+    it cares about afterwards, because other requests may have run in between."""
+    _lock.release()
+    try:
+        return check_password(password, stored)
+    finally:
+        _lock.acquire()
+
+
+# Failed logins across ALL accounts and addresses per minute. Whoever rotates addresses can
+# dodge the per-IP limits, but not this one. While a flood keeps it full, logins from new
+# browsers wait until a minute passes with fewer than 30 failures. Known devices (below) and
+# existing sessions are not affected. See docs/DECISIONS/0012-known-device-login-cookie.md.
+GLOBAL_LOGIN_FAILS = 30
+GLOBAL_LOGIN_WINDOW = 60
+
+# Login attempts that share a key (IP + username, or one user's password confirms) run one at
+# a time. Without this, the right password sent twice after four typos was refused: both
+# copies counted an attempt before either hash finished. A fixed set of locks, so a flood of
+# junk usernames can't grow memory. Two keys sharing a stripe only wait for each other.
+_stripes = [threading.Lock() for _ in range(64)]
+
+
+def _stripe(key: str) -> threading.Lock:
+    return _stripes[int.from_bytes(hashlib.sha256(key.encode()).digest()[:4], "big") % len(_stripes)]
+
+
 def _ip(request: Request) -> str:
-    return request.client.host if request.client else "?"
+    """The client address as a rate-limit bucket. One IPv6 customer usually gets a whole /64
+    and can pick any address in it, so per-address limits would be free to dodge there."""
+    host = request.client.host if request.client else "?"
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if addr.version == 6:
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
+
+
+# ---------------------------------------------------------------- known devices
+# After a full login the browser gets a signed "known device" cookie. The OWASP device-cookie
+# idea: a login from a browser that has logged in to this account before skips the global and
+# per-account throttles, so a spray from other addresses can't lock the real owner out. It is
+# not a session and grants nothing else. It is tied to the password hash, so changing the
+# password forgets every device.
+DEVICE_COOKIE = "budget_device"
+DEVICE_DAYS = 180
+_device_keys: dict[str, bytes] = {}
+
+
+def _device_key() -> bytes:
+    """32 random bytes kept in the data folder, made on first use. The caller holds _lock."""
+    path = DATA_DIR / "device.key"
+    cached = _device_keys.get(str(path))
+    if cached:
+        return cached
+    try:
+        key = path.read_bytes()
+    except FileNotFoundError:
+        key = b""
+    if len(key) != 32:
+        key = secrets.token_bytes(32)
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+        os.replace(tmp, path)
+    _device_keys[str(path)] = key
+    return key
+
+
+def _device_mac(user_id: int, issued: int, password_hash: str) -> str:
+    msg = f"{user_id}.{issued}.{password_hash}".encode()
+    return hmac.new(_device_key(), msg, hashlib.sha256).hexdigest()
+
+
+def _known_device(request: Request, row) -> str | None:
+    """The cookie's signature if this browser logged in to this exact account (same password)
+    within DEVICE_DAYS, else None. The signature doubles as the per-device limit key."""
+    raw = request.cookies.get(DEVICE_COOKIE, "")
+    if row is None or len(raw) > 200:
+        return None
+    parts = raw.split(".")
+    if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    uid, issued, mac = int(parts[0]), int(parts[1]), parts[2]
+    if uid != row["id"] or not 0 <= time.time() - issued <= DEVICE_DAYS * 86400:
+        return None
+    if not hmac.compare_digest(mac, _device_mac(uid, issued, row["password_hash"])):
+        return None
+    return mac[:32]
+
+
+def _remember_device(conn, user_id: int, response: Response, request: Request) -> None:
+    row = conn.execute("SELECT password_hash FROM users WHERE id=?", (user_id,)).fetchone()
+    if row is None:
+        return
+    issued = int(time.time())
+    value = f"{user_id}.{issued}.{_device_mac(user_id, issued, row['password_hash'])}"
+    response.set_cookie(DEVICE_COOKIE, value, max_age=DEVICE_DAYS * 86400, httponly=True,
+                        secure=_https(request), samesite="strict", path="/api/login")
 
 
 _DUMMY_HASH = hash_password(secrets.token_hex(8))
@@ -227,6 +393,7 @@ def _start_session(conn, user_id: int, response: Response, request: Request) -> 
                  (sha(token), user_id, expires.strftime("%Y-%m-%d %H:%M:%S")))
     response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
                         secure=_https(request), samesite="strict", path="/")
+    _remember_device(conn, user_id, response, request)
 
 
 def _require_header(request: Request) -> None:
@@ -260,6 +427,15 @@ def _purge_unconfirmed(conn) -> None:
                     p.unlink()
 
 
+# Registered before security_headers, so it sits *inside* it: it sees the route's single-chunk
+# body (so minimum_size works; behind security_headers every body arrives streamed and even
+# tiny replies would be compressed), and security_headers then adds CSP and Cache-Control to
+# the compressed reply. Level 6 is zlib's default speed/size balance. See docs/DECISIONS.
+# BREACH needs a secret in the body next to reflected input; our CSRF defence is a header,
+# and session tokens live only in cookies, so compressing JSON is safe here.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
@@ -290,6 +466,7 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
+
 @app.exception_handler(core.BudgetError)
 async def budget_error(_req, exc: core.BudgetError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
@@ -307,6 +484,13 @@ async def account_error(_req, exc: accounts.AccountError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
+@app.exception_handler(OverflowError)
+async def overflow_error(_req, _exc: OverflowError):
+    # Every id is bounded by the Id types above; this only catches a number we missed, so the
+    # person sees a plain message and no traceback reaches the log as a 500.
+    return JSONResponse({"detail": "That number is too big."}, status_code=422)
+
+
 # ---------------------------------------------------------------- log in / out
 
 class Login(BaseModel):
@@ -315,20 +499,52 @@ class Login(BaseModel):
 
 
 @app.post("/api/login")
-def login(body: Login, request: Request, response: Response, conn=Depends(acct)):
+def login(body: Login, request: Request, response: Response):
     _require_header(request)  # stops other sites logging you into their account
     who = body.username.strip()
-    key = f"login|{_ip(request)}|{who.lower()}"
+    ip = _ip(request)
+    key = f"login|{ip}|{who.lower()}"
+    ip_key = f"login-ip|{ip}"
     acct_key = f"login-acct|{who.lower()}"  # across all IPs, against spread-out guessing
-    if _limited(key, 5, 900) or _limited(f"login-ip|{_ip(request)}", 30, 900) or _limited(acct_key, 20, 3600):
-        raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
-    row = conn.execute("SELECT id, password_hash, email, email_verified_at, verify_required FROM users "
-                       "WHERE username=? OR email=?", (who, who)).fetchone()
-    ok = check_password(body.password, row["password_hash"] if row else _DUMMY_HASH) and row is not None
-    if not ok:
-        _hit(key); _hit(f"login-ip|{_ip(request)}"); _hit(acct_key)
-        raise HTTPException(401, "Wrong username or password")
-    _hits.pop(key, None)
+    with _stripe(key), _lock:  # stripe first, then _lock (see _stripe)
+        conn = _open_acct()
+        row = conn.execute("SELECT id, password_hash, email, email_verified_at, verify_required FROM users "
+                           "WHERE username=? OR email=?", (who, who)).fetchone()
+        device = _known_device(request, row)
+        if device:
+            # A browser that has logged in to this account before: spraying from elsewhere
+            # can't use up its attempts. It gets its own small budget instead.
+            mine = (key, ip_key, f"login-dev|{device}")
+            limited = (_limited(key, 5, 900) or _limited(ip_key, 30, 900)
+                       or _limited(mine[2], 10, 900))
+        else:
+            mine = (key, ip_key, acct_key, "login-global")
+            limited = (_limited(key, 5, 900) or _limited(ip_key, 30, 900) or _limited(acct_key, 20, 3600)
+                       or _limited("login-global", GLOBAL_LOGIN_FAILS, GLOBAL_LOGIN_WINDOW))
+        if limited:
+            raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
+        stored = row["password_hash"] if row else _DUMMY_HASH
+        # Count the attempt BEFORE the slow hash, so a burst of parallel guesses from other
+        # keys can't all slip past the limit while the first is still being checked.
+        # Refunded on success.
+        for k in mine:
+            _hit(k)
+        ok = _unlocked_verify(body.password, stored) and row is not None
+        if not ok:
+            raise HTTPException(401, "Wrong username or password")
+        # The account may have changed while we were hashing (deleted, password changed), so
+        # decide on a fresh read, never on the row from before the hash.
+        fresh = conn.execute("SELECT id, password_hash, email, email_verified_at, verify_required FROM users "
+                             "WHERE id=?", (row["id"],)).fetchone()
+        if fresh is None or fresh["password_hash"] != stored:
+            raise HTTPException(401, "Wrong username or password")
+        for k in mine[1:]:
+            if _hits.get(k):
+                _hits[k].pop()
+        _hits.pop(key, None)  # as before: a good login clears this IP+user's strikes
+        return _login_finish(conn, fresh, request, response)
+
+def _login_finish(conn, row, request, response):
     if row["verify_required"] and not row["email_verified_at"]:
         if not _limited(f"resend|{row['id']}", 3, 3600):
             _hit(f"resend|{row['id']}")
@@ -474,8 +690,7 @@ def display_summary(request: Request, conn=Depends(acct)):
     conn.execute("UPDATE display_keys SET last_used_at=datetime('now') WHERE token_hash=?", (sha(key),))
     hconn = household_conn(row["household_id"])
     today = dt.date.today()
-    ym = core.ym_of(today)
-    core.ensure_months(hconn, ym)
+    ym = core.ym_of(today)  # household_conn has already created this month
     s = core.month_summary(hconn, ym)
     next_first = dt.date.fromisoformat(core.next_ym(ym) + "-01")
     over = [c["name"] for c in s["categories"] if not c["archived"] and c["left"] < 0]
@@ -545,7 +760,7 @@ class SignupIn(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=200)
     household: str = Field("", max_length=60)
-    website: str = ""  # honeypot: people leave it empty, form-filling bots don't
+    website: str = Field("", max_length=200)  # honeypot: people leave it empty, form-filling bots don't
 
 
 def _new_user(conn, *, name, email, password, household_id, role, verified: bool, require_verify: bool | None = None) -> int:
@@ -656,7 +871,7 @@ def reset(body: ResetIn, request: Request, response: Response, conn=Depends(acct
 # ---------------------------------------------------------------- invites
 
 @app.get("/api/invite")
-def invite_info(token: str, conn=Depends(acct)):
+def invite_info(token: Annotated[str, Query(max_length=200)], conn=Depends(acct)):
     t = accounts.peek_token(conn, token, "invite")
     h = conn.execute("SELECT name FROM households WHERE id=?", (t["household_id"],)).fetchone()
     by = conn.execute("SELECT display_name FROM users WHERE id=?", (t["created_by"],)).fetchone()
@@ -709,9 +924,17 @@ def household(user=Depends(current_user), conn=Depends(acct)):
             "members": members, "invites": invites}
 
 
+# ISO 4217 currencies whose minor unit is not 2 (0, 3 or 4 decimals), plus the funds/metals codes that have
+# none. Banktab stores whole cents, so these would show 100x too small or large. See docs/DECISIONS/0001.
+# Source: SIX list-one.xml (ISO 4217 maintenance agency), published 2026-09-17.
+NOT_TWO_DECIMALS = frozenset(
+    "BHD BIF CLF CLP DJF GNF IQD ISK JOD JPY KMF KRW KWD LYD OMR PYG RWF TND UGX UYI UYW VND VUV XAF XOF XPF "
+    "XAG XAU XBA XBB XBC XBD XDR XPD XPT XSU XTS XUA XXX".split())
+
+
 class HouseholdPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=60)
-    currency: str | None = Field(None, pattern=r"^[A-Z]{3}$")
+    currency: str | None = Field(None, max_length=3, pattern=r"^[A-Z]{3}$")
     buffer_cents: StrictInt | None = Field(None, ge=0, lt=10**10)   # 0 turns the buffer nudge off
 
 
@@ -720,6 +943,9 @@ def rename_household(body: HouseholdPatch, user=Depends(owner), conn=Depends(acc
     if body.name:
         conn.execute("UPDATE households SET name=? WHERE id=?", (body.name.strip(), user["household_id"]))
     if body.currency:
+        if body.currency in NOT_TWO_DECIMALS:
+            raise HTTPException(422, f"{body.currency} isn't supported yet: Banktab stores money in hundredths, "
+                                "and this currency doesn't use two decimal places.")
         conn.execute("UPDATE households SET currency=? WHERE id=?", (body.currency, user["household_id"]))
     if "buffer_cents" in body.model_fields_set:
         conn.execute("UPDATE households SET buffer_cents=? WHERE id=?", (body.buffer_cents or None, user["household_id"]))
@@ -846,7 +1072,7 @@ def add_vault(body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn
 
 
 @app.put("/api/vaults/{vid}")
-def edit_vault(vid: int, body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+def edit_vault(vid: PathId, body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
     name = _vault_check(conn, aconn, user, body, vid)
     with core.tx(conn):
         old = _vault_row(conn, vid)
@@ -862,7 +1088,7 @@ def edit_vault(vid: int, body: VaultIn, user=Depends(current_user), conn=Depends
 
 
 @app.delete("/api/vaults/{vid}")
-def delete_vault(vid: int, user=Depends(current_user), conn=Depends(db)):
+def delete_vault(vid: PathId, user=Depends(current_user), conn=Depends(db)):
     """The vault, its balance history and holdings go. The budget is untouched."""
     with core.tx(conn):
         if not conn.execute("DELETE FROM vaults WHERE id=?", (vid,)).rowcount:
@@ -875,7 +1101,7 @@ class VaultBalanceIn(BaseModel):
 
 
 @app.post("/api/vaults/{vid}/balance")
-def set_vault_balance(vid: int, body: VaultBalanceIn, user=Depends(current_user), conn=Depends(db)):
+def set_vault_balance(vid: PathId, body: VaultBalanceIn, user=Depends(current_user), conn=Depends(db)):
     v = _vault_row(conn, vid)
     if v["valued"] != "typed":
         raise core.BudgetError("This vault is valued by its holdings. Import a positions file to update it.")
@@ -907,7 +1133,7 @@ def _positions(body: PositionsIn) -> dict:
 
 
 @app.post("/api/vaults/{vid}/positions/preview")
-def preview_positions(vid: int, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
+def preview_positions(vid: PathId, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
     """Read a positions export without saving anything."""
     v = _vault_row(conn, vid)
     if v["valued"] != "holdings":
@@ -918,7 +1144,7 @@ def preview_positions(vid: int, body: PositionsIn, user=Depends(current_user), c
 
 
 @app.post("/api/vaults/{vid}/positions")
-def import_positions(vid: int, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
+def import_positions(vid: PathId, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
     """Replace the vault's holdings with the file's positions. Only symbols, names, share counts
     and values are kept; the file itself isn't stored."""
     v = _vault_row(conn, vid)
@@ -985,7 +1211,7 @@ def _all_vaults(conn, user) -> tuple[list[dict], dict | None]:
 
 
 @app.get("/api/networth")
-def networth(owner: str = "all", user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+def networth(owner: Annotated[str, Query(max_length=20)] = "all", user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
     """Every vault's value, totals by kind and by person, and history. The Bank isn't included:
     budget money already has a job; it counts here once it lands in a vault."""
     refreshing = _refresh_prices_soon(user["household_id"], conn)
@@ -1011,7 +1237,7 @@ def networth(owner: str = "all", user=Depends(current_user), conn=Depends(db), a
 
 
 @app.get("/api/vaults/{vid}")
-def vault_detail(vid: int, user=Depends(current_user), conn=Depends(db)):
+def vault_detail(vid: PathId, user=Depends(current_user), conn=Depends(db)):
     v = _vault_row(conn, vid)
     refreshing = _refresh_prices_soon(user["household_id"], conn)
     prices = {r["symbol"]: dict(r) for r in conn.execute("SELECT * FROM prices")}
@@ -1064,7 +1290,7 @@ def create_invite(body: InviteIn, request: Request, user=Depends(owner), conn=De
 
 
 @app.delete("/api/household/invites/{rowid}")
-def cancel_invite(rowid: int, user=Depends(owner), conn=Depends(acct)):
+def cancel_invite(rowid: PathId, user=Depends(owner), conn=Depends(acct)):
     conn.execute("DELETE FROM tokens WHERE rowid=? AND kind='invite' AND household_id=?", (rowid, user["household_id"]))
     return {"ok": True}
 
@@ -1074,7 +1300,7 @@ class MemberPatch(BaseModel):
 
 
 @app.patch("/api/household/members/{uid}")
-def set_role(uid: int, body: MemberPatch, user=Depends(owner), conn=Depends(acct)):
+def set_role(uid: PathId, body: MemberPatch, user=Depends(owner), conn=Depends(acct)):
     with core.tx(conn):
         m = conn.execute("SELECT id FROM users WHERE id=? AND household_id=?", (uid, user["household_id"])).fetchone()
         if m is None:
@@ -1086,7 +1312,7 @@ def set_role(uid: int, body: MemberPatch, user=Depends(owner), conn=Depends(acct
 
 
 @app.delete("/api/household/members/{uid}")
-def remove_member(uid: int, user=Depends(owner), conn=Depends(acct)):
+def remove_member(uid: PathId, user=Depends(owner), conn=Depends(acct)):
     """Removes the login. Their past entries stay, still labeled with their name."""
     with core.tx(conn):
         if uid == user["id"]:
@@ -1103,11 +1329,7 @@ class PasswordConfirm(BaseModel):
 @app.post("/api/household/delete")
 def delete_household(body: PasswordConfirm, request: Request, response: Response, user=Depends(owner), conn=Depends(acct)):
     """Permanently deletes the household's budget file and every login in it."""
-    row = conn.execute("SELECT password_hash FROM users WHERE id=?", (user["id"],)).fetchone()
-    if _limited(f"pw|{user['id']}", 5, 900):
-        raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
-    if not check_password(body.password, row["password_hash"]):
-        _hit(f"pw|{user['id']}")
+    if not _pw_ok(user, body.password, conn):
         raise accounts.AccountError("That password isn't right.")
     hid = user["household_id"]
     with core.tx(conn):
@@ -1163,11 +1385,7 @@ class PasswordChange(BaseModel):
 
 @app.post("/api/account/password")
 def change_password(body: PasswordChange, request: Request, user=Depends(current_user), conn=Depends(acct)):
-    row = conn.execute("SELECT password_hash FROM users WHERE id=?", (user["id"],)).fetchone()
-    if _limited(f"pw|{user['id']}", 5, 900):
-        raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
-    if not check_password(body.current, row["password_hash"]):
-        _hit(f"pw|{user['id']}")
+    if not _pw_ok(user, body.current, conn):
         raise accounts.AccountError("Your current password isn't right.")
     accounts.check_new_password(body.new)
     token = request.cookies.get(COOKIE, "")
@@ -1200,12 +1418,43 @@ class PasswordAndCode(BaseModel):
     code: str = Field(max_length=40)
 
 
+def _pw_ok(user: dict, password: str, conn) -> bool:
+    """Password confirm, hashing outside the global lock. The caller holds _lock on entry.
+
+    Attempts for one user run one at a time (the stripe lock), so a double-submit of the right
+    password can't be refused because the first copy's attempt hadn't been refunded yet. The
+    attempt is counted first and refunded on success. If the password, household or role
+    changed while we hashed, the answer is no, so the caller never acts on a stale view."""
+    user_id = user["id"]
+    k = f"pw|{user_id}"
+    stripe = _stripe(k)
+    # Lock order is always stripe, then _lock. Never wait for a stripe while holding _lock.
+    _lock.release()
+    stripe.acquire()
+    try:
+        _lock.acquire()
+        if _limited(k, 5, 900):
+            raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
+        row = conn.execute("SELECT password_hash FROM users WHERE id=?", (user_id,)).fetchone()
+        if row is None:
+            return False
+        stored = row["password_hash"]
+        _hit(k)
+        ok = _unlocked_verify(password, stored)
+        if ok:
+            fresh = conn.execute("SELECT password_hash, household_id, role FROM users WHERE id=?",
+                                 (user_id,)).fetchone()
+            ok = (fresh is not None and fresh["password_hash"] == stored
+                  and fresh["household_id"] == user["household_id"] and fresh["role"] == user["role"])
+        if ok and _hits.get(k):
+            _hits[k].pop()
+        return ok
+    finally:
+        stripe.release()
+
+
 def _confirm_password(conn, user, password: str) -> None:
-    if _limited(f"pw|{user['id']}", 5, 900):
-        raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
-    row = conn.execute("SELECT password_hash FROM users WHERE id=?", (user["id"],)).fetchone()
-    if not check_password(password, row["password_hash"]):
-        _hit(f"pw|{user['id']}")
+    if not _pw_ok(user, password, conn):
         raise accounts.AccountError("Your password isn't right.")
 
 
@@ -1341,9 +1590,8 @@ def _tags(conn):
 
 
 @app.get("/api/state")
-def state(ym: str | None = None, user=Depends(current_user), conn=Depends(db)):
-    with core.tx(conn):
-        core.ensure_months(conn)
+def state(ym: YmQuery = None, user=Depends(current_user), conn=Depends(db)):
+    # Read-only: household_conn (via db) has already created this month. See _roll_months.
     months = [dict(r) for r in conn.execute("SELECT ym, status FROM months ORDER BY ym")]
     if ym is None:
         opens = [m["ym"] for m in months if m["status"] == "open"]
@@ -1388,18 +1636,28 @@ def _tx_out(rows):
     return out
 
 
-_AMOUNT_RE = re.compile(r"^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d{0,2})?$")
+# Same rule as splitAmount in static/money.js (keep them in step): ASCII digits only (Python's \d also matches
+# Arabic-Indic and full-width digits), a comma only before exactly 3 digits, at most 2 decimals, an optional
+# currency sign first. Searches also take ".5" and "5.". The server accepts $ € £ whatever the household currency.
+_AMOUNT_RE = re.compile(r"^([+-]?)\s*(?:[$€£]\s*)?([+-]?)\s*([0-9.,]+)$", re.ASCII)
+_INT_PART_RE = re.compile(r"^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)$")
 
 
 def amount_range(q):
     """A search that looks like an amount -> the cents range it means, else None. Typed precision sets
     the range, so it narrows as you type: "45" = $45.00-45.99, "45.5" = $45.50-45.59, "45.57" exactly.
-    $, commas, spaces and a sign are ignored (refunds and money in match by size)."""
-    s = (q or "").replace(" ", "")
-    if not _AMOUNT_RE.match(s):
+    A currency sign, commas (thousands only) and a sign are allowed (refunds and money in match by size).
+    Ambiguous text like "12,50" is not an amount: it stays a text search."""
+    m = _AMOUNT_RE.match((q or "").strip())
+    if not m or (m.group(1) and m.group(2)):
         return None
-    s = s.lstrip("+-").lstrip("$").replace(",", "")
-    whole, _, frac = s.partition(".")
+    parts = m.group(3).split(".")
+    if len(parts) > 2 or m.group(3) == ".":
+        return None
+    whole, frac = parts[0], (parts[1] if len(parts) == 2 else "")
+    if not _INT_PART_RE.match(whole) or len(frac) > 2 or "," in frac:
+        return None
+    whole = whole.replace(",", "").lstrip("0") or "0"
     if len(whole) > 10:
         return None
     lo = int(whole) * 100 + (int(frac.ljust(2, "0")) if frac else 0)
@@ -1433,8 +1691,8 @@ def _tx_where(ym, category_id, q, tag_id):
 
 
 @app.get("/api/transactions")
-def transactions(ym: str | None = None, category_id: int | None = None, q: str | None = None,
-                 tag_id: int | None = None, user=Depends(current_user), conn=Depends(db)):
+def transactions(ym: YmQuery = None, category_id: QueryId = None, q: Annotated[str | None, Query(max_length=200)] = None,
+                 tag_id: QueryId = None, user=Depends(current_user), conn=Depends(db)):
     """The newest 2,000 matching entries. A tracker's list is never cut short: its page totals
     every entry. For a search's true totals, see /api/transactions/totals."""
     where, args = _tx_where(ym, category_id, q, tag_id)
@@ -1444,8 +1702,8 @@ def transactions(ym: str | None = None, category_id: int | None = None, q: str |
 
 
 @app.get("/api/transactions/totals")
-def transaction_totals(ym: str | None = None, category_id: int | None = None, q: str | None = None,
-                       tag_id: int | None = None, user=Depends(current_user), conn=Depends(db)):
+def transaction_totals(ym: YmQuery = None, category_id: QueryId = None, q: Annotated[str | None, Query(max_length=200)] = None,
+                       tag_id: QueryId = None, user=Depends(current_user), conn=Depends(db)):
     """Count and spending over every match, however many there are (the list stops at 2,000)."""
     where, args = _tx_where(ym, category_id, q, tag_id)
     n, spent = conn.execute(
@@ -1456,65 +1714,65 @@ def transaction_totals(ym: str | None = None, category_id: int | None = None, q:
 
 class EntryIn(BaseModel):
     kind: Literal["spend", "add"] = "spend"
-    ym: str
-    category_id: int
+    ym: Ym
+    category_id: StrictId
     amount_cents: StrictInt = Field(gt=0, lt=10**10)
     description: str = Field("", max_length=200)
     notes: str = Field("", max_length=1000)
-    date: str | None = None
-    intent: str | None = None
-    tag_ids: list[int] = []
+    date: DateStr | None = None
+    intent: Intent | None = None
+    tag_ids: list[StrictId] = Field(default_factory=list, max_length=TAGS_MAX)
     reimbursed: bool = False
     fund: StrictBool = False          # sent to / came from the emergency fund
 
 
 class MoveIn(BaseModel):
-    ym: str
-    from_id: int
-    to_id: int
+    ym: Ym
+    from_id: StrictId
+    to_id: StrictId
     amount_cents: StrictInt = Field(gt=0, lt=10**10)
     notes: str = Field("", max_length=1000)
-    date: str | None = None
+    date: DateStr | None = None
 
 
 class MoveSource(BaseModel):
-    from_id: int
+    from_id: StrictId
     amount_cents: StrictInt = Field(gt=0, lt=10**10)
 
 
 class SplitMoveIn(BaseModel):
-    ym: str
-    to_id: int
+    ym: Ym
+    to_id: StrictId
     sources: list[MoveSource] = Field(min_length=1, max_length=10)
     notes: str = Field("", max_length=1000)
-    date: str | None = None
+    date: DateStr | None = None
 
 
 class RecordIn(BaseModel):
     amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)
     description: str = Field("", max_length=200)
     notes: str = Field("", max_length=1000)
-    date: str | None = None
-    tag_ids: list[int] = []
+    date: DateStr | None = None
+    tag_ids: list[StrictId] = Field(default_factory=list, max_length=TAGS_MAX)
     reimbursed: bool = False
 
 
 class EntryPatch(BaseModel):
     kind: Literal["spend", "add"] | None = None
-    ym: str | None = None
-    category_id: int | None = None
+    ym: Ym | None = None
+    category_id: StrictId | None = None
     amount_cents: StrictInt | None = Field(None, gt=-10**10, lt=10**10)
     description: str | None = Field(None, max_length=200)
     notes: str | None = Field(None, max_length=1000)
-    date: str | None = None
-    intent: str | None = None
-    tag_ids: list[int] | None = None
+    date: DateStr | None = None
+    intent: Intent | None = None
+    tag_ids: list[StrictId] | None = Field(None, max_length=TAGS_MAX)
     reimbursed: bool | None = None
     fund: StrictBool | None = None
 
 
 @app.get("/api/entries/{tx_id}")
-def get_entry(tx_id: int, user=Depends(current_user), conn=Depends(db)):
+def get_entry(tx_id: PathId, user=Depends(current_user), conn=Depends(db)):
     rows = _tx_out(conn.execute(TX_SELECT + " WHERE t.id=?", (tx_id,)))
     if not rows:
         raise HTTPException(404, "That entry no longer exists")
@@ -1522,7 +1780,7 @@ def get_entry(tx_id: int, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.get("/api/entries/{tx_id}/other")
-def get_move_other(tx_id: int, user=Depends(current_user), conn=Depends(db)):
+def get_move_other(tx_id: PathId, user=Depends(current_user), conn=Depends(db)):
     """The other half of a move."""
     rows = _tx_out(conn.execute(
         TX_SELECT + " WHERE t.move_id = (SELECT move_id FROM transactions WHERE id=?) AND t.id != ?", (tx_id, tx_id)))
@@ -1602,7 +1860,7 @@ def create_record(body: RecordIn, request: Request, user=Depends(current_user), 
 
 class BatchRow(BaseModel):
     ym: str = Field(max_length=7)
-    category_id: int
+    category_id: StrictId
     amount_cents: StrictInt = Field(gt=-10**10, lt=10**10)   # + = spending, - = money added (like the sheet)
     description: str = Field("", max_length=200)
     date: str | None = Field(None, max_length=10)
@@ -1634,7 +1892,7 @@ def create_batch(body: BatchIn, request: Request, user=Depends(current_user), co
 
 
 @app.patch("/api/entries/{tx_id}")
-def patch_entry(tx_id: int, body: EntryPatch, user=Depends(current_user), conn=Depends(db)):
+def patch_entry(tx_id: PathId, body: EntryPatch, user=Depends(current_user), conn=Depends(db)):
     fields = body.model_dump(exclude_unset=True)
     with core.tx(conn):
         core.update_entry(conn, tx_id, **fields)
@@ -1642,7 +1900,7 @@ def patch_entry(tx_id: int, body: EntryPatch, user=Depends(current_user), conn=D
 
 
 @app.delete("/api/entries/{tx_id}")
-def remove_entry(tx_id: int, user=Depends(current_user), conn=Depends(db)):
+def remove_entry(tx_id: PathId, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         core.delete_entry(conn, tx_id)
     return {"ok": True}
@@ -1651,14 +1909,14 @@ def remove_entry(tx_id: int, user=Depends(current_user), conn=Depends(db)):
 # ---------------------------------------------------------------- months & budgets
 
 @app.post("/api/months/{ym}/close")
-def close(ym: str, user=Depends(current_user), conn=Depends(db)):
+def close(ym: YmPath, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         core.close_month(conn, core.valid_ym(ym), user["id"])
     return {"ok": True}
 
 
 @app.post("/api/months/{ym}/reopen")
-def reopen(ym: str, user=Depends(current_user), conn=Depends(db)):
+def reopen(ym: YmPath, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         core.reopen_month(conn, core.valid_ym(ym))
     return {"ok": True}
@@ -1669,19 +1927,19 @@ class Amount(BaseModel):
 
 
 @app.put("/api/months/{ym}/budgets/{category_id}")
-def set_budget(ym: str, category_id: int, body: Amount, user=Depends(current_user), conn=Depends(db)):
+def set_budget(ym: YmPath, category_id: PathId, body: Amount, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         core.set_month_budget(conn, core.valid_ym(ym), category_id, body.amount_cents)
     return {"ok": True}
 
 
 class AssignIn(BaseModel):
-    category_id: int
+    category_id: StrictId
     amount_cents: StrictInt = Field(gt=0, lt=10**10)
 
 
 @app.post("/api/months/{ym}/assign")
-def assign(ym: str, body: AssignIn, user=Depends(current_user), conn=Depends(db)):
+def assign(ym: YmPath, body: AssignIn, user=Depends(current_user), conn=Depends(db)):
     """'Give it a job': raise one category's budget for this month out of Left to assign."""
     with core.tx(conn):
         core.assign_unassigned(conn, core.valid_ym(ym), body.category_id, body.amount_cents)
@@ -1689,7 +1947,7 @@ def assign(ym: str, body: AssignIn, user=Depends(current_user), conn=Depends(db)
 
 
 @app.get("/api/history/{category_id}")
-def category_history(category_id: int, user=Depends(current_user), conn=Depends(db)):
+def category_history(category_id: PathId, user=Depends(current_user), conn=Depends(db)):
     """Budget / spent / running balance for one category, every month.
     spent = purchases only; moved and added (money in, positive) are separate, as in month_summary."""
     rows = conn.execute(
@@ -1708,7 +1966,7 @@ def category_history(category_id: int, user=Depends(current_user), conn=Depends(
 
 
 @app.get("/api/reports")
-def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
+def reports(start: MonthQuery, end: MonthQuery, user=Depends(current_user), conn=Depends(db)):
     """Per month and category: purchases ('spend' entries), money added ('add' entries), money moved
     in or out ('move', positive = in) and the month's budget, for months start..end inclusive.
     Moves aren't spending; they're returned so a category's money = budget + moved + added.
@@ -1725,7 +1983,7 @@ def reports(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.get("/api/reports/places")
-def report_places(start: str, end: str, user=Depends(current_user), conn=Depends(db)):
+def report_places(start: MonthQuery, end: MonthQuery, user=Depends(current_user), conn=Depends(db)):
     """Reports → Top places for months start..end (core.top_places)."""
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
@@ -1733,7 +1991,7 @@ def report_places(start: str, end: str, user=Depends(current_user), conn=Depends
 
 
 @app.get("/api/reports/place")
-def report_place(d: str, start: str, end: str, user=Depends(current_user), conn=Depends(db)):
+def report_place(d: Annotated[str, Query(max_length=200)], start: MonthQuery, end: MonthQuery, user=Depends(current_user), conn=Depends(db)):
     """One place's entries behind a Top places row: the same months and the same shopping-only rule
     (core.SHOP_WHERE), matched on the description with case and spaces ignored."""
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
@@ -1792,14 +2050,14 @@ def add_card(body: CardIn, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.put("/api/cards/{card_id}")
-def put_card(card_id: int, body: CardIn, user=Depends(current_user), conn=Depends(db)):
+def put_card(card_id: PathId, body: CardIn, user=Depends(current_user), conn=Depends(db)):
     with core.tx(conn):
         cards.save_card(conn, card_id, **_card_args(body))
     return {"ok": True}
 
 
 @app.delete("/api/cards/{card_id}")
-def delete_card(card_id: int, purchases_only: bool = False, user=Depends(current_user), conn=Depends(db)):
+def delete_card(card_id: PathId, purchases_only: bool = False, user=Depends(current_user), conn=Depends(db)):
     """The card and its imported purchases, or with purchases_only just the purchases (to import again)."""
     with core.tx(conn):
         if not conn.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone():
@@ -1811,7 +2069,7 @@ def delete_card(card_id: int, purchases_only: bool = False, user=Depends(current
 
 
 class CardRow(BaseModel):
-    card_id: int
+    card_id: StrictId
     date: str = Field(max_length=10)
     description: str = Field("", max_length=200)
     bank_category: str = Field("", max_length=60)
@@ -1841,15 +2099,15 @@ def cards_summary(months: int = 12, user=Depends(current_user), conn=Depends(db)
 
 class CategoryIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
-    grp: str | None = None
+    grp: Group | None = None
     default_budget_cents: StrictInt = Field(0, ge=0, lt=10**10)
     budget_from_bills: bool = False
 
 
 class CategoryPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=60)
-    grp: str | None = None
-    sort: int | None = None
+    grp: Group | None = None
+    sort: int | None = Field(None, gt=-2**31, lt=2**31)
     default_budget_cents: StrictInt | None = Field(None, ge=0, lt=10**10)
     budget_from_bills: bool | None = None
     archived: bool | None = None
@@ -1885,7 +2143,7 @@ def add_category(body: CategoryIn, user=Depends(current_user), conn=Depends(db))
 
 
 @app.patch("/api/categories/{cid}")
-def edit_category(cid: int, body: CategoryPatch, user=Depends(current_user), conn=Depends(db)):
+def edit_category(cid: PathId, body: CategoryPatch, user=Depends(current_user), conn=Depends(db)):
     if not conn.execute("SELECT 1 FROM categories WHERE id=?", (cid,)).fetchone():
         raise HTTPException(404, "No such category")
     f = body.model_dump(exclude_unset=True)
@@ -1926,7 +2184,7 @@ class BillIn(BaseModel):
     amount_cents: StrictInt = Field(ge=0, lt=10**10)
     frequency: Literal["monthly", "quarterly", "yearly"]
     renews: str = Field("", max_length=40)
-    category_id: int | None = None
+    category_id: StrictId | None = None
     notes: str = Field("", max_length=500)
     active: bool = True
     due_day: int | None = Field(None, ge=1, le=31)
@@ -1969,7 +2227,7 @@ def add_bill(body: BillIn, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.put("/api/bills/{bid}")
-def edit_bill(bid: int, body: BillIn, user=Depends(current_user), conn=Depends(db)):
+def edit_bill(bid: PathId, body: BillIn, user=Depends(current_user), conn=Depends(db)):
     _exists(conn, "bills", bid, "bill")
     _bill_category(conn, body.category_id)
     with core.tx(conn):
@@ -1983,7 +2241,7 @@ def edit_bill(bid: int, body: BillIn, user=Depends(current_user), conn=Depends(d
 
 
 @app.delete("/api/bills/{bid}")
-def delete_bill(bid: int, user=Depends(current_user), conn=Depends(db)):
+def delete_bill(bid: PathId, user=Depends(current_user), conn=Depends(db)):
     _exists(conn, "bills", bid, "bill")
     with core.tx(conn):
         conn.execute("DELETE FROM bills WHERE id=?", (bid,))
@@ -1992,7 +2250,7 @@ def delete_bill(bid: int, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.get("/api/bills/due")
-def bills_due(ym: str, user=Depends(current_user), conn=Depends(db)):
+def bills_due(ym: MonthQuery, user=Depends(current_user), conn=Depends(db)):
     return core.bills_due(conn, core.valid_ym(ym))
 
 
@@ -2000,11 +2258,11 @@ class BillLog(BaseModel):
     ym: str = Field(max_length=7)
     amount_cents: StrictInt = Field(gt=0, lt=10**10)
     date: str | None = Field(None, max_length=10)
-    category_id: int | None = None
+    category_id: StrictId | None = None
 
 
 @app.post("/api/bills/{bid}/log")
-def log_bill(bid: int, body: BillLog, request: Request, user=Depends(current_user), conn=Depends(db)):
+def log_bill(bid: PathId, body: BillLog, request: Request, user=Depends(current_user), conn=Depends(db)):
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
@@ -2019,7 +2277,7 @@ class BillSkip(BaseModel):
 
 
 @app.post("/api/bills/{bid}/skip")
-def skip_bill(bid: int, body: BillSkip, user=Depends(current_user), conn=Depends(db)):
+def skip_bill(bid: PathId, body: BillSkip, user=Depends(current_user), conn=Depends(db)):
     ym = core.valid_ym(body.ym)
     with core.tx(conn):
         core.require_open(conn, ym)
@@ -2052,7 +2310,7 @@ def add_income(body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.put("/api/income/{iid}")
-def edit_income(iid: int, body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
+def edit_income(iid: PathId, body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
     _exists(conn, "income", iid, "income")
     with core.tx(conn):
         conn.execute("UPDATE income SET name=?, amount_cents=?, active=? WHERE id=?",
@@ -2061,7 +2319,7 @@ def edit_income(iid: int, body: IncomeIn, user=Depends(current_user), conn=Depen
 
 
 @app.delete("/api/income/{iid}")
-def delete_income(iid: int, user=Depends(current_user), conn=Depends(db)):
+def delete_income(iid: PathId, user=Depends(current_user), conn=Depends(db)):
     _exists(conn, "income", iid, "income")
     with core.tx(conn):
         conn.execute("DELETE FROM income WHERE id=?", (iid,))
@@ -2120,7 +2378,7 @@ def add_tag(body: TagIn, user=Depends(current_user), conn=Depends(db)):
 
 
 @app.put("/api/tags/{tid}")
-def edit_tag(tid: int, body: TagIn, user=Depends(current_user), conn=Depends(db)):
+def edit_tag(tid: PathId, body: TagIn, user=Depends(current_user), conn=Depends(db)):
     if not conn.execute("SELECT 1 FROM tags WHERE id=?", (tid,)).fetchone():
         raise HTTPException(404, "No such tracker")
     body.name = _tag_name(conn, body.name, tid)
@@ -2131,7 +2389,7 @@ def edit_tag(tid: int, body: TagIn, user=Depends(current_user), conn=Depends(db)
 
 
 @app.delete("/api/tags/{tid}")
-def delete_tag(tid: int, user=Depends(current_user), conn=Depends(db)):
+def delete_tag(tid: PathId, user=Depends(current_user), conn=Depends(db)):
     """Delete a tracker. Envelope entries just lose the tag; tracking-only records that
     belong to no other tracker are deleted too (they'd count toward nothing otherwise).
     Records have no month, so closed months never block this."""
@@ -2157,7 +2415,7 @@ MAX_CATEGORY_TAGS = 40
 class CategoryTagIn(BaseModel):
     name: str = Field(max_length=40)
     icon: Literal[CATEGORY_TAG_ICONS] = "letter"
-    category_ids: list[StrictInt] = Field(default_factory=list, max_length=500)
+    category_ids: list[StrictId] = Field(default_factory=list, max_length=500)
 
 
 def _category_tag_check(conn, body: CategoryTagIn, tid: int | None = None) -> tuple[str, list[int]]:
@@ -2188,7 +2446,7 @@ def add_category_tag(body: CategoryTagIn, user=Depends(current_user), conn=Depen
 
 
 @app.put("/api/category-tags/{tid}")
-def edit_category_tag(tid: int, body: CategoryTagIn, user=Depends(current_user), conn=Depends(db)):
+def edit_category_tag(tid: PathId, body: CategoryTagIn, user=Depends(current_user), conn=Depends(db)):
     if not conn.execute("SELECT 1 FROM category_tags WHERE id=?", (tid,)).fetchone():
         raise HTTPException(404, "That tag was deleted. Reload to see the current ones.")
     name, ids = _category_tag_check(conn, body, tid)
@@ -2200,7 +2458,7 @@ def edit_category_tag(tid: int, body: CategoryTagIn, user=Depends(current_user),
 
 
 @app.delete("/api/category-tags/{tid}")
-def delete_category_tag(tid: int, user=Depends(current_user), conn=Depends(db)):
+def delete_category_tag(tid: PathId, user=Depends(current_user), conn=Depends(db)):
     """Only the tag goes; its categories and their money are untouched."""
     with core.tx(conn):
         if not conn.execute("DELETE FROM category_tags WHERE id=?", (tid,)).rowcount:
@@ -2224,22 +2482,66 @@ def _csv_response(rows, name):
                     r["kind"], _cell(r["notes"]), r["intent"] or "", "yes" if r["reimbursed"] else "", _cell(r["entered_by_name"]),
                     ("to" if r["kind"] == "spend" else "from" if r["kind"] == "add" else "") if r["fund"] else ""])
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                             headers={"Content-Disposition": _attachment(name)})
+
+
+def _attachment(name: str) -> str:
+    """A Content-Disposition value for any file name (SEC-005). HTTP headers are latin-1, so a
+    name like "家 tax.csv" used to raise UnicodeEncodeError (a 500). RFC 6266 section 4.3 says to
+    send both: `filename=` with a plain ASCII stand-in for old clients, then `filename*=` in the
+    RFC 8187 form (UTF-8, percent-encoded; RFC 8187 replaced RFC 5987), which every current
+    browser prefers. Starlette's FileResponse does the same."""
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    # NFKD splits "é" into "e" + an accent, so French and German names keep their letters.
+    folded = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii")
+    folded = re.sub(r"[^A-Za-z0-9_-]+", "-", folded).strip("-") or "export"
+    fallback = f"{folded}.{ext}" if ext else folded
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+_YEAR_RE = re.compile(r"\d{4}", re.ASCII)
+
+
+def _file_stem(name: str) -> str:
+    """A tracker name as a file name: letters, digits and emoji in any script; no dots, slashes,
+    quotes, control or zero-width characters, so "../../etc/passwd" is just "etcpasswd"."""
+    def kept(ch: str) -> bool:
+        # Mn/Mc/Me are the vowel signs and accents of Devanagari, Thai, Arabic and decomposed Latin;
+        # dropping them changes the word. U+FE0F picks the colour form of an emoji.
+        return (ch.isalnum() or ch in " -_\ufe0f"
+                or unicodedata.category(ch) in ("So", "Mn", "Mc", "Me"))
+
+    out = []
+    for i, ch in enumerate(name):
+        if kept(ch):
+            out.append(ch)
+        elif ch == "\u200d" and 0 < i < len(name) - 1 and all(kept(c) and not c.isspace() for c in (name[i - 1], name[i + 1])):
+            # Zero-width joiner holds a family or profession emoji together. It stays only between
+            # two kept characters; anywhere else it is invisible noise. Other Cf (U+202E, U+200B) go.
+            out.append(ch)
+    stem = "-".join("".join(out).split())
+    # A name made only of marks (a lone U+0301) has nothing to sit them on, so it is no name at all.
+    if not any(c.isalnum() or unicodedata.category(c) == "So" for c in stem):
+        return "tracker"
+    return stem
 
 
 @app.get("/api/tags/{tid}/export.csv")
-def tag_csv(tid: int, year: str | None = None, user=Depends(current_user), conn=Depends(db)):
+def tag_csv(tid: PathId, year: Annotated[str | None, Query(max_length=4)] = None, user=Depends(current_user), conn=Depends(db)):
     tag = conn.execute("SELECT name FROM tags WHERE id=?", (tid,)).fetchone()
     if tag is None:
         raise HTTPException(404)
+    if year and not _YEAR_RE.fullmatch(year):
+        raise HTTPException(400, "Pick a year like 2026")
     sql = TX_SELECT + " WHERE t.id IN (SELECT transaction_id FROM transaction_tags WHERE tag_id=?)"
     args: list = [tid]
     if year:
         sql += " AND COALESCE(substr(t.date,1,4), substr(t.ym,1,4), CAST(t.year AS TEXT)) = ?"
         args.append(year)
     rows = conn.execute(sql + " ORDER BY COALESCE(t.date, t.ym)", args).fetchall()
-    safe = "".join(ch for ch in tag["name"] if ch.isalnum() or ch in " -_").strip().replace(" ", "-")
-    return _csv_response(rows, f"{safe}{'-' + year if year else ''}.csv")
+    return _csv_response(rows, f"{_file_stem(tag['name'])}{'-' + year if year else ''}.csv")
 
 
 @app.get("/api/export.csv")
@@ -2350,8 +2652,8 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
     days, linked_to = [], {}     # entry id -> the row it accounts for
     for i, r in enumerate(body.rows):
         try:
-            d = dt.date.fromisoformat(r.date)
-        except ValueError:
+            d = dt.date.fromisoformat(core.valid_date(r.date))   # 0001-01-01 minus 4 days would overflow
+        except core.BudgetError:
             days.append(None); out.append({"duplicate_of": None}); continue
         days.append(d)
         m = find(r.amount_cents, d - dt.timedelta(days=4), d + dt.timedelta(days=4), d)
@@ -2476,7 +2778,7 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
 class StatementGap(BaseModel):
     start: str = Field(max_length=10)
     end: str = Field(max_length=10)
-    matched_ids: list[int] = Field(default=[], max_length=5000)
+    matched_ids: list[StrictId] = Field(default=[], max_length=5000)
 
 
 @app.post("/api/import/unmatched")
@@ -2485,8 +2787,8 @@ def import_unmatched(body: StatementGap, user=Depends(current_user), conn=Depend
     statement's range, that no row of the statement matched. Typos and double entries show up
     here (so do cash and other cards, which the page says)."""
     try:
-        start, end = dt.date.fromisoformat(body.start), dt.date.fromisoformat(body.end)
-    except ValueError:
+        start, end = dt.date.fromisoformat(core.valid_date(body.start)), dt.date.fromisoformat(core.valid_date(body.end))
+    except core.BudgetError:
         raise core.BudgetError("Those statement dates aren't real dates")
     if end < start or (end - start).days > 400:
         raise core.BudgetError("A statement should cover a year or less")
@@ -2502,7 +2804,7 @@ def import_unmatched(body: StatementGap, user=Depends(current_user), conn=Depend
 
 
 class ImportCommitRow(ImportRow):
-    category_id: int
+    category_id: StrictId
     ym: str = Field(max_length=7)
 
 
@@ -2666,7 +2968,7 @@ def ai_key_create(body: AIKeyIn, request: Request, user=Depends(current_user), c
 
 
 @app.delete("/api/ai-keys/{kid}")
-def ai_key_revoke(kid: int, user=Depends(current_user), conn=Depends(acct)):
+def ai_key_revoke(kid: PathId, user=Depends(current_user), conn=Depends(acct)):
     if not conn.execute("DELETE FROM ai_keys WHERE id=? AND user_id=?", (kid, user["id"])).rowcount:
         raise HTTPException(404, "That key isn't there any more.")
     return {"ok": True}
@@ -2779,7 +3081,7 @@ def debug_start(body: DebugStart, user=Depends(current_user), conn=Depends(acct)
 
 
 @app.post("/api/debug/{sid}/events")
-def debug_events(sid: str, body: DebugEvents, request: Request, user=Depends(current_user), conn=Depends(acct)):
+def debug_events(sid: Annotated[str, PathParam(max_length=64)], body: DebugEvents, request: Request, user=Depends(current_user), conn=Depends(acct)):
     r = _own_session(conn, user, sid)
     if not _debug_row(r)["active"]:
         raise HTTPException(409, "Debug mode has ended.")
@@ -2788,7 +3090,8 @@ def debug_events(sid: str, body: DebugEvents, request: Request, user=Depends(cur
     now, out, notes = _utc(), [], 0
     for e in body.events:
         e = _scrub(e)
-        if e.get("k") not in DEBUG_KINDS or e["k"] in ("start", "stop"):
+        k = e.get("k")
+        if not isinstance(k, str) or k not in DEBUG_KINDS or k in ("start", "stop"):   # a list can't be hashed
             continue
         if e["k"] == "api" and str(e.get("p", "")).startswith(_PRIVATE_PATHS):
             e.pop("body", None)
@@ -2808,7 +3111,7 @@ def debug_events(sid: str, body: DebugEvents, request: Request, user=Depends(cur
 
 
 @app.post("/api/debug/{sid}/stop")
-def debug_stop(sid: str, user=Depends(current_user), conn=Depends(acct)):
+def debug_stop(sid: Annotated[str, PathParam(max_length=64)], user=Depends(current_user), conn=Depends(acct)):
     r = _own_session(conn, user, sid)
     if _debug_row(r)["active"]:
         now = _utc()
@@ -2818,7 +3121,7 @@ def debug_stop(sid: str, user=Depends(current_user), conn=Depends(acct)):
 
 
 @app.post("/api/debug/{sid}/extend")
-def debug_extend(sid: str, user=Depends(current_user), conn=Depends(acct)):
+def debug_extend(sid: Annotated[str, PathParam(max_length=64)], user=Depends(current_user), conn=Depends(acct)):
     r = _own_session(conn, user, sid)
     if not _debug_row(r)["active"]:
         raise HTTPException(409, "Debug mode has ended. Turn it on again to start a new session.")
@@ -2831,7 +3134,7 @@ def debug_extend(sid: str, user=Depends(current_user), conn=Depends(acct)):
 
 
 @app.delete("/api/debug/{sid}")
-def debug_delete(sid: str, user=Depends(current_user), conn=Depends(acct)):
+def debug_delete(sid: Annotated[str, PathParam(max_length=64)], user=Depends(current_user), conn=Depends(acct)):
     _own_session(conn, user, sid)
     conn.execute("DELETE FROM debug_sessions WHERE id=?", (sid,))
     (_debug_dir() / f"{sid}.jsonl").unlink(missing_ok=True)

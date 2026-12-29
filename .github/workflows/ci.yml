@@ -48,7 +48,7 @@ jobs:
           python-version: "3.13"
       - name: Check dependencies for known vulnerabilities
         run: |
-          pip install pip-audit
+          pip install pip-audit==2.10.1  # CI-only tool; listed in THIRD_PARTY.md
           pip-audit -r requirements.txt
 
   docker:
