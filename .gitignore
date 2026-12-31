@@ -18,3 +18,7 @@ private/
 # Demo household made by tools/demo.py
 demo-data/
 shots/
+
+# Coverage data (pytest --cov)
+.coverage
+.coverage.*

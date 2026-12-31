@@ -54,6 +54,17 @@ def test_fresh_valid_cookie_does_skip_the_throttle(client):
     assert _login_with_device(cookie).status_code == 200
 
 
+def test_non_ascii_device_cookie_is_an_unknown_device(client):
+    """A high byte in the Cookie header is data a client controls: it must read as an
+    unknown device, not raise a server error from the signature comparison."""
+    _flood()
+    issued = int(time.time()) - 60
+    c = TestClient(main.app)
+    r = c.post("/api/login", headers={**H, "cookie": f"budget_device=1.{issued}.ÿ".encode("latin-1")},
+               json=GOOD)
+    assert r.status_code == 429, (r.status_code, r.text[:200])
+
+
 def test_another_real_users_cookie_does_not_skip_the_throttle(client, tmp_path):
     acct = main._open_acct()
     hid = acct.execute("SELECT household_id FROM users WHERE id=1").fetchone()[0]
@@ -110,3 +121,16 @@ def test_hostile_usernames_never_log_in_or_crash(client, who, want):
     assert r.status_code == want, r.text
     assert "budget_session" not in client.cookies
     assert "Traceback" not in r.text and "sqlite" not in r.text.lower()
+
+
+@pytest.mark.parametrize("raw", [
+    b"budget_device=\xb2.1700000000.abc",  # 0xB2 latin-1 is '²': isdigit() but not decimal
+    b"budget_device=1.\xb3.abc",           # 0xB3 is '³'
+    b"budget_device=\xb9.1700000000.abc",  # 0xB9 is '¹'
+])
+def test_superscript_cookie_digits_are_an_unknown_device(raw):
+    """Starlette decodes cookie bytes as latin-1, and str.isdigit() is true for ¹²³ while
+    int() rejects them. A hostile cookie must read as an unknown device, never a 500."""
+    from starlette.requests import Request
+    req = Request({"type": "http", "headers": [(b"cookie", raw)]})
+    assert main._known_device(req, {"id": 1, "password_hash": "x"}) is None

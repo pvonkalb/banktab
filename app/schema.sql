@@ -226,3 +226,21 @@ CREATE TABLE IF NOT EXISTS prices (
     market_time  INTEGER,
     checked_at   REAL NOT NULL
 );
+
+-- Who changed what, newest last. Append-only: a trigger refuses edits, and the oldest rows are
+-- trimmed past ACTIVITY_KEEP (app/activity.py). No passwords, tokens or addresses here, only ids
+-- and plain words. category_id is not a foreign key: the log outlives a deleted category.
+CREATE TABLE IF NOT EXISTS activity_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    at          TEXT NOT NULL DEFAULT (datetime('now')),   -- UTC 'YYYY-MM-DD HH:MM:SS'
+    user_id     INTEGER,                                   -- NULL = done by the app itself
+    user_name   TEXT NOT NULL,                             -- display name at the time
+    action      TEXT NOT NULL,                             -- machine key, e.g. 'entry.add'
+    summary     TEXT NOT NULL,                             -- plain words, e.g. 'added $12.50 to Groceries'
+    category_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_activity_log_category ON activity_log(category_id, id);
+CREATE TRIGGER IF NOT EXISTS activity_log_append_only BEFORE UPDATE ON activity_log
+BEGIN
+    SELECT RAISE(ABORT, 'activity_log rows are append-only');
+END;

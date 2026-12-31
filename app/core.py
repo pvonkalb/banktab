@@ -7,9 +7,14 @@ functions so the rules live in one place.
 from __future__ import annotations
 
 import datetime as dt
+import logging
+import os
 import re
 import sqlite3
+import stat
 import uuid
+
+from . import clock
 from fractions import Fraction
 from pathlib import Path
 
@@ -17,6 +22,7 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 GROUPS = ["Needs", "Fun", "Investing - Long", "Investing - Short"]
 INTENTS = ("want", "need", "necessity", "impulse")
 PER_MONTH = {"monthly": Fraction(1), "quarterly": Fraction(1, 3), "yearly": Fraction(1, 12)}
+log = logging.getLogger("budget")
 
 
 class BudgetError(ValueError):
@@ -24,6 +30,64 @@ class BudgetError(ValueError):
 
 
 # ---------------------------------------------------------------- connection
+
+def private_files(data_dir: Path) -> None:
+    """Make the data folder private (decision 0032): umask 077 so new files start private,
+    then tighten what's already on disk to 0700 for folders and 0600 for regular files.
+    Both are needed: the umask covers new files only, and the walk fixes existing installs.
+    Symlinks are skipped, so a link planted in the folder can't make us chmod something
+    outside it. Errors only log a warning: a bind mount owned by another user must not stop
+    the app. Does nothing on Windows, where chmod can only set read-only."""
+    if os.name == "nt":
+        return
+    os.umask(0o077)
+    root = Path(data_dir)
+    errors: list[tuple[str, OSError]] = []
+    try:
+        st = os.stat(root)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        return
+
+    def tighten(path: Path, current: int, target: int, rel: str) -> None:
+        if not current & 0o077:
+            return                      # already private: don't touch it
+        try:
+            os.chmod(path, target)
+        except OSError as e:
+            errors.append((rel, e))
+
+    tighten(root, stat.S_IMODE(st.st_mode), 0o700, ".")
+
+    def walk_error(e: OSError) -> None:
+        errors.append((os.path.relpath(e.filename or str(root), root), e))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=walk_error, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        base = Path(dirpath)
+        entries = [(name, True) for name in dirnames] + [(name, False) for name in filenames]
+        for name, is_dir in entries:
+            path = base / name
+            rel = str(path.relative_to(root))
+            try:
+                st = os.lstat(path)
+            except OSError as e:
+                errors.append((rel, e))
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue                # never follow a link out of the folder
+            if is_dir and stat.S_ISDIR(st.st_mode):
+                tighten(path, stat.S_IMODE(st.st_mode), 0o700, rel)
+            elif not is_dir and stat.S_ISREG(st.st_mode):
+                tighten(path, stat.S_IMODE(st.st_mode), 0o600, rel)
+
+    for rel, e in errors[:5]:
+        log.warning("Couldn't tighten permissions on %s: %s", rel, e)
+    if len(errors) > 5:
+        log.warning("...and %d more", len(errors) - 5)
+
 
 def connect(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
@@ -137,15 +201,21 @@ def bill_due_date(bill, ym: str) -> str:
     return f"{ym}-{day:02d}"
 
 
-def bills_due(conn, ym: str) -> dict:
+def bills_due(conn, ym: str, visible: set[int] | None = None) -> dict:
     """Active bills due in `ym`, each with whether it was logged (or skipped) this month,
-    plus active quarterly/yearly bills that still need a due month."""
+    plus active quarterly/yearly bills that still need a due month. `visible` is the category
+    scope from roles.visible_categories (None = all); a scoped person sees only bills in their
+    categories, and only their own categories' logged entries count."""
+    from . import scope
     due, unknown = [], []
+    cond, extra = scope.condition("t.category_id", visible)
     logged = {r["bill_id"]: dict(r) for r in conn.execute(
-        "SELECT bill_id, id AS tx_id, amount_cents AS logged_cents FROM transactions WHERE ym=? AND bill_id IS NOT NULL", (ym,))}
+        "SELECT bill_id, id AS tx_id, amount_cents AS logged_cents FROM transactions t "
+        f"WHERE ym=? AND bill_id IS NOT NULL AND {cond}", (ym, *extra))}
     skipped = {r[0] for r in conn.execute("SELECT bill_id FROM bill_skips WHERE ym=?", (ym,))}
-    for b in conn.execute("""SELECT b.*, c.name AS category FROM bills b LEFT JOIN categories c ON c.id = b.category_id
-                             WHERE b.active=1 ORDER BY COALESCE(b.due_day, 99), b.name""").fetchall():
+    bcond, bextra = scope.condition("b.category_id", visible)
+    for b in conn.execute(f"""SELECT b.*, c.name AS category FROM bills b LEFT JOIN categories c ON c.id = b.category_id
+                             WHERE b.active=1 AND {bcond} ORDER BY COALESCE(b.due_day, 99), b.name""", bextra).fetchall():
         is_due = bill_due_in(b, ym)
         if is_due is None:
             unknown.append({"id": b["id"], "name": b["name"], "frequency": b["frequency"]})
@@ -161,11 +231,18 @@ def bills_due(conn, ym: str) -> dict:
 
 
 def log_bill(conn, bill_id: int, *, ym: str, amount_cents: int, date: str | None = None,
-             category_id: int | None = None, user_id: int | None = None) -> int:
+             category_id: int | None = None, user_id: int | None = None,
+             visible: set[int] | None = None) -> int:
+    """Log a bill as paid this month. `visible` is the category scope (None = all): a logged
+    entry in a hidden category is not `logged` in bills_due for a scoped caller, so the duplicate
+    check uses the same scope, keeping the due list and this endpoint in agreement."""
+    from . import scope
     b = conn.execute("SELECT * FROM bills WHERE id=?", (bill_id,)).fetchone()
     if b is None:
         raise BudgetError("That bill no longer exists")
-    if conn.execute("SELECT 1 FROM transactions WHERE ym=? AND bill_id=?", (ym, bill_id)).fetchone():
+    cond, extra = scope.condition("category_id", visible)
+    if conn.execute(f"SELECT 1 FROM transactions WHERE ym=? AND bill_id=? AND {cond}",
+                    (ym, bill_id, *extra)).fetchone():
         raise BudgetError(f"{b['name']} is already logged for this month")
     cat = category_id or b["category_id"]
     if not cat:
@@ -320,7 +397,7 @@ def ensure_months(conn, upto: str | None = None) -> None:
 
     New months copy each active category's current default budget.
     """
-    upto = upto or ym_of(dt.date.today())
+    upto = upto or ym_of(clock.household_today(None))
     last = conn.execute("SELECT max(ym) FROM months").fetchone()[0]
     if last is None:
         todo = [upto]
@@ -370,7 +447,7 @@ def open_months(conn) -> list[str]:
     return [r[0] for r in conn.execute("SELECT ym FROM months WHERE status='open' ORDER BY ym")]
 
 
-def close_month(conn, ym: str, user_id: int | None) -> None:
+def close_month(conn, ym: str, user_id: int | None, today: dt.date | None = None) -> None:
     if month_status(conn, ym) == "closed":
         raise BudgetError(f"{ym_name(ym)} is already closed")
     earlier = conn.execute(
@@ -378,7 +455,7 @@ def close_month(conn, ym: str, user_id: int | None) -> None:
     ).fetchone()[0]
     if earlier:
         raise BudgetError(f"Close {ym_name(earlier)} first. Months close in order, oldest first.")
-    current = ym_of(dt.date.today())
+    current = ym_of(today or clock.household_today(None))
     if ym > current:
         raise BudgetError(f"{ym_name(ym)} hasn't started yet, so it can't be closed.")
     conn.execute(
@@ -460,7 +537,7 @@ def refresh_bill_budgets(conn, force: bool = False) -> None:
 
 def month_pace(ym: str, today: dt.date | None = None) -> float:
     """How far through `ym` we are: 0.0 before it starts, 1.0 once it's over."""
-    today = today or dt.date.today()
+    today = today or clock.household_today(None)
     current = ym_of(today)
     if ym < current:
         return 1.0
@@ -512,7 +589,7 @@ def category_status(*, track: str, available: int, spent: int, left: int, balanc
     return "on"
 
 
-def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
+def month_summary(conn, ym: str, today: dt.date | None = None, visible: set[int] | None = None) -> dict:
     """Per-category budget / spent / left for `ym`, plus each envelope's running balance
     (the sheet's 'The Bank') as of the end of `ym`.
 
@@ -522,8 +599,10 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
     prev_spent is the same category's purchases the month before (None if it wasn't in that month),
     for the "last month" marker on the Month bars. Display only: it doesn't feed any total.
     """
+    from . import scope
+    ccond = scope.literal("c.id", visible)
     rows = conn.execute(
-        """
+        f"""
         WITH per AS (
             SELECT mb.ym, mb.category_id, mb.amount_cents AS budget,
                    COALESCE(sum(CASE WHEN t.kind = 'spend' THEN t.amount_cents END), 0) AS spent,
@@ -547,6 +626,7 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
         FROM categories c
         LEFT JOIN per cur ON cur.category_id = c.id AND cur.ym = :ym
         LEFT JOIN per prv ON prv.category_id = c.id AND prv.ym = :prev
+        WHERE {ccond}
         ORDER BY c.archived, c.sort, c.name
         """,
         {"ym": ym, "prev": add_months(ym, -1)},
@@ -554,7 +634,7 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
     pace = month_pace(ym, today)
     # Categories whose bills due this month are all logged or skipped.
     per_cat: dict[int, list[bool]] = {}
-    for b in bills_due(conn, ym)["due"]:
+    for b in bills_due(conn, ym, visible)["due"]:
         if b["category_id"]:
             per_cat.setdefault(b["category_id"], []).append(bool(b["logged"] or b["skipped"]))
     bills_done = {cid for cid, done in per_cat.items() if all(done)}
@@ -573,7 +653,11 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
         if d["archived"] and not d["in_month"] and d["balance"] == 0:
             continue
         cats.append(d)
-    income = conn.execute("SELECT COALESCE(sum(amount_cents),0) FROM income WHERE active=1").fetchone()[0]
+    # One statement for both: /api/state has a statement budget (tests/test_perf_r15.py).
+    econd, eextra = scope.condition("category_id", visible)
+    income, has_entries = conn.execute(
+        f"SELECT COALESCE(sum(amount_cents),0), EXISTS(SELECT 1 FROM transactions WHERE {econd}) FROM income WHERE active=1",
+        eextra).fetchone()
     total_budget = sum(c["budget"] for c in cats)
     return {
         "ym": ym,
@@ -588,19 +672,25 @@ def month_summary(conn, ym: str, today: dt.date | None = None) -> dict:
         "pace": pace,
         "bank_total": sum(c["balance"] for c in cats),
         "unassigned": income - total_budget,
+        # Any entry in any month. The Bank opens its help card only for a household with none yet.
+        "has_entries": has_entries == 1,
     }
 
 
-def bank_history(conn) -> list[tuple[str, int]]:
+def bank_history(conn, visible: set[int] | None = None) -> list[tuple[str, int]]:
     """Total of every envelope's bank at the end of each month: [(ym, cents), ...], oldest first.
-    Same basis as month_summary's bank_total (budget minus every entry, month by month)."""
+    Same basis as month_summary's bank_total (budget minus every entry, month by month).
+    `visible` limits it to the categories a scoped person may see."""
+    from . import scope
+    cond, params = scope.condition("mb.category_id", visible)
     rows = conn.execute(
-        """WITH per AS (
+        f"""WITH per AS (
                SELECT mb.ym, mb.amount_cents - COALESCE(sum(t.amount_cents), 0) AS d
                FROM month_budgets mb
                LEFT JOIN transactions t ON t.ym = mb.ym AND t.category_id = mb.category_id
+               WHERE {cond}
                GROUP BY mb.ym, mb.category_id)
-           SELECT ym, sum(d) FROM per GROUP BY ym ORDER BY ym""").fetchall()
+           SELECT ym, sum(d) FROM per GROUP BY ym ORDER BY ym""", params).fetchall()
     out, running = [], 0
     for ym, d in rows:
         running += d
@@ -730,7 +820,7 @@ def add_split_move(conn, *, ym: str, to_id: int, sources: list[tuple[int, int]],
 def add_record(conn, *, amount_cents: int, description: str = "", notes: str = "",
                date: str | None = None, tag_ids: list[int] | None = None,
                reimbursed: bool = False, user_id: int | None = None, source: str = "app",
-               year: int | None = None) -> int:
+               year: int | None = None, today: dt.date | None = None) -> int:
     """A tracking-only record (not part of any envelope), e.g. trip costs paid with points."""
     if amount_cents == 0:
         raise BudgetError("Amount can't be zero")
@@ -738,7 +828,7 @@ def add_record(conn, *, amount_cents: int, description: str = "", notes: str = "
         raise BudgetError("Pick at least one tracker. A tracking-only record counts toward its trackers, so without one it would count toward nothing")
     date = _clean_date(date)
     if not date and year is None and source == "app":
-        year = dt.date.today().year
+        year = (today or clock.household_today(None)).year
     cur = conn.execute(
         """INSERT INTO transactions(ym, category_id, amount_cents, kind, description, notes, date,
                                     reimbursed, entered_by, source, year)
@@ -860,14 +950,17 @@ SHOP_WHERE = """t.kind = 'spend' AND t.ym BETWEEN ? AND ? AND t.fund = 0
     AND t.category_id IN (SELECT id FROM categories WHERE NOT is_investment AND track != 'bill' AND name != 'Uncategorized')"""
 
 
-def top_places(conn, start: str, end: str, limit: int = 500) -> dict:
+def top_places(conn, start: str, end: str, limit: int = 500, visible: set[int] | None = None) -> dict:
     """Reports → Top places: shopping (SHOP_WHERE) in months start..end grouped by description (case and spaces
     ignored), with how many, how much, the middle amount, and the category used most (with how many went there).
-    Entries with no description can't be grouped; they're totalled as `unnamed`."""
+    Entries with no description can't be grouped; they're totalled as `unnamed`. `visible` limits it to
+    the categories a scoped person may see."""
+    from . import scope
+    cond, cparams = scope.condition("t.category_id", visible)
     rows = conn.execute(
         f"""WITH base AS (
                 SELECT lower(trim(t.description)) AS k, trim(t.description) AS d, t.category_id, t.amount_cents AS amt,
-                       t.ym, t.sort, t.id FROM transactions t WHERE {SHOP_WHERE} AND trim(t.description) != ''),
+                       t.ym, t.sort, t.id FROM transactions t WHERE {SHOP_WHERE} AND {cond} AND trim(t.description) != ''),
             agg AS (SELECT k, count(*) AS n, sum(amt) AS spent FROM base GROUP BY k),
             name AS (SELECT k, d, row_number() OVER (PARTITION BY k ORDER BY ym DESC, sort DESC, id DESC) AS rn FROM base),
             cat AS (SELECT k, category_id, count(*) AS cn,
@@ -881,33 +974,36 @@ def top_places(conn, start: str, end: str, limit: int = 500) -> dict:
                    ct.category_id, ct.cn AS category_n
             FROM agg a JOIN name nm ON nm.k = a.k AND nm.rn = 1 JOIN cat ct ON ct.k = a.k AND ct.urn = 1
             JOIN med m ON m.k = a.k
-            ORDER BY a.spent DESC, a.n DESC, nm.d LIMIT ?""", (start, end, limit)).fetchall()
+            ORDER BY a.spent DESC, a.n DESC, nm.d LIMIT ?""", (start, end, *cparams, limit)).fetchall()
     tot = conn.execute(f"""SELECT count(*) AS n, COALESCE(sum(t.amount_cents), 0) AS spent,
                                   COALESCE(sum(CASE WHEN trim(t.description) = '' THEN t.amount_cents END), 0) AS unnamed,
                                   count(CASE WHEN trim(t.description) = '' THEN 1 END) AS unnamed_n
-                           FROM transactions t WHERE {SHOP_WHERE}""", (start, end)).fetchone()
+                           FROM transactions t WHERE {SHOP_WHERE} AND {cond}""", (start, end, *cparams)).fetchone()
     return {"places": [dict(r) for r in rows], "total_cents": tot["spent"], "n": tot["n"],
             "unnamed_cents": tot["unnamed"], "unnamed_n": tot["unnamed_n"]}
 
 
-def report_rows(conn, start: str, end: str) -> list[dict]:
+def report_rows(conn, start: str, end: str, visible: set[int] | None = None) -> list[dict]:
     """Per month and category, months start..end: the month's budget, purchases ('spend'), money added
     ('add', positive = in), money moved ('move', positive = in), and the part of spent that went to the
-    emergency fund. The numbers behind Reports, Budget check and the AI connector."""
+    emergency fund. The numbers behind Reports, Budget check and the AI connector. `visible` limits it
+    to the categories a scoped person may see."""
+    from . import scope
+    cond, cparams = scope.condition("category_id", visible)
     rows = conn.execute(
-        """SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added,
+        f"""SELECT ym, category_id, sum(budget) AS budget, sum(spent) AS spent, sum(added) AS added,
                   sum(moved) AS moved, sum(to_fund) AS to_fund FROM (
              SELECT ym, category_id, amount_cents AS budget, 0 AS spent, 0 AS added, 0 AS moved, 0 AS to_fund
-               FROM month_budgets WHERE ym BETWEEN ?1 AND ?2
+               FROM month_budgets WHERE ym BETWEEN ? AND ? AND {cond}
              UNION ALL
              SELECT ym, category_id, 0,
                     sum(CASE WHEN kind='spend' THEN amount_cents ELSE 0 END),
                     -sum(CASE WHEN kind='add' THEN amount_cents ELSE 0 END),
                     -sum(CASE WHEN kind='move' THEN amount_cents ELSE 0 END),
                     sum(CASE WHEN kind='spend' AND fund=1 THEN amount_cents ELSE 0 END)
-               FROM transactions WHERE ym BETWEEN ?1 AND ?2 AND kind IN ('spend','add','move')
+               FROM transactions WHERE ym BETWEEN ? AND ? AND kind IN ('spend','add','move') AND {cond}
                GROUP BY ym, category_id)
-           GROUP BY ym, category_id ORDER BY ym""", (start, end)).fetchall()
+           GROUP BY ym, category_id ORDER BY ym""", (start, end, *cparams, start, end, *cparams)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -931,24 +1027,26 @@ def budget_check_range(conn, months: int, today: dt.date | None = None, include_
     have = [r[0] for r in conn.execute("SELECT ym FROM months ORDER BY ym")]
     if not have:
         return None
-    this = ym_of(today or dt.date.today())
+    this = ym_of(today or clock.household_today(None))
     last = end or (this if include_current else add_months(this, -1))
     last = min(last, have[-1])
     start = max(add_months(last, -(months - 1)), have[0])
     return (start, last) if start <= last else None
 
 
-def budget_vs_actual(conn, start: str, end: str) -> list[dict]:
+def budget_vs_actual(conn, start: str, end: str, visible: set[int] | None = None) -> list[dict]:
     """Each category's budget against what it really spent, month by month, for start..end (cents).
     A month counts for a category when it had a budget or spending then. The suggestion ("typical
     month") is the average spent rounded up to the next $5, offered only for spending and bill
     categories that were off by at least $10 on average and either by 10% or the same way in at least
     3 of every 4 months (always the same way in most months), over at least 3 months; it's compared with the category's current monthly budget (what Settings would change)."""
+    from . import scope
+    ccond, cparams = scope.condition("id", visible)
     cats = {r["id"]: dict(r) for r in conn.execute(
-        """SELECT id, name, grp, sort, archived, track, is_investment, budget_from_bills, default_budget_cents
-           FROM categories""")}
+        f"""SELECT id, name, grp, sort, archived, track, is_investment, budget_from_bills, default_budget_cents
+           FROM categories WHERE {ccond}""", cparams)}
     per: dict[int, list[dict]] = {}
-    for r in report_rows(conn, start, end):
+    for r in report_rows(conn, start, end, visible):
         c = cats.get(r["category_id"])
         if c is None or c["name"] == UNCATEGORIZED or not (r["budget"] or r["spent"]):
             continue

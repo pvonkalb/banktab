@@ -110,7 +110,7 @@ def test_endpoint_matches_reports(client):
     assert client.get("/api/budget-check?months=abc").status_code == 422
     assert TestClient(main.app).get("/api/budget-check").status_code == 401
     # the AI tool says the same
-    key = client.post("/api/ai-keys", headers=H, json={"name": "t"}).json()["key"]
+    key = client.post("/api/ai-keys", headers=H, json={"name": "t", "password": "correct horse battery"}).json()["key"]
     r = TestClient(main.app).post("/mcp", headers={"Authorization": f"Bearer {key}"}, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "budget_vs_actual", "arguments": {"months": 12}}}).json()
     t = next(c for c in r["result"]["structuredContent"]["categories"] if c["name"] == "Food/Drink")

@@ -42,7 +42,7 @@ def ym_now(api):
 @pytest.mark.parametrize("name", WEIRD)
 def test_tracker_export_downloads_for_any_name(api, name):
     tid = api.post("/api/tags", headers=H, json={"name": name, "kind": "tax"}).json()["id"]
-    r = api.get(f"/api/tags/{tid}/export.csv")
+    r = api.post(f"/api/tags/{tid}/export.csv", headers=H, json={"password": "correct horse battery"})
     assert r.status_code == 200 and r.text.startswith("date,month,category")
     cd = r.headers["content-disposition"]
     cd.encode("latin-1")                                       # what failed before (a 500)
@@ -56,7 +56,7 @@ def test_tracker_export_downloads_for_any_name(api, name):
 
 def test_export_filename_keeps_the_script_and_folds_accents(api):
     tid = api.post("/api/tags", headers=H, json={"name": "家 tax", "kind": "tax"}).json()["id"]
-    cd = api.get(f"/api/tags/{tid}/export.csv?year=2026").headers["content-disposition"]
+    cd = api.post(f"/api/tags/{tid}/export.csv", headers=H, json={"password": "correct horse battery", "year": "2026"}).headers["content-disposition"]
     assert 'filename="tax-2026.csv"' in cd and unquote(cd.split("''")[1]) == "家-tax-2026.csv"
     assert main._attachment("Café Zürich.csv").startswith('attachment; filename="Cafe-Zurich.csv"')
     assert main._attachment("家.csv").startswith('attachment; filename="export.csv"')   # nothing ASCII left
@@ -65,7 +65,7 @@ def test_export_filename_keeps_the_script_and_folds_accents(api):
 @pytest.mark.parametrize("year", ["../../etc/passwd", "' OR 1=1--", "２０２６", "٢٠٢٦", "26", "20266"])
 def test_export_year_must_be_four_ascii_digits(api, year):
     tid = api.post("/api/tags", headers=H, json={"name": "Tax", "kind": "tax"}).json()["id"]
-    assert api.get(f"/api/tags/{tid}/export.csv", params={"year": year}).status_code in (400, 422)
+    assert api.post(f"/api/tags/{tid}/export.csv", headers=H, json={"password": "correct horse battery", "year": year}).status_code in (400, 422)
 
 
 # ---------------------------------------------------------------- SEC-007 huge ids
@@ -368,7 +368,7 @@ def test_demo_household_still_loads_under_the_new_rules(tmp_path, monkeypatch):
         assert c.get("/api/transactions", params={"ym": ym}).status_code == 200
         assert c.get("/api/bills/due", params={"ym": ym}).status_code == 200
     for t in c.get("/api/tags").json():
-        r = c.get(f"/api/tags/{t['id']}/export.csv")
+        r = c.post(f"/api/tags/{t['id']}/export.csv", headers=H, json={"password": pw})
         assert r.status_code == 200 and r.text.count("\n") >= 1
     tx = conn.execute("SELECT id FROM transactions ORDER BY id DESC LIMIT 1").fetchone()[0]
     assert c.get(f"/api/entries/{tx}").status_code == 200

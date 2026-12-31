@@ -13,11 +13,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import core  # noqa: E402
 from app.accounts import backup_all  # noqa: E402
 from app.main import DATA_DIR  # noqa: E402
 
 
 def main() -> None:
+    core.private_files(DATA_DIR)
     ap = argparse.ArgumentParser()
     ap.add_argument("dest", nargs="?", type=Path, default=DATA_DIR / "backups")
     ap.add_argument("--keep", type=int, default=30)

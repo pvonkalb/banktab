@@ -303,6 +303,26 @@ main { flex: 1; min-width: 0; padding: 0 16px calc(90px + env(safe-area-inset-bo
 .section-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 22px 4px 8px; }
 .section-h h2 { font-size: 16px; margin: 0; }
 .empty { padding: 22px; text-align: center; color: var(--ink-3); }
+/* An empty screen: why it's empty, then one step that fills it. Left-aligned like the Net worth card,
+   and the text can break anywhere so a long search word never pushes the card wider than a 320 px phone. */
+.empty-state { max-width: 640px; }
+.empty-state h2 { font-size: 18px; margin: 0 0 6px; }
+.empty-state p { margin: 0 0 14px; max-width: 60ch; overflow-wrap: anywhere; }
+
+/* Activity log (Settings → Household): plain stacked rows, newest first, on every screen width. */
+.act-card { max-width: 620px; margin-top: 22px; }
+.act-intro { margin: 0 0 10px; max-width: 65ch; overflow-wrap: anywhere; }
+.act-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.act-card .act-list:focus-visible, .act-card .act-load:focus-visible, .act-card .act-empty:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.act-card .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.act-row { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; gap: 3px; }
+.act-row:last-child { border-bottom: 0; }
+.act-sum { overflow-wrap: anywhere; }
+.act-meta { overflow-wrap: anywhere; }
+.act-who { font-weight: 600; }
+.act-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.act-empty { margin: 4px 0; }
+.act-err { margin-top: 12px; }
 
 /* ---------- forms */
 .form { display: grid; gap: 14px; }
@@ -702,10 +722,18 @@ a.cover:hover { text-decoration: underline; }
 .stat-help { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
 /* How Banktab works */
 .intro { margin-bottom: 12px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
-.intro-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+/* The help card is a <details>: one line when closed, so the Bank's tiles stay above the fold on a phone. */
+/* Text flow, not flex: the title wraps under itself and the arrow hangs in the left padding, so the arrow never
+   sits alone on a line at 320 px. "7 short steps" stays in one piece and moves to the next line only when it must. */
+details.intro > summary { cursor: pointer; display: block; position: relative; padding-left: 18px; min-height: 24px; list-style: none; }
+details.intro > summary .small { font-weight: 400; margin-left: 8px; white-space: nowrap; display: inline-block; }
+/* The arrow is decoration: the "/ ''" alt text keeps it out of the summary's accessible name. */
+details.intro > summary::before { content: "\25B8"; content: "\25B8" / ""; color: var(--accent); position: absolute; left: 0; }
+details.intro[open] > summary::before { content: "\25BE"; content: "\25BE" / ""; }
+details.intro > summary::-webkit-details-marker { display: none; }
+details.intro > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
 .intro-list { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; color: var(--ink-2); }
 .intro-list b { color: var(--ink); }
-.intro-again { font-size: 12px; margin: 0 0 8px; }
 .stats { align-items: start; }
 /* Settings → Categories: Income − Budgets = Left to assign */
 .assign-eq { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 14px; }
@@ -926,6 +954,7 @@ tr.add-row td.e-cat .input { min-width: 130px; }
 }
 .seg.sort-phone { display: none; }
 @media (max-width: 639px) { .seg.sort-phone { display: inline-flex; } }
+.seg.sort-phone[hidden] { display: none; }   /* an empty month has nothing to sort */
 .add-block { padding: 10px 12px; margin-bottom: 8px; background: var(--surface-2); }
 .add-form { display: grid; gap: 6px; }
 .add-form .input { font-size: 16px; width: 100%; }
@@ -979,6 +1008,32 @@ table.fund-grp td:first-child { white-space: normal; }
   table.fund-grp .g { margin-right: 3px; }
   /* "MONTHLY" in spaced capitals is the widest thing in its column; plain "Monthly" gives a $2M row its 7px back. */
   table.t.fund-grp thead th { text-transform: none; letter-spacing: 0; font-size: 12px; }
+}
+/* Fund figures on phones: an amount is one number, so it never breaks across lines. Three figure columns can't fit beside each
+   other on a phone, so below 480px each scenario and each group becomes a short list: the name and the monthly
+   figure on top, then "3 months", "6 months" and "Covers", each with its figure on the right. One right-hand
+   column also lines the digits up for comparing. 481px and wider is unchanged: the table stays, and a $2M group's
+   figures may still wrap at a comma there to fit. */
+@media (max-width: 480px) {
+  .fund-amt, .wrap-amt.fund-amt { white-space: nowrap; }
+  table.fund-scen tr, table.fund-grp tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px;
+    padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.fund-scen tr:last-child, table.fund-grp tbody tr:last-child { border-bottom: 0; }
+  table.fund-scen td, table.fund-grp td { padding: 0; border: 0; }
+  table.fund-scen td:first-child { grid-column: auto; }
+  table.fund-scen td:nth-child(n+3), table.fund-grp td:nth-child(4), table.fund-grp td:nth-child(5) {
+    grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    font-size: 13px; color: var(--ink-2); }
+  table.fund-scen td:nth-child(n+3)::before, table.fund-grp td:nth-child(4)::before, table.fund-grp td:nth-child(5)::before {
+    content: attr(data-l); display: inline; font-size: 12px; color: var(--ink-3); }
+  table.fund-grp { font-size: 14px; }
+  table.fund-grp thead { display: none; }
+  table.fund-grp td:first-child { font-weight: 600; }
+  table.fund-grp .g { margin-right: 6px; }
+  table.fund-grp td:nth-child(2) { text-align: right; font-weight: 600; white-space: normal; }
+  table.fund-grp td:nth-child(2)::after { content: "\200B/mo"; font-weight: 400; color: var(--ink-3); font-size: 12px; }
+  table.fund-grp tfoot tr { border-top: 1px solid var(--line); }
+  table.fund-grp tfoot td { border-top: 0; }
 }
 /* Emergency fund transfers: the tag on entries, the box on the Add form, the list on the fund page */
 .fund-tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 5px; border: 1px solid var(--accent); color: var(--accent); margin-left: 6px; white-space: nowrap; vertical-align: 1px; }
@@ -1335,12 +1390,19 @@ html.stone[data-theme="paper"] .slot-amt { text-shadow: none; }
 @media (min-width: 860px) { html.rail-wide .nav > a:not(.brand), html.rail-wide .pt-slot { height: 40px; flex: none; } }
 
 /* Vaults: accounts kept outside the budget */
-.vault-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 12px; }
-.vb { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; padding: 3px 8px; border-radius: 5px;
-  border: 1px solid var(--bev-lo); box-shadow: inset 0 1px 0 var(--bev-hi); }
-.vb.acct { background: color-mix(in srgb, #4aa3c7 22%, var(--surface)); color: #9fd6ec; }
-.vb.off { background: var(--surface-2); color: var(--ink-2); }
-:root[data-theme="paper"] .vb.acct { color: #1d6c8a; }
+.vault-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 14px; }
+/* Tags, not buttons: a flat pill with no bevel, shadow or hover, so nobody reads them as squashed controls.
+   The account type gets a soft blue tint; the owner is a quiet outline. */
+.vb { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 16px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .06em; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent;
+  box-shadow: none; cursor: default; max-width: 100%; overflow-wrap: anywhere; }
+/* Outlines are solid so the pill edge stays at least 3:1 against the page, the table row (wood or sandstone) and
+   its own fill (WCAG 1.4.11); a see-through outline faded into the backdrop, worst on Paper. */
+.vb.acct { background: color-mix(in srgb, #4aa3c7 16%, transparent); border-color: #7cc1de; color: #a9dcef; }
+.vb.off { background: transparent; border-color: var(--ink-2); color: var(--ink-2); }
+:root[data-theme="paper"] .vb.acct { border-color: #2a7290; color: #165a74; }
+/* In table rows the tag sits beside small text, so keep it compact and the rows their usual height. */
+td .vb { padding: 1px 8px; }
 .pt-vaults { display: none; }
 @media (min-width: 860px) {
   .pt-vaults { display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: auto; padding-bottom: 0; }
@@ -1510,12 +1572,15 @@ table.nw-table tr.grp td { background: var(--surface-2); color: var(--ink-2); fo
 table.nw-table tr.grp svg.pix { width: 16px; height: 16px; vertical-align: -3px; }
 table.t tr.tot td { font-weight: 800; border-top: 2px solid var(--line); }
 table.nw-table td.num, table.hold-table td.num, .imp-table td.num { white-space: nowrap; }
+/* A 40-letter vault name with no spaces wraps inside its cell instead of widening the table past its card
+   and pushing the "How it's valued" tags off screen. */
+table.nw-table td:first-child { overflow-wrap: anywhere; }
 .nw-table a { color: inherit; text-decoration: none; } .nw-table a:hover b { text-decoration: underline; }
 .nw-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 .nw-tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); min-width: 0; }
 .nw-tile span { display: block; font-size: 12px; font-weight: 700; color: var(--ink-2); margin-bottom: 4px; }
 .nw-tile b { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
-.vault-badges .vb svg.pix { width: 12px; height: 12px; vertical-align: -2px; }
+.vault-badges .vb svg.pix { width: 12px; height: 12px; vertical-align: 0; flex: none; }
 .nw-empty { max-width: 640px; text-align: left; }
 .nw-empty h2 { margin: 4px 0 6px; }
 .nw-empty-ic svg.pix { width: 40px; height: 40px; }
@@ -1719,4 +1784,77 @@ table.month-quick td.r { white-space: nowrap; }   /* the name column gives way f
 @media (max-width: 360px) {
   table.t.hist-table thead th { text-transform: none; letter-spacing: 0; font-size: 12px; }
   table.hist-table td:first-child { white-space: normal; }   /* "Dec / 2026" only when a huge amount needs the room */
+}
+
+/* ---- Show/hide password, not-found note, big screens ---- */
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.pw-wrap { display: flex; gap: 8px; align-items: stretch; }
+.pw-wrap .input { flex: 1; min-width: 0; }
+/* A real button next to the box (not inside it), so it never covers what you type and stays 44px tall. */
+.pw-toggle { flex: none; min-width: 64px; min-height: 44px; padding: 0 12px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 14px; font-weight: 600; }
+.pw-toggle:hover { background: var(--surface-2); }
+/* Hide the browser's own reveal eye where it has one, so there's only one control (as GOV.UK does). */
+.pw-wrap input::-ms-reveal { display: none; }
+.not-found { padding: 18px 16px; max-width: 560px; }
+.not-found p { margin: 0 0 12px; }
+.nf-addr { overflow-wrap: anywhere; word-break: break-word; }
+/* Big monitors: the content column and its type grow a little. zoom (Baseline since May 2024) scales px
+   sizes and the column together, so 1280 and below are untouched. It's on the column only, not <html>,
+   because the date picker and rail tips sit on <body> and position themselves from getBoundingClientRect. */
+@media (min-width: 1800px) { main, .login { zoom: 1.125; } }
+@media (min-width: 2400px) { main, .login { zoom: 1.25; } }
+.pw-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 195-300px (a phone at 300-400% zoom). This is past the 320px reflow line, but nothing should sit on top
+   of anything else. The Bank tiles go to one column, and nothing inside a tile can paint over the next one.
+   The month header puts its Close/Reopen button on a line of its own. */
+@media (max-width: 300px) {
+  /* A banner's text box has a 180px floor for the normal flex row; on a 195px screen the box is
+     narrower than that, so let it shrink and wrap instead of pushing the page sideways. */
+  main .banner .grow { min-width: 0; }
+  /* One tile per row: two columns would cut amounts to "$1,57…", and an amount must never be hidden. */
+  .slots { grid-template-columns: minmax(0, 1fr); }
+  .slot { min-height: 0; }
+  .slot > * { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .slot-amt, .slot-amt.long { font-size: 18px; }
+  header.top.has-action > .btn.sm { flex-basis: 100%; }
+  .top .pill { display: none; }
+  .stats { grid-template-columns: minmax(0, 1fr); }
+  /* Segmented controls scroll sideways like the Settings tabs, so "Quarter" never sits on "Year". */
+  .seg { overflow-x: auto; scrollbar-width: none; grid-auto-columns: max-content; }
+  .seg > * { min-width: max-content; }
+  .nw-big, .fund-big { font-size: 24px; overflow-wrap: anywhere; }
+  /* Wide tables scroll inside their card instead of dragging the whole page sideways. */
+  main .card:has(table) { overflow-x: auto; }
+  main .actions, main .row, .section-title { flex-wrap: wrap; }
+  main .btn, main .actions > .btn.sm { white-space: normal; max-width: 100%; }
+  /* Inline min-widths (the invite email box) would push the page past a 195px screen, so a box in a
+     row of controls takes a line of its own instead and the button wraps below it. */
+  main .input { min-width: 0 !important; }
+  main .actions > .input { flex: 1 1 100% !important; }
+  /* Reports/Month header: the month name gets the full line, and the arrows wrap below it. */
+  .month-switch { flex-wrap: wrap; }
+  .month-switch > h1 { flex: 1 1 100%; }
+  .nw-hero { grid-template-columns: minmax(0, 1fr); }
+  .nw-hero > * { min-width: 0; }
+  .nw-leg { grid-template-columns: 12px minmax(0, 1fr); }
+  .nw-leg > .num { grid-column: 2; }
+}
+/* Household roles (Settings → Household): on a phone each person is a small card and the role picker
+   stays full width; the "what each role can do" list stacks to one column. */
+.roles-table td { vertical-align: top; }
+dl.role-list { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 8px 0 0; }
+dl.role-list dt { font-weight: 700; }
+dl.role-list dd { margin: 0; color: var(--ink-2); }
+@media (max-width: 640px) {
+  .roles-table thead { display: none; }
+  .roles-table, .roles-table tbody { display: block; }
+  .roles-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; align-items: end; padding: 12px; border-bottom: 1px solid var(--line); }
+  table.roles-table td { display: block; padding: 0; border: 0; text-align: left; }
+  .roles-table td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 3px; }
+  .roles-table td:first-child { grid-column: 1 / -1; }
+  .roles-table td .input { width: 100% !important; min-width: 0; }
+  .roles-table td.r { text-align: left; }
+  dl.role-list { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  dl.role-list dd { margin-bottom: 8px; }
 }

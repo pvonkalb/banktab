@@ -36,9 +36,11 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import core  # noqa: E402
 from app.accounts import backup_all  # noqa: E402
 
-NAME = re.compile(r"^banktab-(\d{8})-(\d{6})\.tar\.gz\.age$")
+# The trailing "Z" (UTC) is optional so backups named before it are still pruned.
+NAME = re.compile(r"^banktab-(\d{8})-(\d{6})Z?\.tar\.gz\.age$")
 
 
 def keep_set(names: list[str], daily: int, monthly: int) -> set[str]:
@@ -74,6 +76,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     data = Path(os.environ.get("BUDGET_DATA_DIR", "data"))
+    core.private_files(data)
     remote = os.environ.get("OFFSITE_REMOTE", "")
     recipient = os.environ.get("OFFSITE_RECIPIENT", "")
     hc = None if a.dry_run else os.environ.get("HC_PING_URL") or None
@@ -97,7 +100,7 @@ def main() -> int:
                 c.close()
                 if ok != "ok":
                     raise RuntimeError(f"integrity check failed for {db.relative_to(out)}: {ok}")
-            stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+            stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%SZ")
             tarball, name = tmp / "b.tar.gz", f"banktab-{stamp}.tar.gz.age"
             with tarfile.open(tarball, "w:gz") as t:
                 for db in dbs:

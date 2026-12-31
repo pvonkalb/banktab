@@ -20,6 +20,20 @@ One short record per real decision, in [Michael Nygard's format](https://cognite
 | [0015](0015-gzip-in-the-app.md) | Compress responses in the app (GZipMiddleware) | Accepted |
 | [0016](0016-month-rollover-outside-page-views.md) | Month rollover happens once per month, not on every page view | Accepted |
 | [0017](0017-no-new-transaction-indexes.md) | No new `(date)` or `(category_id, ym)` index on transactions | Accepted |
+| [0018](0018-csv-export-step-up.md) | CSV export asks for the password again | Accepted |
+| [0019](0019-household-time-zone.md) | Each household has its own time zone for "today" and "this month" | Accepted |
+| [0020](0020-coverage-floor.md) | Coverage baseline lives in TESTING.md and a last-collected test enforces it | Accepted |
+| [0021](0021-household-roles.md) | Household roles (Owner, Partner, Member, Viewer) | Accepted |
+| [0023](0023-show-password-toggle.md) | Show-password button: the name changes, with no `aria-pressed` | Accepted |
+| [0024](0024-activity-log.md) | Household activity log in each household's own database, append-only and capped | Accepted |
+| [0025](0025-activity-log-api.md) | Activity log API: cursor paging, fixed action keys, Owner and Partner only | Accepted |
+| [0026](0026-one-line-names.md) | Display names and household names are stored on one line | Accepted |
+| [0027](0027-scrypt-cost-in-the-hash-line.md) | The scrypt cost is stored in each password hash so tests can hash cheaply | Accepted |
+| [0028](0028-activity-log-writes.md) | Activity log write path: one plain-words row per household change, in the same transaction | Accepted |
+| [0029](0029-activity-log-screen.md) | Activity log screen in Settings → Household: one cursor-paged list, roles hidden | Accepted |
+| [0030](0030-api-reference-file.md) | The API reference is a generated file; the live docs URLs stay off | Accepted |
+| [0031](0031-member-category-scope.md) | Member category scope: stored with the membership, one helper, API first | Accepted |
+| [0032](0032-private-file-modes.md) | Private data folder: umask 077 and a 0700/0600 chmod walk at startup | Accepted |
+| [0033](0033-member-scope-enforcement.md) | Member category scope: one dependency filters every category-bearing route | Accepted |
 
-
-Next number: 0020 (0018 and 0019 are also reserved).
+Next number: 0034.

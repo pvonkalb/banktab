@@ -15,6 +15,7 @@ def reset_app(monkeypatch, data_dir):
     monkeypatch.setattr(main, "_synced", set())
     monkeypatch.setattr(main, "BACKUP_KEEP", 0)
     monkeypatch.setattr(main, "_setup_code", None)
+    monkeypatch.setattr(main, "_creators_filled", set())
     main._hits.clear()
 
 
@@ -102,7 +103,7 @@ def test_full_flow(client):
     client.patch(f"/api/entries/{tid}", headers=H, json={"tag_ids": [tag], "reimbursed": True})
     t = next(x for x in client.get("/api/tags").json() if x["id"] == tag)
     assert t["total"] == 12500 + 6000 and t["n"] == 2
-    csv = client.get(f"/api/tags/{tag}/export.csv").text
+    csv = client.post(f"/api/tags/{tag}/export.csv", headers=H, json={"password": PW}).text
     assert "clinic" in csv and "125.00" in csv
 
     # month budget override for this month only
@@ -308,7 +309,7 @@ def test_emergency_fund_transfers(client, monkeypatch):
     row = next(x for x in r if x["category_id"] == 1)
     assert row["to_fund"] == 30000 + 120000 and row["spent"] >= row["to_fund"]
     # CSV export column
-    csv_text = client.get("/api/export.csv").text
+    csv_text = client.post("/api/export.csv", headers=H, json={"password": PW}).text
     assert csv_text.splitlines()[0].endswith(",emergency_fund") and "to hysa" in csv_text
     line = next(l for l in csv_text.splitlines() if "to hysa" in l)
     assert line.endswith(",to")
@@ -872,9 +873,17 @@ def test_search_totals_count_every_match_and_trackers_list_everything(client):
     assert tot == {"count": 2005, "spent_cents": sum(r["amount_cents"] for r in rows)}
     tag = client.post("/api/tags", headers=H, json={"name": "Big"}).json()["id"]
     first = client.get("/api/transactions?q=zzshop").json()
-    ids = {t["id"] for t in first} | {min(t["id"] for t in first) - k for k in range(1, 6)}
-    for i in ids:
-        assert client.patch(f"/api/entries/{i}", headers=H, json={"tag_ids": [tag]}).status_code == 200
+    oldest = min(t["id"] for t in first)
+    # The list stops at the 2,000 newest, so the 5 oldest rows are only reachable by id.
+    ids = [t["id"] for t in first] + [oldest - k for k in range(1, 6)]
+    # One PATCH proves the tag API accepts this tracker; the remaining rows are tagged in one
+    # transaction on the household connection, because 2,005 HTTP round trips took about 40 s.
+    assert client.patch(f"/api/entries/{ids[0]}", headers=H, json={"tag_ids": [tag]}).status_code == 200
+    conn = next(iter(main._households.values()))
+    conn.executemany("INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?,?)",
+                     [(i, tag) for i in ids])
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM transaction_tags WHERE tag_id=?", (tag,)).fetchone()[0] == 2005
     listed = client.get(f"/api/transactions?tag_id={tag}").json()
     assert len(listed) == 2005 and sum(t["amount_cents"] for t in listed) == tot["spent_cents"]
     assert client.get("/api/transactions/totals").status_code == 400

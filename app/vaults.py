@@ -25,6 +25,8 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+
+from . import clock
 from concurrent.futures import ThreadPoolExecutor
 
 KINDS = ("cash", "invest", "retire", "property", "debt", "other")
@@ -102,7 +104,12 @@ def parse_positions(text: str) -> dict:
     message for people when the file can't be read as positions."""
     if len(text.encode("utf-8", "ignore")) > MAX_CSV_BYTES:
         raise ValueError("That file is too big for a positions export (over 2 MB).")
-    rows = list(csv.reader(io.StringIO(text.replace("\r\n", "\n").replace("\r", "\n"))))
+    try:
+        rows = list(csv.reader(io.StringIO(text.replace("\r\n", "\n").replace("\r", "\n"))))
+    except csv.Error:
+        # The csv module gives up on any single field over 128 KB. A pasted web page or JSON blob
+        # hits that easily; say so in plain words rather than letting the parser error escape.
+        raise ValueError("That file has too long a field to be a positions export.") from None
     found = _find_header(rows)
     if not found:
         raise ValueError("Couldn't find the positions in that file. Download the Positions (or Holdings) export as CSV "
@@ -259,17 +266,18 @@ def value_vault(conn, v: dict, prices: dict) -> dict:
 
 def snapshot(conn, vault_id: int, cents: int, day: str | None = None) -> None:
     """Remember a holdings vault's value for the day (for the history chart); never overrides a typed one."""
-    day = day or dt.date.today().isoformat()
+    day = day or clock.household_today(None).isoformat()
     conn.execute("""INSERT INTO vault_balances(vault_id, day, cents, typed) VALUES (?,?,?,0)
                     ON CONFLICT(vault_id, day) DO UPDATE SET cents=excluded.cents WHERE vault_balances.typed=0""",
                  (vault_id, day, cents))
 
 
-def history(conn, vault_ids: list[int], signs: dict[int, int], extra_now: int = 0, days: int = 400) -> list[dict]:
+def history(conn, vault_ids: list[int], signs: dict[int, int], extra_now: int = 0, days: int = 400,
+            today: dt.date | None = None) -> list[dict]:
     """Net worth by day: each vault's last known value carried forward, from its first record."""
     if not vault_ids:
         return []
-    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    since = ((today or clock.household_today(None)) - dt.timedelta(days=days)).isoformat()
     rows = conn.execute(f"""SELECT vault_id, day, cents FROM vault_balances WHERE vault_id IN ({','.join('?' * len(vault_ids))})
                             AND day >= ? ORDER BY day, typed DESC""", (*vault_ids, since)).fetchall()
     by_day: dict[str, list] = {}

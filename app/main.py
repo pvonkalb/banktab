@@ -38,14 +38,16 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt
 
-from . import accounts, ai, cards, core, totp
+from . import accounts, activity, ai, cards, clock, core, roles, scope as scope_rules, totp
 from . import vaults as V
 from .accounts import check_password, hash_password, sha
 
@@ -67,6 +69,9 @@ Intent = Annotated[str, Field(max_length=20)]
 Group = Annotated[str, Field(max_length=40)]   # the setup form's limit; a long one widened the Bank page
 YmPath = Annotated[str, PathParam(max_length=7)]
 YmQuery = Annotated[str | None, Query(max_length=7)]
+# A person's or household's name, cleaned before pydantic's own string check: an unpaired surrogate
+# (\ud800) in a JSON string is valid JSON but pydantic would reject it and SQLite cannot store it.
+CleanName = Annotated[str, BeforeValidator(lambda v: accounts.one_line(v) if isinstance(v, str) else v)]
 MonthQuery = Annotated[str, Query(max_length=7)]
 TAGS_MAX = 50   # trackers on one entry; also keeps the SQL well under SQLite's variable limit
 
@@ -95,7 +100,59 @@ async def _lifespan(_app):
     yield
 
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
+def _route_gate(request: Request):
+    """Default deny. Every route must declare its permission with Depends(allow(...)); one that
+    doesn't (a new route someone forgot) is refused here before its code runs."""
+    if _declared_action(request.scope.get("endpoint")) is None:
+        raise HTTPException(403, "This action has no permission set, so it's turned off.")
+
+
+_DECLARED: dict = {}
+
+
+def _declared_action(endpoint):
+    if not _DECLARED:
+        from fastapi.routing import APIRoute
+        for r in app.routes:
+            if isinstance(r, APIRoute):
+                _DECLARED[r.endpoint] = _find_action(r.dependant)
+    return _DECLARED.get(endpoint)
+
+
+def _find_action(dependant):
+    for d in dependant.dependencies:
+        action = getattr(d.call, "perm_action", None) or _find_action(d)
+        if action:
+            return action
+    return None
+
+
+# The reference file (docs/openapi.json) is built from app.openapi() by tools/openapi.py. The live
+# server keeps the interactive docs off on purpose (docs_url, redoc_url, openapi_url are None).
+OPENAPI_TAGS = [
+    {"name": "Authentication", "description": "Sign in, sign-up, password reset, invitation links and first-run setup."},
+    {"name": "Account", "description": "Your own profile, password and two-step login."},
+    {"name": "Household", "description": "Household settings, members, invitations, backups and the emergency fund."},
+    {"name": "Activity log", "description": "Who changed what in this household. Owner and Partner only."},
+    {"name": "Budget", "description": "Months, entries, moves, budgets and reports."},
+    {"name": "Categories", "description": "Budget categories and the order they appear in."},
+    {"name": "Cards", "description": "Cards and the purchases imported from their statements."},
+    {"name": "Bills", "description": "Recurring bills."},
+    {"name": "Income", "description": "Planned monthly income."},
+    {"name": "Trackers", "description": "Trackers and category tags."},
+    {"name": "Vaults", "description": "Savings, investments and net worth outside the budget."},
+    {"name": "Export and import", "description": "CSV downloads and statement import checks."},
+    {"name": "AI access", "description": "AI connector keys and the MCP endpoint."},
+    {"name": "Display", "description": "Read-only month summary for a wall display."},
+    {"name": "Debug", "description": "Debug recordings."},
+]
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan,
+              dependencies=[Depends(_route_gate)],
+              title="Banktab API", version=VERSION,
+              description=("Banktab is a self-hosted envelope-budgeting app. Each household's budget lives in its own "
+                           "SQLite database. The app sends the session cookie and, on writes, an X-Budget: 1 header."),
+              openapi_tags=OPENAPI_TAGS)
 _acct = None
 _households: dict[int, object] = {}
 _synced: set[tuple[int, str]] = set()
@@ -116,6 +173,7 @@ def _open_acct():
     """The accounts database. The caller must hold _lock."""
     global _acct
     if _acct is None:
+        core.private_files(DATA_DIR)          # before any file is created (decision 0032)
         first_run = not accounts.accounts_path(DATA_DIR).exists()
         legacy = DATA_DIR / "budget.db"
         if first_run and legacy.exists():
@@ -177,15 +235,15 @@ def _start_backups() -> None:
 _rolled: dict[int, tuple[object, str]] = {}
 
 
-def household_conn(hid: int):
+def household_conn(hid: int, today: dt.date | None = None):
     conn = _households.get(hid)
     if conn is None:
         conn = _households[hid] = accounts.open_household(DATA_DIR, hid)
-    _roll_months(hid, conn)
+    _roll_months(hid, conn, today or clock.household_today(None))
     return conn
 
 
-def _roll_months(hid: int, conn) -> None:
+def _roll_months(hid: int, conn, today: dt.date) -> None:
     """Create this calendar month (and any skipped ones) once per household per month.
 
     This used to run inside every GET /api/state, so each page view opened a write
@@ -194,7 +252,7 @@ def _roll_months(hid: int, conn) -> None:
     tabs loading at midnight still create the month once (and INSERT OR IGNORE backs that up).
     The cache is keyed on the connection object too, so a reopened or replaced database is
     checked again."""
-    ym = core.ym_of(dt.date.today())
+    ym = core.ym_of(today)
     seen = _rolled.get(hid)
     if seen is not None and seen[0] is conn and seen[1] == ym:
         return
@@ -320,12 +378,18 @@ def _known_device(request: Request, row) -> str | None:
     if row is None or len(raw) > 200:
         return None
     parts = raw.split(".")
-    if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
+    # ASCII digits only: str.isdigit() also accepts superscripts like '²' (latin-1 0xB2)
+    # that int() then rejects, which turned a hostile cookie into a 500.
+    if len(parts) != 3 or not (parts[0].isascii() and parts[0].isdigit()) \
+            or not (parts[1].isascii() and parts[1].isdigit()):
         return None
     uid, issued, mac = int(parts[0]), int(parts[1]), parts[2]
     if uid != row["id"] or not 0 <= time.time() - issued <= DEVICE_DAYS * 86400:
         return None
-    if not hmac.compare_digest(mac, _device_mac(uid, issued, row["password_hash"])):
+    # Compare bytes: the cookie is text a client controls, and compare_digest refuses
+    # non-ASCII str. A high byte in the signature is simply an unknown device.
+    expected = _device_mac(uid, issued, row["password_hash"]).encode("ascii")
+    if not hmac.compare_digest(mac.encode("ascii", "replace"), expected):
         return None
     return mac[:32]
 
@@ -347,7 +411,7 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 USER_SQL = """SELECT u.id, u.username, u.email, u.email_verified_at, u.display_name, u.household_id, u.role,
                      u.theme, u.accent, u.style, u.totp_on_at, h.name AS household_name, h.setup_done, h.currency,
-                     h.buffer_cents, h.fund_cents, h.fund_as_of, h.fund_set_at, h.fund_category_id
+                     h.buffer_cents, h.fund_cents, h.fund_as_of, h.fund_set_at, h.fund_category_id, h.timezone
               FROM users u JOIN households h ON h.id = u.household_id"""
 
 
@@ -365,20 +429,137 @@ def current_user(request: Request, conn=Depends(acct)):
     return dict(row)
 
 
-def owner(user=Depends(current_user)):
-    if user["role"] != "owner":
-        raise HTTPException(403, "Only the household owner can do that.")
-    return user
+class StepUp(BaseModel):
+    password: str | None = Field(None, max_length=200)
+    code: str | None = Field(None, max_length=40)
+
+
+_ALLOW: dict = {}
+
+
+def allow(action: str):
+    """The one permission check. Returns a dependency (one per action, so FastAPI's per-request
+    cache and the route gate both see the same object) that hands the route the logged-in user, or
+    answers 403 with a plain message when their role (app/roles.py) doesn't allow the action."""
+    if action not in roles.ACTIONS:
+        raise ValueError(f"unknown action {action!r}")
+    if action in _ALLOW:
+        return _ALLOW[action]
+    if action == "public":
+        def check():
+            return None
+    else:
+        def check(user=Depends(current_user)):
+            if not roles.can(user["role"], action):
+                raise HTTPException(403, roles.denied(user["role"], action))
+            return user
+    check.perm_action = action
+    check.__name__ = f"allow_{action}"
+    _ALLOW[action] = check
+    return check
+
+
+def _step_up_if_needed(conn, user, action: str, body) -> None:
+    """Password step-up where roles.needs_step_up says so (e.g. a Partner deleting a vault)."""
+    if roles.needs_step_up(user["role"], action):
+        _step_up(conn, user, getattr(body, "password", None), getattr(body, "code", None))
 
 
 def db(user=Depends(current_user)):
     """The logged-in user's household budget. Nothing else is reachable from here."""
-    conn = household_conn(user["household_id"])
+    conn = household_conn(user["household_id"], clock.household_today(user))
+    if user["household_id"] not in _creators_filled:
+        _fill_creators(conn, user["household_id"])
+        _creators_filled.add(user["household_id"])
     key = (user["id"], user["display_name"])
     if key not in _synced:
         accounts.sync_member(conn, user)
         _synced.add(key)
     return conn
+
+
+def visible_scope(user=Depends(current_user), aconn=Depends(acct), conn=Depends(db)):
+    """The category ids this person may see, or None for every category (decision 0031).
+
+    Reads the stored scope afresh on every request, so a change made in another tab applies to
+    the next request. Every category-bearing route declares this dependency; the route-walking
+    test fails if one is added without it. roles.visible_categories() is the one answer to
+    "which categories?"; archived and deleted categories drop out here."""
+    return scope_rules.resolve(conn, aconn, user["household_id"], user)
+
+
+visible_scope.uses_scope = True
+
+
+def _scope_of(dep) -> set[int] | None:
+    """The visible-category set injected by visible_scope. When a route function is called
+    directly (the AI connector and some tests do), FastAPI is not there to inject it, so a
+    Depends sentinel means every category."""
+    return dep if isinstance(dep, set) else None
+
+
+def _must_use(visible: set[int] | None, category_id: int | None) -> None:
+    """A write outside the categories this person was given: 403 with the agreed message."""
+    if visible is not None and (category_id is None or category_id not in visible):
+        raise HTTPException(403, scope_rules.SCOPE_DENIED)
+
+
+def _must_see(visible: set[int] | None, category_id: int | None, message: str = "No such category") -> None:
+    """A read or change of a hidden category by id: 404, so it doesn't confirm it exists."""
+    if visible is not None and (category_id is None or category_id not in visible):
+        raise HTTPException(404, message)
+
+
+def _tx_select(visible: set[int] | None) -> str:
+    """TX_SELECT with the other half of a move hidden when its category is out of scope."""
+    other = scope_rules.literal("o.category_id", visible)
+    return TX_SELECT.replace("WHERE o.move_id = t.move_id AND o.id != t.id)",
+                             f"WHERE o.move_id = t.move_id AND o.id != t.id AND {other})")
+
+
+def _tx_desc(visible: set[int] | None) -> str:
+    """The description a scoped person may search and read. A move's stored description names
+    both categories, so when the other half is out of scope its name is replaced by "another
+    category". Works on any query with `transactions t`; unchanged when visible is None."""
+    if visible is None:
+        return "t.description"
+    other = scope_rules.literal("o.category_id", visible)
+    other_name = ("(SELECT c2.name FROM transactions o JOIN categories c2 ON c2.id = o.category_id "
+                  f"WHERE o.move_id = t.move_id AND o.id != t.id AND {other})")
+    own = "(SELECT c3.name FROM categories c3 WHERE c3.id = t.category_id)"
+    return ("CASE WHEN t.kind = 'move' THEN 'Move ' || CASE WHEN t.amount_cents > 0 THEN "
+            f"COALESCE({own}, '') || ' → ' || COALESCE({other_name}, 'another category') "
+            f"ELSE COALESCE({other_name}, 'another category') || ' → ' || COALESCE({own}, '') END "
+            "ELSE t.description END")
+
+
+def _visible_vault(v: dict, visible: set[int] | None) -> bool:
+    """A vault whose feeding category is hidden is hidden too; a vault with no category is
+    household-level and stays visible."""
+    return scope_rules.sees(visible, v["category_id"], uncategorised_ok=True)
+
+
+def _vault_row(conn, vid: int, visible: set[int] | None = None):
+    v = conn.execute("SELECT * FROM vaults WHERE id=?", (vid,)).fetchone()
+    if v is None or not _visible_vault(dict(v), visible):
+        raise HTTPException(404, "That vault was deleted. Reload to see the current ones.")
+    return dict(v)
+
+
+_creators_filled: set[int] = set()
+
+
+def _fill_creators(conn, household_id: int) -> None:
+    """Entries from before roles (the old sheet, early imports) may have no entered_by. They are
+    credited to the household Owner (decision 0021): a Member can then change only what they
+    really added, and nothing old becomes editable by a Member by accident. The caller holds _lock."""
+    aconn = _open_acct()
+    o = aconn.execute(USER_SQL + " WHERE u.household_id=? AND u.role='owner'", (household_id,)).fetchone()
+    if o is None or conn.execute("SELECT 1 FROM transactions WHERE entered_by IS NULL LIMIT 1").fetchone() is None:
+        return
+    with core.tx(conn):
+        accounts.sync_member(conn, dict(o))
+        conn.execute("UPDATE transactions SET entered_by=? WHERE entered_by IS NULL", (o["id"],))
 
 
 def _https(request: Request) -> bool:
@@ -491,6 +672,23 @@ async def overflow_error(_req, _exc: OverflowError):
     return JSONResponse({"detail": "That number is too big."}, status_code=422)
 
 
+def _no_surrogates(value):
+    """Lone surrogates cannot be encoded as UTF-8 JSON, so a validation error about one used to
+    crash while sending the 422 and return a 500 instead."""
+    if isinstance(value, str):
+        return "".join(ch for ch in value if not 0xD800 <= ord(ch) <= 0xDFFF)
+    if isinstance(value, dict):
+        return {_no_surrogates(k): _no_surrogates(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_no_surrogates(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_req, exc: RequestValidationError):
+    return JSONResponse({"detail": _no_surrogates(jsonable_encoder(exc.errors()))}, status_code=422)
+
+
 # ---------------------------------------------------------------- log in / out
 
 class Login(BaseModel):
@@ -498,8 +696,8 @@ class Login(BaseModel):
     password: str = Field(max_length=200)
 
 
-@app.post("/api/login")
-def login(body: Login, request: Request, response: Response):
+@app.post("/api/login", summary="Sign in with a username or email and a password", tags=["Authentication"])
+def login(body: Login, request: Request, response: Response, _perm=Depends(allow("public"))):
     _require_header(request)  # stops other sites logging you into their account
     who = body.username.strip()
     ip = _ip(request)
@@ -620,8 +818,8 @@ def _wrong_code_message(code: str) -> str:
     return "That recovery code isn't right or was already used. Each one works once; try another."
 
 
-@app.post("/api/login/2fa")
-def login_second_step(body: SecondStep, request: Request, response: Response, conn=Depends(acct)):
+@app.post("/api/login/2fa", summary="Finish signing in with a two-step or recovery code", tags=["Authentication"])
+def login_second_step(body: SecondStep, request: Request, response: Response, conn=Depends(acct), _perm=Depends(allow("public"))):
     _require_header(request)
     # Errors are raised after the transaction commits, so a wrong guess is always counted.
     error = None
@@ -654,28 +852,28 @@ def login_second_step(body: SecondStep, request: Request, response: Response, co
     return out
 
 
-@app.post("/api/logout")
-def logout(request: Request, response: Response, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/logout", summary="Sign out of this browser", tags=["Authentication"])
+def logout(request: Request, response: Response, user=Depends(allow("self")), conn=Depends(acct)):
     conn.execute("DELETE FROM sessions WHERE token_hash=?", (sha(request.cookies.get(COOKIE, "")),))
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}
 
 
-@app.get("/api/config")
-def config(conn=Depends(acct)):
+@app.get("/api/config", summary="Public settings for the sign-in screen", tags=["Authentication"])
+def config(conn=Depends(acct), _perm=Depends(allow("public"))):
     """Public: what the login screen should offer."""
     return {"signup": SIGNUP_OPEN, "email": accounts.email_enabled(), "first_run": _setup_code is not None,
             "version": VERSION, "source": SOURCE_URL}
 
 
-@app.get("/api/health")
-def health(conn=Depends(acct)):
+@app.get("/api/health", summary="Check that the server is up", tags=["Authentication"])
+def health(conn=Depends(acct), _perm=Depends(allow("public"))):
     conn.execute("SELECT 1").fetchone()
     return {"ok": True, "version": VERSION}
 
 
-@app.get("/api/display/summary")
-def display_summary(request: Request, conn=Depends(acct)):
+@app.get("/api/display/summary", summary="Month totals and over-budget categories for a display key", tags=["Display"])
+def display_summary(request: Request, conn=Depends(acct), _perm=Depends(allow("public"))):
     """Read-only month totals for a wall display, authorized by a display key (tools/manage.py).
     Returns totals and the names of over-budget categories only: no transactions, notes or people."""
     ip = _ip(request)
@@ -683,15 +881,16 @@ def display_summary(request: Request, conn=Depends(acct)):
         raise HTTPException(429, "Too many requests")
     auth = request.headers.get("authorization", "")
     key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    row = conn.execute("SELECT household_id FROM display_keys WHERE token_hash=?", (sha(key),)).fetchone() if key else None
+    row = conn.execute("""SELECT d.household_id, h.timezone FROM display_keys d JOIN households h ON h.id = d.household_id
+                          WHERE d.token_hash=?""", (sha(key),)).fetchone() if key else None
     if row is None:
         _hit(f"display:{ip}")
         raise HTTPException(401, "Display key required")
     conn.execute("UPDATE display_keys SET last_used_at=datetime('now') WHERE token_hash=?", (sha(key),))
-    hconn = household_conn(row["household_id"])
-    today = dt.date.today()
+    today = clock.household_today(row)
+    hconn = household_conn(row["household_id"], today)
     ym = core.ym_of(today)  # household_conn has already created this month
-    s = core.month_summary(hconn, ym)
+    s = core.month_summary(hconn, ym, today)
     next_first = dt.date.fromisoformat(core.next_ym(ym) + "-01")
     over = [c["name"] for c in s["categories"] if not c["archived"] and c["left"] < 0]
     return {
@@ -708,14 +907,14 @@ def display_summary(request: Request, conn=Depends(acct)):
 
 class FirstRunIn(BaseModel):
     code: str = Field(max_length=20)
-    name: str = Field(min_length=1, max_length=60)
+    name: CleanName = Field(max_length=60)
     login: str = Field(min_length=2, max_length=254)   # an email address or a plain username
     password: str = Field(max_length=200)
-    household: str = Field("", max_length=60)
+    household: CleanName = Field("", max_length=60)
 
 
-@app.post("/api/first-run")
-def first_run(body: FirstRunIn, request: Request, response: Response, conn=Depends(acct)):
+@app.post("/api/first-run", summary="Create the first account on a new install with the setup code", tags=["Authentication"])
+def first_run(body: FirstRunIn, request: Request, response: Response, conn=Depends(acct), _perm=Depends(allow("public"))):
     """Create the very first account on a new install (needs the code from the server log)."""
     global _setup_code
     _require_header(request)
@@ -723,9 +922,15 @@ def first_run(body: FirstRunIn, request: Request, response: Response, conn=Depen
         raise HTTPException(403, "This server is already set up. Log in instead.")
     if _limited(f"first-run|{_ip(request)}", 10, 3600):
         raise HTTPException(429, "Too many tries. Try again later.")
-    if not secrets.compare_digest(body.code.strip().upper().replace(" ", ""), _setup_code):
+    # compare_digest rejects a non-ASCII str with TypeError, so compare bytes: a code typed
+    # with other scripts, emoji or a lone surrogate is then a plain wrong code, not a 500.
+    typed = body.code.strip().upper().replace(" ", "").encode("ascii", "replace")
+    if not secrets.compare_digest(typed, _setup_code.encode("ascii")):
         _hit(f"first-run|{_ip(request)}")
         raise accounts.AccountError("That setup code isn't right. It's printed in the server log.")
+    name = accounts.one_line(body.name)
+    if not name:
+        raise accounts.AccountError("Enter your name.")
     login = body.login.strip()
     email = accounts.clean_email(login) if "@" in login else None
     if not email and not all(c.isalnum() or c in "._-" for c in login):
@@ -735,12 +940,13 @@ def first_run(body: FirstRunIn, request: Request, response: Response, conn=Depen
         # An existing household nobody can log in to (e.g. moved over from the old version) gets this owner.
         orphan = conn.execute("""SELECT id FROM households h WHERE NOT EXISTS
                                  (SELECT 1 FROM users u WHERE u.household_id = h.id) ORDER BY id LIMIT 1""").fetchone()
-        hid = orphan["id"] if orphan else accounts.create_household(conn, DATA_DIR, body.household.strip() or "Our budget")
+        hid = orphan["id"] if orphan else accounts.create_household(
+            conn, DATA_DIR, accounts.one_line(body.household) or "Our budget")
         uid = conn.execute(
             """INSERT INTO users(username, email, email_verified_at, display_name, password_hash, household_id, role, theme, accent)
                VALUES (?,?,?,?,?,?,'owner',?,?)""",
             (login, email, dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if email else None,
-             body.name.strip(), hash_password(body.password), hid, accounts.DEFAULT_THEME, accounts.DEFAULT_ACCENT)).lastrowid
+             name, hash_password(body.password), hid, accounts.DEFAULT_THEME, accounts.DEFAULT_ACCENT)).lastrowid
         _start_session(conn, uid, response, request)
     _setup_code = None
     return {"ok": True}
@@ -756,14 +962,18 @@ def _send_verify(conn, request: Request, user_id: int, email: str) -> None:
 
 
 class SignupIn(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
+    name: CleanName = Field(max_length=60)
     email: str = Field(max_length=254)
     password: str = Field(max_length=200)
-    household: str = Field("", max_length=60)
+    household: CleanName = Field("", max_length=60)
     website: str = Field("", max_length=200)  # honeypot: people leave it empty, form-filling bots don't
+    timezone: str = Field("", max_length=200)  # browser's IANA zone; invalid values fall back to server time
 
 
 def _new_user(conn, *, name, email, password, household_id, role, verified: bool, require_verify: bool | None = None) -> int:
+    name = accounts.one_line(name)
+    if not name:
+        raise accounts.AccountError("Enter your name.")
     accounts.check_new_password(password)
     if conn.execute("SELECT 1 FROM users WHERE username=? OR email=?", (email, email)).fetchone():
         raise accounts.AccountError("There's already an account with that email. Try logging in or resetting your password.")
@@ -772,12 +982,12 @@ def _new_user(conn, *, name, email, password, household_id, role, verified: bool
                             theme, accent)
            VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (email, email, dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if verified else None,
-         int(not verified if require_verify is None else require_verify), name.strip(), hash_password(password), household_id, role,
+         int(not verified if require_verify is None else require_verify), name, hash_password(password), household_id, role,
          accounts.DEFAULT_THEME, accounts.DEFAULT_ACCENT)).lastrowid
 
 
-@app.post("/api/signup")
-def signup(body: SignupIn, request: Request, conn=Depends(acct)):
+@app.post("/api/signup", summary="Create a new household account when sign-up is open", tags=["Authentication"])
+def signup(body: SignupIn, request: Request, conn=Depends(acct), _perm=Depends(allow("public"))):
     _require_header(request)
     if not SIGNUP_OPEN:
         raise HTTPException(403, "Sign-ups are closed. Ask someone for an invite.")
@@ -786,6 +996,9 @@ def signup(body: SignupIn, request: Request, conn=Depends(acct)):
     if _limited(f"signup|{_ip(request)}", 5, 3600):
         raise HTTPException(429, "Too many sign-ups from here. Try again later.")
     email = accounts.clean_email(body.email)
+    name = accounts.one_line(body.name)
+    if not name:
+        raise accounts.AccountError("Enter your name.")
     with core.tx(conn):
         _purge_unconfirmed(conn)
     if conn.execute("SELECT count(*) FROM households").fetchone()[0] >= MAX_HOUSEHOLDS:
@@ -795,8 +1008,9 @@ def signup(body: SignupIn, request: Request, conn=Depends(acct)):
         accounts.check_new_password(body.password)
         if conn.execute("SELECT 1 FROM users WHERE username=? OR email=?", (email, email)).fetchone():
             raise accounts.AccountError("There's already an account with that email. Try logging in or resetting your password.")
-        hid = accounts.create_household(conn, DATA_DIR, body.household.strip() or f"{body.name.strip()}'s budget")
-        uid = _new_user(conn, name=body.name, email=email, password=body.password, household_id=hid, role="owner", verified=False)
+        hid = accounts.create_household(conn, DATA_DIR, accounts.one_line(body.household) or f"{name}'s budget",
+                                         timezone=body.timezone)
+        uid = _new_user(conn, name=name, email=email, password=body.password, household_id=hid, role="owner", verified=False)
         _send_verify(conn, request, uid, email)
     return {"ok": True, "verify": True}
 
@@ -805,8 +1019,8 @@ class TokenIn(BaseModel):
     token: str = Field(max_length=200)
 
 
-@app.post("/api/verify")
-def verify(body: TokenIn, request: Request, response: Response, conn=Depends(acct)):
+@app.post("/api/verify", summary="Verify an email address with the link's token", tags=["Authentication"])
+def verify(body: TokenIn, request: Request, response: Response, conn=Depends(acct), _perm=Depends(allow("public"))):
     _require_header(request)
     with core.tx(conn):
         t = accounts.use_token(conn, body.token, "verify")
@@ -832,8 +1046,8 @@ class EmailIn(BaseModel):
     email: str = Field(max_length=254)
 
 
-@app.post("/api/forgot")
-def forgot(body: EmailIn, request: Request, conn=Depends(acct)):
+@app.post("/api/forgot", summary="Ask for a password reset link by email", tags=["Authentication"])
+def forgot(body: EmailIn, request: Request, conn=Depends(acct), _perm=Depends(allow("public"))):
     """Always says the same thing, so it can't be used to find out who has an account."""
     _require_header(request)
     if _limited(f"forgot|{_ip(request)}", 5, 3600):
@@ -854,8 +1068,33 @@ class ResetIn(BaseModel):
     password: str = Field(max_length=200)
 
 
-@app.post("/api/reset")
-def reset(body: ResetIn, request: Request, response: Response, conn=Depends(acct)):
+class ResetCheckIn(BaseModel):
+    token: str = Field(max_length=200)
+
+
+@app.post("/api/reset/check", summary="Check whether a password reset link still works", tags=["Authentication"])
+def reset_check(body: ResetCheckIn, request: Request, conn=Depends(acct), _perm=Depends(allow("public"))):
+    """Says whether a reset link still works, without using it up, so the page can say
+    "This link has expired" before anyone types a new password. It's a POST with the CSRF
+    header (like the reset itself) so the token stays out of URLs and logs. It's rate limited
+    per IP, although guessing a 256-bit token is hopeless anyway. The answer is only
+    {"ok": true|false}, with no account details."""
+    _require_header(request)
+    key = f"reset-check|{_ip(request)}"
+    if _limited(key, 30, 900):
+        raise HTTPException(429, "Too many tries from here. Try again later.")
+    _hit(key)
+    # A dead link is an ordinary answer (200, ok: false), not an error: the page expects it, and the
+    # browser would otherwise log a failed request on every old link someone opens.
+    try:
+        accounts.peek_token(conn, body.token, "reset")
+    except accounts.AccountError:
+        return {"ok": False}
+    return {"ok": True}
+
+
+@app.post("/api/reset", summary="Set a new password with a reset link token", tags=["Authentication"])
+def reset(body: ResetIn, request: Request, response: Response, conn=Depends(acct), _perm=Depends(allow("public"))):
     _require_header(request)
     accounts.check_new_password(body.password)
     with core.tx(conn):
@@ -870,8 +1109,8 @@ def reset(body: ResetIn, request: Request, response: Response, conn=Depends(acct
 
 # ---------------------------------------------------------------- invites
 
-@app.get("/api/invite")
-def invite_info(token: Annotated[str, Query(max_length=200)], conn=Depends(acct)):
+@app.get("/api/invite", summary="Show who invited you and to which household", tags=["Authentication"])
+def invite_info(token: Annotated[str, Query(max_length=200)], conn=Depends(acct), _perm=Depends(allow("public"))):
     t = accounts.peek_token(conn, token, "invite")
     h = conn.execute("SELECT name FROM households WHERE id=?", (t["household_id"],)).fetchone()
     by = conn.execute("SELECT display_name FROM users WHERE id=?", (t["created_by"],)).fetchone()
@@ -880,13 +1119,13 @@ def invite_info(token: Annotated[str, Query(max_length=200)], conn=Depends(acct)
 
 class JoinIn(BaseModel):
     token: str = Field(max_length=200)
-    name: str = Field(min_length=1, max_length=60)
+    name: CleanName = Field(max_length=60)
     email: str = Field(max_length=254)
     password: str = Field(max_length=200)
 
 
-@app.post("/api/join")
-def join(body: JoinIn, request: Request, response: Response, conn=Depends(acct)):
+@app.post("/api/join", summary="Accept an invitation and create your login", tags=["Authentication"])
+def join(body: JoinIn, request: Request, response: Response, conn=Depends(acct), _perm=Depends(allow("public"))):
     _require_header(request)
     if _limited(f"signup|{_ip(request)}", 10, 3600):
         raise HTTPException(429, "Too many tries from here. Try again later.")
@@ -901,7 +1140,7 @@ def join(body: JoinIn, request: Request, response: Response, conn=Depends(acct))
         # unconfirmed, so it can't be used for password resets until it is.
         trust_link = not verified and not accounts.email_enabled()
         uid = _new_user(conn, name=body.name, email=email, password=body.password,
-                        household_id=t["household_id"], role="member", verified=verified,
+                        household_id=t["household_id"], role=_invite_role(conn, t), verified=verified,
                         require_verify=False if trust_link else None)
         if verified or trust_link:
             _start_session(conn, uid, response, request)
@@ -910,18 +1149,104 @@ def join(body: JoinIn, request: Request, response: Response, conn=Depends(acct))
     return {"ok": True, "verify": not (verified or trust_link)}
 
 
+def _invite_role(conn, t) -> str:
+    """The role the invite gives: what it was made for, narrowed to what whoever made it can
+    still grant. Invites from before roles existed have no stored role and join as Member."""
+    stored = t["role"]
+    if stored not in roles.ROLES:
+        return roles.MEMBER
+    by = conn.execute("SELECT role FROM users WHERE id=? AND household_id=?", (t["created_by"], t["household_id"])).fetchone() \
+        if t["created_by"] else None
+    return roles.narrow_invite(stored, roles.grantable(by["role"]) if by is not None else ())
+
+
+# ---------------------------------------------------------------- activity log (write path)
+# Every mutating household route records one plain-words row through app/activity.py (decision 0028).
+# Routes that write the household budget file do it in the same `with core.tx(conn)` as the change,
+# so a refused or rolled-back change leaves no row. Routes that write the accounts file (household
+# settings, roles, invites) record right after that change commits: the two SQLite files can't share
+# one transaction, and the whole request holds the global lock. Read-only POSTs (statement check,
+# positions preview, exports, backup), personal account routes and sign-in/sign-up are not
+# household budget activity and record nothing.
+
+_CURRENCY_SIGNS = {"USD": "$", "CAD": "$", "AUD": "$", "NZD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹"}
+
+
+def _money(user, cents: int) -> str:
+    """An amount as plain text in the household's currency (never HTML)."""
+    code = (user.get("currency") or "USD").upper()
+    sym = _CURRENCY_SIGNS.get(code)
+    amount = f"{abs(cents) / 100:,.2f}"
+    text = f"{sym}{amount}" if sym else f"{amount} {code}"
+    return f"-{text}" if cents < 0 else text
+
+
+def _cat_name(conn, category_id: int | None, fallback: str = "a category") -> str:
+    if category_id is None:
+        return fallback
+    row = conn.execute("SELECT name FROM categories WHERE id=?", (category_id,)).fetchone()
+    return row["name"] if row else fallback
+
+
+def _person_name(row) -> str:
+    return " ".join((row["display_name"] or "").split()) or "someone"
+
+
+def _log(conn, user, action: str, summary: str, *, category_id: int | None = None) -> int:
+    """Record one household change inside the caller's transaction."""
+    return activity.record(conn, user, action, summary, category_id=category_id)
+
+
+def _log_after_acct(user, action: str, summary: str) -> None:
+    """Record a change already committed to the accounts database in the household's own log."""
+    conn = household_conn(user["household_id"], clock.household_today(user))
+    with core.tx(conn):
+        activity.record(conn, user, action, summary)
+
+
+def _changed(before, after, *, ignore: tuple[str, ...] = ()) -> bool:
+    """True when two stored rows differ. Used to skip logging a request that changed nothing."""
+    a = {k: v for k, v in dict(before).items() if k not in ignore}
+    b = {k: v for k, v in dict(after).items() if k not in ignore}
+    return a != b
+
+
+def _tag_ids(conn, tx_id: int) -> tuple[int, ...]:
+    return tuple(sorted(r[0] for r in conn.execute(
+        "SELECT tag_id FROM transaction_tags WHERE transaction_id=?", (tx_id,))))
+
+
+def _entry_summary(conn, row, verb: str) -> tuple[str, int | None]:
+    """Plain words for a change to one entry row: (summary, category id to attach)."""
+    kind = row["kind"] if row is not None else "spend"
+    if kind == "move":
+        return f"{verb} a move", None
+    if kind == "record":
+        return f"{verb} a tracking record", None
+    cid = row["category_id"] if row is not None else None
+    return f"{verb} an entry in {_cat_name(conn, cid)}", cid
+
+
 # ---------------------------------------------------------------- household & account settings
 
-@app.get("/api/household")
-def household(user=Depends(current_user), conn=Depends(acct)):
+@app.get("/api/household", summary="Show household members, invitations and your role", tags=["Household"])
+def household(user=Depends(allow("view")), conn=Depends(acct)):
     members = [dict(r) for r in conn.execute(
         "SELECT id, display_name, email, role, created_at FROM users WHERE household_id=? ORDER BY id", (user["household_id"],))]
     invites = [dict(r) for r in conn.execute(
-        """SELECT rowid AS id, email, created_at, expires_at FROM tokens
+        """SELECT rowid AS id, email, role, created_by, household_id, created_at, expires_at FROM tokens
            WHERE kind='invite' AND household_id=? AND used_at IS NULL AND expires_at > datetime('now') ORDER BY created_at""",
-        (user["household_id"],))] if user["role"] == "owner" else []
+        (user["household_id"],))] if roles.can(user["role"], "invite") else []
+    for i in invites:
+        # Show the role the link will actually give, the same rule the join uses.
+        i["role"] = _invite_role(conn, i)
+        i["role_label"] = roles.LABEL[i["role"]]
+    for m in members:
+        m["role_label"] = roles.LABEL.get(m["role"], m["role"])
+        m["manageable"] = m["id"] != user["id"] and roles.may_manage(user["role"], m["role"])
     return {"id": user["household_id"], "name": user["household_name"], "role": user["role"],
-            "members": members, "invites": invites}
+            "members": members, "invites": invites, "me": roles.summary(user["role"]),
+            "roles": [{"role": r, "label": roles.LABEL[r], "description": roles.DESCRIBE[r]} for r in roles.ROLES]}
 
 
 # ISO 4217 currencies whose minor unit is not 2 (0, 3 or 4 decimals), plus the funds/metals codes that have
@@ -933,38 +1258,104 @@ NOT_TWO_DECIMALS = frozenset(
 
 
 class HouseholdPatch(BaseModel):
-    name: str | None = Field(None, min_length=1, max_length=60)
+    name: CleanName | None = Field(None, max_length=60)
     currency: str | None = Field(None, max_length=3, pattern=r"^[A-Z]{3}$")
     buffer_cents: StrictInt | None = Field(None, ge=0, lt=10**10)   # 0 turns the buffer nudge off
+    # IANA zone for "today" and "this month"; "" or null = server time. Checked against the zone list below.
+    timezone: str | None = Field(None, max_length=clock.MAX_ZONE_LEN)
 
 
-@app.patch("/api/household")
-def rename_household(body: HouseholdPatch, user=Depends(owner), conn=Depends(acct)):
-    if body.name:
-        conn.execute("UPDATE households SET name=? WHERE id=?", (body.name.strip(), user["household_id"]))
+@app.patch("/api/household", summary="Update household settings: name, currency, buffer and time zone", tags=["Household"])
+def rename_household(body: HouseholdPatch, user=Depends(allow("manage")), conn=Depends(acct)):
+    # Validate every field before writing any, and save them in one transaction: a 422 must leave
+    # the household exactly as it was.
+    updates: dict[str, object] = {}
+    if body.name is not None:
+        name = accounts.one_line(body.name)
+        if not name:
+            raise accounts.AccountError("Enter a name for the household.")
+        updates["name"] = name
     if body.currency:
         if body.currency in NOT_TWO_DECIMALS:
             raise HTTPException(422, f"{body.currency} isn't supported yet: Banktab stores money in hundredths, "
                                 "and this currency doesn't use two decimal places.")
-        conn.execute("UPDATE households SET currency=? WHERE id=?", (body.currency, user["household_id"]))
+        updates["currency"] = body.currency
     if "buffer_cents" in body.model_fields_set:
-        conn.execute("UPDATE households SET buffer_cents=? WHERE id=?", (body.buffer_cents or None, user["household_id"]))
+        updates["buffer_cents"] = body.buffer_cents or None
+    if "timezone" in body.model_fields_set:
+        zone = None
+        if body.timezone:
+            zone = clock.valid_zone(body.timezone)
+            if zone is None:
+                raise HTTPException(422, "That isn't a time zone this server knows. Pick one from the list.")
+        updates["timezone"] = zone
+    if updates:
+        stored = conn.execute("SELECT name, currency, buffer_cents, timezone FROM households WHERE id=?",
+                              (user["household_id"],)).fetchone()
+        updates = {k: v for k, v in updates.items() if stored[k] != v}
+    if updates:
+        with core.tx(conn):
+            for col, val in updates.items():
+                conn.execute(f"UPDATE households SET {col}=? WHERE id=?", (val, user["household_id"]))
+        cur = {**user, "currency": updates.get("currency", user["currency"])}
+        parts = []
+        if "name" in updates:
+            parts.append(f"renamed the household to {updates['name']}")
+        if "currency" in updates:
+            parts.append(f"changed the currency to {updates['currency']}")
+        if "buffer_cents" in updates:
+            parts.append(f"set the buffer to {_money(cur, updates['buffer_cents'])}" if updates["buffer_cents"]
+                         else "turned the buffer off")
+        if "timezone" in updates:
+            parts.append(f"changed the time zone to {updates['timezone']}" if updates["timezone"]
+                         else "set the time zone to the server's")
+        _log_after_acct(user, "household.rename", "; ".join(parts))
     return {"ok": True}
+
+
+@app.get("/api/activity", summary="List household changes newest first, one page at a time", tags=["Activity log"])
+def activity_log(before: QueryId = None,
+                 limit: Annotated[int, Query(ge=1, le=activity.MAX_LIMIT)] = activity.DEFAULT_LIMIT,
+                 category_id: QueryId = None,
+                 action: Annotated[str | None, Query(max_length=activity.MAX_ACTION)] = None,
+                 user=Depends(allow("log")), conn=Depends(db)):
+    """Who changed what in this household, newest first, one page at a time (Owners and Partners).
+
+    `before` is the `next_before` cursor from the previous page; `limit` is 1 to 200; `category_id`
+    and `action` narrow to one category or one kind of change. Out-of-range values are a plain 422.
+    `total_kept` is the household's whole kept log, whatever the filters or cursor."""
+    if action is not None and action not in activity.ACTIONS:
+        raise HTTPException(422, "Unknown action. Pick one of the actions the activity log records.")
+    return activity.page(conn, before=before, limit=limit, category_id=category_id, action=action)
+
+
+@app.get("/api/timezones", summary="List the time zones Settings offers and the current one", tags=["Household"])
+def timezones(user=Depends(allow("view"))):
+    """The IANA zones Settings offers (from this server's zone database), plus the server's own."""
+    return {"zones": clock.zone_list(), "server": clock.server_zone_label(), "current": user["timezone"]}
 
 
 class FundPatch(BaseModel):
     fund_cents: StrictInt | None = Field(..., ge=0, lt=10**10)   # null clears it
 
 
-@app.patch("/api/household/fund")
-def set_fund(body: FundPatch, user=Depends(current_user), conn=Depends(acct)):
+@app.patch("/api/household/fund", summary="Set or clear the emergency fund balance kept outside the budget", tags=["Household"])
+def set_fund(body: FundPatch, user=Depends(allow("manage")), conn=Depends(acct)):
     """The emergency fund balance kept outside the budget (e.g. a savings account). Any member
     can update it; it only feeds the Emergency fund page and never touches the budget.
     fund_set_at (UTC) is when it was typed in: transfers logged after it adjust the estimate."""
+    stored = conn.execute("SELECT fund_cents, fund_as_of FROM households WHERE id=?",
+                          (user["household_id"],)).fetchone()
+    if stored["fund_cents"] == body.fund_cents:
+        # Same number typed again: nothing changed, so the saved date and the log stay as they are.
+        return {"fund_cents": body.fund_cents, "fund_as_of": stored["fund_as_of"]}
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    as_of, set_at = (None, None) if body.fund_cents is None else (dt.date.today().isoformat(), now)
+    as_of, set_at = (None, None) if body.fund_cents is None else (clock.household_today(user).isoformat(), now)
     conn.execute("UPDATE households SET fund_cents=?, fund_as_of=?, fund_set_at=? WHERE id=?",
                  (body.fund_cents, as_of, set_at, user["household_id"]))
+    summary = ("cleared the emergency fund balance" if body.fund_cents is None
+               else f"set the emergency fund to {_money(user, body.fund_cents)}")
+    _log_after_acct(user, "fund.set", summary)
     return {"fund_cents": body.fund_cents, "fund_as_of": as_of}
 
 
@@ -972,47 +1363,66 @@ class FundCategory(BaseModel):
     category_id: StrictInt | None = Field(..., ge=0, lt=2**31)   # 0 = no staging bucket; null = the one named "Emergency fund"
 
 
-@app.patch("/api/household/fund-category")
-def set_fund_category(body: FundCategory, user=Depends(current_user), conn=Depends(acct)):
+@app.patch("/api/household/fund-category", summary="Choose the category that holds money for the emergency fund", tags=["Household"])
+def set_fund_category(body: FundCategory, user=Depends(allow("manage")), conn=Depends(acct),
+                      scope=Depends(visible_scope)):
     """Which budget category holds money waiting to go to the emergency fund (the "staging bucket").
     Only changes labels: the budget maths never depends on it. Any member can change it."""
+    visible = _scope_of(scope)
     if body.category_id:
-        c = household_conn(user["household_id"]).execute(
+        c = household_conn(user["household_id"], clock.household_today(user)).execute(
             "SELECT archived FROM categories WHERE id=?", (body.category_id,)).fetchone()
         if c is None:
             raise HTTPException(404, "No such category")
+        _must_use(visible, body.category_id)
         if c["archived"]:
             raise core.BudgetError("That category is retired. Pick one you still use.")
+    stored = conn.execute("SELECT fund_category_id FROM households WHERE id=?", (user["household_id"],)).fetchone()
+    if stored["fund_category_id"] == body.category_id:
+        return {"ok": True}
     conn.execute("UPDATE households SET fund_category_id=? WHERE id=?", (body.category_id, user["household_id"]))
+    if body.category_id:
+        name = _cat_name(household_conn(user["household_id"], clock.household_today(user)), body.category_id)
+        summary = f"chose {name} as the category that holds money for the emergency fund"
+    else:
+        summary = "stopped using a category for the emergency fund"
+    _log_after_acct(user, "fund.set", summary)
     return {"ok": True}
 
 
-def _fund_category(conn, stored):
-    """The staging bucket's category id, or None. Not set yet: a category called "Emergency fund"."""
+def _fund_category(conn, stored, visible=None):
+    """The staging bucket's category id, or None. Not set yet: a category called "Emergency fund".
+    A scoped person gets None when the bucket is outside their categories."""
     if stored == 0:
         return None
     if stored is not None:
         row = conn.execute("SELECT id FROM categories WHERE id=? AND archived=0", (stored,)).fetchone()
-        return row["id"] if row else None
-    row = conn.execute("SELECT id FROM categories WHERE lower(name)='emergency fund' AND archived=0").fetchone()
-    return row["id"] if row else None
+    else:
+        row = conn.execute("SELECT id FROM categories WHERE lower(name)='emergency fund' AND archived=0").fetchone()
+    if row is None or (visible is not None and row["id"] not in visible):
+        return None
+    return row["id"]
 
 
-@app.get("/api/fund")
-def fund(user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/fund", summary="Emergency fund estimate from the entered balance and later transfers", tags=["Household"])
+def fund(user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """The emergency fund estimate: the balance last typed in, plus spends sent to the fund and
     minus adds that came from it, counting only entries logged after that balance was typed in
     (anything earlier is already in it). With no balance entered there's nothing to add to, so
-    only the count of logged transfers comes back. Interest isn't known here."""
+    only the count of logged transfers comes back. Interest isn't known here.
+    A scoped person sees only transfers in their categories; the estimate adds those only."""
+    visible = _scope_of(scope)
+    cond, cparams = scope_rules.condition("category_id", visible)
     entered, set_at = user["fund_cents"], user["fund_set_at"]
-    n = conn.execute("SELECT count(*) FROM transactions WHERE fund=1 AND kind IN ('spend','add')").fetchone()[0]
+    n = conn.execute(f"SELECT count(*) FROM transactions WHERE fund=1 AND kind IN ('spend','add') AND {cond}",
+                     cparams).fetchone()[0]
     if entered is None:
         return {"entered": None, "as_of": None, "estimate": None, "transfers": [], "logged": n}
     rows = conn.execute(
-        """SELECT t.id, t.ym, t.date, t.description, t.kind, t.amount_cents, c.name AS category
+        f"""SELECT t.id, t.ym, t.date, t.description, t.kind, t.amount_cents, c.name AS category
            FROM transactions t JOIN categories c ON c.id = t.category_id
-           WHERE t.fund=1 AND t.kind IN ('spend','add') AND t.created_at > ?
-           ORDER BY COALESCE(t.date, t.ym || '-01'), t.id""", (set_at or "",)).fetchall()
+           WHERE t.fund=1 AND t.kind IN ('spend','add') AND t.created_at > ? AND {cond}
+           ORDER BY COALESCE(t.date, t.ym || '-01'), t.id""", (set_at or "", *cparams)).fetchall()
     # spend amounts are positive (money went into the fund); add amounts are stored negative
     # (money came out of the fund into the budget), so the signed sum is the change in the fund.
     transfers = [{**dict(r), "change": r["amount_cents"]} for r in rows]
@@ -1031,7 +1441,7 @@ class VaultIn(BaseModel):
     category_id: StrictInt | None = Field(None, ge=1, lt=2**31)
 
 
-def _vault_check(conn, aconn, user, body: VaultIn, vid: int | None = None) -> str:
+def _vault_check(conn, aconn, user, body: VaultIn, vid: int | None = None, visible=None) -> str:
     name = " ".join(body.name.split())
     if not name:
         raise core.BudgetError("Give the vault a name")
@@ -1044,23 +1454,16 @@ def _vault_check(conn, aconn, user, body: VaultIn, vid: int | None = None) -> st
         c = conn.execute("SELECT archived FROM categories WHERE id=?", (body.category_id,)).fetchone()
         if c is None:
             raise core.BudgetError("That category doesn't exist any more. Reload and try again.")
+        _must_use(visible, body.category_id)
     if vid is not None:
-        old = conn.execute("SELECT valued FROM vaults WHERE id=?", (vid,)).fetchone()
-        if old is None:
-            raise HTTPException(404, "That vault was deleted. Reload to see the current ones.")
+        _vault_row(conn, vid, visible)
     return name
 
 
-def _vault_row(conn, vid: int):
-    v = conn.execute("SELECT * FROM vaults WHERE id=?", (vid,)).fetchone()
-    if v is None:
-        raise HTTPException(404, "That vault was deleted. Reload to see the current ones.")
-    return dict(v)
-
-
-@app.post("/api/vaults")
-def add_vault(body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
-    name = _vault_check(conn, aconn, user, body)
+@app.post("/api/vaults", summary="Add a vault", tags=["Vaults"])
+def add_vault(body: VaultIn, user=Depends(allow("manage")), conn=Depends(db), aconn=Depends(acct),
+              scope=Depends(visible_scope)):
+    name = _vault_check(conn, aconn, user, body, visible=_scope_of(scope))
     with core.tx(conn):
         if conn.execute("SELECT count(*) FROM vaults").fetchone()[0] >= V.MAX_VAULTS:
             raise core.BudgetError(f"That's the most vaults there can be ({V.MAX_VAULTS}). Delete one first.")
@@ -1068,14 +1471,17 @@ def add_vault(body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn
         vid = conn.execute("""INSERT INTO vaults(name, kind, owner_id, valued, where_note, category_id, sort)
                               VALUES (?,?,?,?,?,?,?)""",
                            (name, body.kind, body.owner_id, body.valued, " ".join(body.where_note.split()), body.category_id, sort)).lastrowid
+        _log(conn, user, "vault.add", f"added vault {name}", category_id=body.category_id)
     return {"id": vid}
 
 
-@app.put("/api/vaults/{vid}")
-def edit_vault(vid: PathId, body: VaultIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
-    name = _vault_check(conn, aconn, user, body, vid)
+@app.put("/api/vaults/{vid}", summary="Edit a vault", tags=["Vaults"])
+def edit_vault(vid: PathId, body: VaultIn, user=Depends(allow("manage")), conn=Depends(db), aconn=Depends(acct),
+               scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    name = _vault_check(conn, aconn, user, body, vid, visible)
     with core.tx(conn):
-        old = _vault_row(conn, vid)
+        old = _vault_row(conn, vid, visible)
         if old["valued"] != body.valued:   # switching how it's valued starts that side fresh
             if body.valued == "typed":
                 conn.execute("DELETE FROM vault_holdings WHERE vault_id=?", (vid,))
@@ -1084,15 +1490,24 @@ def edit_vault(vid: PathId, body: VaultIn, user=Depends(current_user), conn=Depe
                 conn.execute("DELETE FROM vault_balances WHERE vault_id=? AND typed=1", (vid,))
         conn.execute("UPDATE vaults SET name=?, kind=?, owner_id=?, valued=?, where_note=?, category_id=? WHERE id=?",
                      (name, body.kind, body.owner_id, body.valued, " ".join(body.where_note.split()), body.category_id, vid))
+        new = _vault_row(conn, vid)
+        if _changed(old, new, ignore=("created_at",)):
+            summary = f"renamed vault {old['name']} to {name}" if old["name"] != name else f"edited vault {name}"
+            _log(conn, user, "vault.edit", summary, category_id=body.category_id)
     return {"ok": True}
 
 
-@app.delete("/api/vaults/{vid}")
-def delete_vault(vid: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/vaults/{vid}", summary="Delete a vault, its balance history and holdings", tags=["Vaults"])
+def delete_vault(vid: PathId, user=Depends(allow("delete")), conn=Depends(db), aconn=Depends(acct),
+        body: Annotated[StepUp | None, Body()] = None, scope=Depends(visible_scope)):
     """The vault, its balance history and holdings go. The budget is untouched."""
+    visible = _scope_of(scope)
+    _step_up_if_needed(aconn, user, "delete", body)
     with core.tx(conn):
-        if not conn.execute("DELETE FROM vaults WHERE id=?", (vid,)).rowcount:
+        v = conn.execute("SELECT name, category_id FROM vaults WHERE id=?", (vid,)).fetchone()
+        if v is None or not _visible_vault(dict(v), visible) or not conn.execute("DELETE FROM vaults WHERE id=?", (vid,)).rowcount:
             raise HTTPException(404, "That vault was already deleted.")
+        _log(conn, user, "vault.delete", f"deleted vault {v['name']}")
     return {"ok": True}
 
 
@@ -1100,15 +1515,19 @@ class VaultBalanceIn(BaseModel):
     cents: StrictInt = Field(..., ge=0, lt=10**11)   # debts: the amount owed, as a positive number
 
 
-@app.post("/api/vaults/{vid}/balance")
-def set_vault_balance(vid: PathId, body: VaultBalanceIn, user=Depends(current_user), conn=Depends(db)):
-    v = _vault_row(conn, vid)
+@app.post("/api/vaults/{vid}/balance", summary="Set the balance of a vault valued by a typed balance", tags=["Vaults"])
+def set_vault_balance(vid: PathId, body: VaultBalanceIn, user=Depends(allow("manage")), conn=Depends(db),
+                      scope=Depends(visible_scope)):
+    v = _vault_row(conn, vid, _scope_of(scope))
     if v["valued"] != "typed":
         raise core.BudgetError("This vault is valued by its holdings. Import a positions file to update it.")
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute("""INSERT INTO vault_balances(vault_id, day, cents, typed, set_at) VALUES (?,?,?,1,?)
-                    ON CONFLICT(vault_id, day) DO UPDATE SET cents=excluded.cents, typed=1, set_at=excluded.set_at""",
-                 (vid, dt.date.today().isoformat(), body.cents, now))
+    with core.tx(conn):
+        conn.execute("""INSERT INTO vault_balances(vault_id, day, cents, typed, set_at) VALUES (?,?,?,1,?)
+                        ON CONFLICT(vault_id, day) DO UPDATE SET cents=excluded.cents, typed=1, set_at=excluded.set_at""",
+                     (vid, clock.household_today(user).isoformat(), body.cents, now))
+        _log(conn, user, "vault.balance", f"set the balance of {v['name']} to {_money(user, body.cents)}",
+             category_id=v["category_id"])
     return {"ok": True}
 
 
@@ -1132,10 +1551,11 @@ def _positions(body: PositionsIn) -> dict:
     return p
 
 
-@app.post("/api/vaults/{vid}/positions/preview")
-def preview_positions(vid: PathId, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/vaults/{vid}/positions/preview", summary="Preview a positions export without saving it", tags=["Vaults"])
+def preview_positions(vid: PathId, body: PositionsIn, user=Depends(allow("manage")), conn=Depends(db),
+                      scope=Depends(visible_scope)):
     """Read a positions export without saving anything."""
-    v = _vault_row(conn, vid)
+    v = _vault_row(conn, vid, _scope_of(scope))
     if v["valued"] != "holdings":
         raise core.BudgetError("This vault is valued by a balance you type. Switch it to holdings in Edit first.")
     p = _positions(body)
@@ -1143,11 +1563,12 @@ def preview_positions(vid: PathId, body: PositionsIn, user=Depends(current_user)
     return p
 
 
-@app.post("/api/vaults/{vid}/positions")
-def import_positions(vid: PathId, body: PositionsIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/vaults/{vid}/positions", summary="Replace a vault's holdings with a positions export", tags=["Vaults"])
+def import_positions(vid: PathId, body: PositionsIn, user=Depends(allow("manage")), conn=Depends(db),
+                     scope=Depends(visible_scope)):
     """Replace the vault's holdings with the file's positions. Only symbols, names, share counts
     and values are kept; the file itself isn't stored."""
-    v = _vault_row(conn, vid)
+    v = _vault_row(conn, vid, _scope_of(scope))
     if v["valued"] != "holdings":
         raise core.BudgetError("This vault is valued by a balance you type. Switch it to holdings in Edit first.")
     p = _positions(body)
@@ -1161,7 +1582,10 @@ def import_positions(vid: PathId, body: PositionsIn, user=Depends(current_user),
                          [(vid, r["symbol"], r["label"], r["name"],
                            None if r["shares"] is None else round(r["shares"] * 1e6), r["value_cents"], int(r["cash"]), now)
                           for r in p["rows"]])
-        V.snapshot(conn, vid, sum(r["value_cents"] for r in p["rows"]))
+        V.snapshot(conn, vid, sum(r["value_cents"] for r in p["rows"]), clock.household_today(user).isoformat())
+        n = len(p["rows"])
+        _log(conn, user, "vault.positions", f"imported {n} holding{'' if n == 1 else 's'} into {v['name']}",
+             category_id=v["category_id"])
     _refresh_prices_soon(user["household_id"], conn)
     return {"ok": True, "count": len(p["rows"]), "total_cents": sum(r["value_cents"] for r in p["rows"])}
 
@@ -1197,25 +1621,32 @@ def _members(aconn, hid: int) -> dict[int, str]:
         "SELECT id, display_name, username FROM users WHERE household_id=? ORDER BY id", (hid,))}
 
 
-def _all_vaults(conn, user) -> tuple[list[dict], dict | None]:
+def _all_vaults(conn, user, visible=None) -> tuple[list[dict], dict | None]:
     prices = {r["symbol"]: dict(r) for r in conn.execute("SELECT * FROM prices")}
-    vs = [V.value_vault(conn, dict(v), prices) for v in conn.execute("SELECT * FROM vaults ORDER BY sort, id")]
+    vs = []
+    for v in conn.execute("SELECT * FROM vaults ORDER BY sort, id"):
+        d = dict(v)
+        if not _visible_vault(d, visible):
+            continue
+        vs.append(V.value_vault(conn, d, prices))
     for v in vs:   # remember today's value of each holdings vault for the history chart
         if v["valued"] == "holdings" and v["value_cents"] is not None:
-            V.snapshot(conn, v["id"], v["value_cents"] - v["contrib_cents"])
-    f = fund(user, conn)
+            V.snapshot(conn, v["id"], v["value_cents"] - v["contrib_cents"], clock.household_today(user).isoformat())
+    f = fund(user, conn, scope=visible)
     ef = None if f["estimate"] is None else {
         "id": "fund", "name": "Emergency fund", "kind": "cash", "owner_id": None, "valued": "typed", "where_note": "",
         "category_id": None, "value_cents": f["estimate"], "day_cents": 0, "as_of": f["as_of"], "contrib_cents": 0, "builtin": True}
     return vs, ef
 
 
-@app.get("/api/networth")
-def networth(owner: Annotated[str, Query(max_length=20)] = "all", user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+@app.get("/api/networth", summary="Show vault values, totals by kind and owner, and history", tags=["Vaults"])
+def networth(owner: Annotated[str, Query(max_length=20)] = "all", user=Depends(allow("view")), conn=Depends(db), aconn=Depends(acct),
+             scope=Depends(visible_scope)):
     """Every vault's value, totals by kind and by person, and history. The Bank isn't included:
     budget money already has a job; it counts here once it lands in a vault."""
+    visible = _scope_of(scope)
     refreshing = _refresh_prices_soon(user["household_id"], conn)
-    vs, ef = _all_vaults(conn, user)
+    vs, ef = _all_vaults(conn, user, visible)
     rows = ([ef] if ef else []) + vs
     counted = [v for v in rows if v["value_cents"] is not None]
     by_kind: dict[str, int] = {}
@@ -1228,7 +1659,7 @@ def networth(owner: Annotated[str, Query(max_length=20)] = "all", user=Depends(c
     # The chart follows the person picked: "all", "joint" or a member id.
     mine = lambda v: owner == "all" or (owner == "joint" and not v["owner_id"]) or str(v["owner_id"]) == owner   # noqa: E731
     hist = V.history(conn, [v["id"] for v in vs if v["value_cents"] is not None and mine(v)], signs,
-                     extra_now=ef["value_cents"] if ef and mine(ef) else 0)
+                     extra_now=ef["value_cents"] if ef and mine(ef) else 0, today=clock.household_today(user))
     times = [v.get("price_time") for v in vs if v.get("price_time")]
     return {"vaults": rows, "total_cents": sum(v["value_cents"] for v in counted),
             "day_cents": sum(v["day_cents"] for v in counted), "by_kind": by_kind, "by_owner": by_owner,
@@ -1236,9 +1667,9 @@ def networth(owner: Annotated[str, Query(max_length=20)] = "all", user=Depends(c
             "history": hist, "price_time": max(times) if times else None, "refreshing": refreshing}
 
 
-@app.get("/api/vaults/{vid}")
-def vault_detail(vid: PathId, user=Depends(current_user), conn=Depends(db)):
-    v = _vault_row(conn, vid)
+@app.get("/api/vaults/{vid}", summary="Show one vault with its value, history and holdings", tags=["Vaults"])
+def vault_detail(vid: PathId, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
+    v = _vault_row(conn, vid, _scope_of(scope))
     refreshing = _refresh_prices_soon(user["household_id"], conn)
     prices = {r["symbol"]: dict(r) for r in conn.execute("SELECT * FROM prices")}
     out = V.value_vault(conn, v, prices)
@@ -1252,12 +1683,16 @@ def vault_detail(vid: PathId, user=Depends(current_user), conn=Depends(db)):
     return out
 
 
-@app.get("/api/household/backup")
-def household_backup(user=Depends(owner)):
-    """The whole budget as one SQLite file (a consistent copy, safe while in use)."""
+@app.post("/api/household/backup", summary="Download a consistent copy of the household database", tags=["Household"])
+def household_backup(body: StepUp, user=Depends(allow("export")), conn=Depends(acct)):
+    """The whole budget as one SQLite file (a consistent copy, safe while in use).
+
+    A POST, not a GET: the password goes in the body (never a URL or a log), and a link can't be
+    planted in a page to trigger it."""
+    _step_up(conn, user, body.password, body.code)
     import tempfile
     from starlette.background import BackgroundTask
-    src = household_conn(user["household_id"])
+    src = household_conn(user["household_id"], clock.household_today(user))
     fd, tmp = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     dst = __import__("sqlite3").connect(tmp)
@@ -1266,59 +1701,217 @@ def household_backup(user=Depends(owner)):
     dst.close()
     safe = "-".join("".join(ch if ch.isalnum() else " " for ch in user["household_name"]).split()) or "budget"
     return FileResponse(tmp, media_type="application/vnd.sqlite3",
-                        filename=f"{safe}-{dt.date.today().isoformat()}.db",
+                        filename=f"{safe}-{clock.household_today(user).isoformat()}.db",
                         background=BackgroundTask(lambda: os.path.exists(tmp) and os.unlink(tmp)))
 
 
-class InviteIn(BaseModel):
+class InviteIn(StepUp):
     email: str = Field("", max_length=254)
+    role: Literal["owner", "partner", "member", "viewer"] = "member"
 
 
-@app.post("/api/household/invites")
-def create_invite(body: InviteIn, request: Request, user=Depends(owner), conn=Depends(acct)):
+def _check_grant(user: dict, role: str) -> None:
+    if role == roles.OWNER:
+        raise HTTPException(403, "Only the Owner can make someone the Owner, with Hand over ownership.")
+    if role not in roles.grantable(user["role"]):
+        can = " or ".join(roles.LABEL[r] for r in roles.grantable(user["role"])) or "no role"
+        raise HTTPException(403, f"Your role ({roles.LABEL[user['role']]}) can give people only {can}.")
+
+
+@app.post("/api/household/invites", summary="Invite someone to this household with a role", tags=["Household"])
+def create_invite(body: InviteIn, request: Request, user=Depends(allow("invite")), conn=Depends(acct)):
+    # An invite adds a new login to this budget. Without the password here, a stolen cookie could invite
+    # itself, join with a password it chose, get made owner, and then pass every other step-up.
+    _check_grant(user, body.role)
+    _step_up(conn, user, body.password, body.code)
     if _limited(f"invite|{user['id']}", 20, 86400):
         raise HTTPException(429, "That's a lot of invites for one day. Try again tomorrow.")
     _hit(f"invite|{user['id']}")
     email = accounts.clean_email(body.email) if body.email.strip() else None
     token = accounts.make_token(conn, "invite", household_id=user["household_id"], email=email, created_by=user["id"])
+    conn.execute("UPDATE tokens SET role=? WHERE token_hash=?", (body.role, sha(token)))
     link = _link(request, "join", token)
     if email and accounts.email_enabled():
         accounts.send_email(email, f"{user['display_name']} invited you to {user['household_name']}",
                             f"{user['display_name']} invited you to share their budget, \"{user['household_name']}\".\n\n"
                             f"Create your login here:\n\n{link}\n\nThe link works for 7 days.")
+    _log_after_acct(user, "household.invite", f"created an invite for a {roles.LABEL[body.role]}")
     return {"link": link, "emailed": bool(email and accounts.email_enabled())}
 
 
-@app.delete("/api/household/invites/{rowid}")
-def cancel_invite(rowid: PathId, user=Depends(owner), conn=Depends(acct)):
-    conn.execute("DELETE FROM tokens WHERE rowid=? AND kind='invite' AND household_id=?", (rowid, user["household_id"]))
+@app.delete("/api/household/invites/{rowid}", summary="Cancel an unused invitation", tags=["Household"])
+def cancel_invite(rowid: PathId, user=Depends(allow("invite")), conn=Depends(acct)):
+    n = conn.execute("DELETE FROM tokens WHERE rowid=? AND kind='invite' AND household_id=?", (rowid, user["household_id"])).rowcount
+    if n:
+        _log_after_acct(user, "household.invite_cancel", "cancelled an invite")
     return {"ok": True}
 
 
-class MemberPatch(BaseModel):
-    role: Literal["owner", "member"]
+class MemberPatch(StepUp):
+    role: Literal["owner", "partner", "member", "viewer"]
 
 
-@app.patch("/api/household/members/{uid}")
-def set_role(uid: PathId, body: MemberPatch, user=Depends(owner), conn=Depends(acct)):
+def _target(conn, user: dict, uid: int):
+    """Someone else in this household whom this person may manage, or a 403/404 saying why."""
+    m = conn.execute("SELECT id, role, display_name FROM users WHERE id=? AND household_id=?", (uid, user["household_id"])).fetchone()
+    if m is None:
+        raise HTTPException(404, "That person isn't in this household.")
+    if m["id"] == user["id"]:
+        raise HTTPException(403, "You can't change your own role. Ask the household Owner.")
+    if m["role"] == roles.OWNER:
+        raise HTTPException(403, "Nobody can change or remove the Owner. The Owner can hand over ownership first.")
+    if not roles.may_manage(user["role"], m["role"]):
+        raise HTTPException(403, f"Your role ({roles.LABEL[user['role']]}) can't change a {roles.LABEL[m['role']]}. Ask the household Owner.")
+    return m
+
+
+@app.patch("/api/household/members/{uid}", summary="Change a member's role", tags=["Household"])
+def set_role(uid: PathId, body: MemberPatch, user=Depends(allow("invite")), conn=Depends(acct)):
+    _check_grant(user, body.role)
+    _target(conn, user, uid)
+    # Making someone a Partner hands them nearly everything, so it asks for the password.
+    # Lowering a role only takes power away, so it doesn't.
+    if body.role == roles.PARTNER:
+        _step_up(conn, user, body.password, body.code)
     with core.tx(conn):
-        m = conn.execute("SELECT id FROM users WHERE id=? AND household_id=?", (uid, user["household_id"])).fetchone()
-        if m is None:
-            raise HTTPException(404)
+        m = _target(conn, user, uid)   # again: the step-up let other requests run while it hashed
         conn.execute("UPDATE users SET role=? WHERE id=?", (body.role, uid))
-        if not conn.execute("SELECT 1 FROM users WHERE household_id=? AND role='owner'", (user["household_id"],)).fetchone():
-            raise accounts.AccountError("A household needs at least one owner.")
-    return {"ok": True}
+        if body.role in (roles.OWNER, roles.PARTNER):
+            # Owners and Partners always see every category; a later demotion starts from "all".
+            conn.execute("UPDATE users SET scoped=0 WHERE id=? AND household_id=?", (uid, user["household_id"]))
+            conn.execute("DELETE FROM member_scope WHERE household_id=? AND user_id=?", (user["household_id"], uid))
+        if not roles.can(body.role, "export"):
+            # Members and Viewers can't hold AI keys; a demotion takes theirs away.
+            conn.execute("DELETE FROM ai_keys WHERE user_id=?", (uid,))
+    if m["role"] != body.role:
+        _log_after_acct(user, "household.role",
+                        f"changed {_person_name(m)} from {roles.LABEL[m['role']]} to {roles.LABEL[body.role]}")
+    return {"ok": True, "role": body.role, "was": m["role"]}
 
 
-@app.delete("/api/household/members/{uid}")
-def remove_member(uid: PathId, user=Depends(owner), conn=Depends(acct)):
+@app.delete("/api/household/members/{uid}", summary="Remove a member's login; their past entries stay", tags=["Household"])
+def remove_member(uid: PathId, user=Depends(allow("invite")), conn=Depends(acct)):
     """Removes the login. Their past entries stay, still labeled with their name."""
     with core.tx(conn):
         if uid == user["id"]:
-            raise accounts.AccountError("You can't remove yourself. Make someone else owner first, or delete the household.")
-        if conn.execute("DELETE FROM users WHERE id=? AND household_id=?", (uid, user["household_id"])).rowcount == 0:
-            raise HTTPException(404)
+            raise accounts.AccountError("You can't remove yourself. Hand over ownership first, or delete the household.")
+        m = _target(conn, user, uid)
+        conn.execute("DELETE FROM users WHERE id=? AND household_id=?", (uid, user["household_id"]))
+    _log_after_acct(user, "household.remove", f"removed {_person_name(m)} from the household")
+    return {"ok": True}
+
+
+SCOPE_MAX = 500   # categories one person can be limited to; also keeps the insert well under SQLite's limits
+
+
+class ScopeIn(BaseModel):
+    all: StrictBool
+    # A hard bound for the body (the input-hardening test requires one); the API allows 500
+    # distinct categories and refuses more with a plain 400.
+    category_ids: list[StrictId] = Field(default_factory=list, max_length=SCOPE_MAX * 20)
+
+
+def _scope_member(conn, user: dict, uid: int, *, write: bool = False):
+    m = conn.execute("SELECT id, role, display_name FROM users WHERE id=? AND household_id=?",
+                     (uid, user["household_id"])).fetchone()
+    if m is None:
+        raise HTTPException(404, "That person isn't in this household.")
+    if write:
+        if m["role"] in (roles.OWNER, roles.PARTNER):
+            raise HTTPException(400, "Owner and Partner always see every category.")
+        if not roles.may_set_scope(user["role"], m["role"]):
+            raise HTTPException(403, f"Your role ({roles.LABEL[user['role']]}) can't change a {roles.LABEL[m['role']]}. Ask the household Owner.")
+    return m
+
+
+@app.get("/api/household/members/{uid}/scope", summary="Show which categories a member can see", tags=["Household"])
+def member_scope_get(uid: PathId, user=Depends(allow("view")), conn=Depends(acct), scope=Depends(visible_scope)):
+    """The categories one member of this household can see. Everyone in the household may ask,
+    but the answer only names categories the caller can see too: a limited caller never learns
+    an id outside their own scope. Owner and Partner rows are always all."""
+    _scope_member(conn, user, uid)
+    all_cats, ids = roles.stored_scope(conn, user["household_id"], uid)
+    if all_cats:
+        return {"all": True, "category_ids": []}
+    # A category deleted or archived drops out of the scope. The stored rows are cleaned up in
+    # a later change; filtering here keeps an older row from surfacing it again.
+    hconn = household_conn(user["household_id"], clock.household_today(user))
+    live = {r["id"] for r in hconn.execute("SELECT id FROM categories WHERE archived=0")}
+    shown = ids & live
+    caller_ids = roles.visible_categories(conn, user["household_id"], user)
+    if caller_ids is not None:
+        shown &= caller_ids
+    return {"all": False, "category_ids": sorted(shown)}
+
+
+@app.put("/api/household/members/{uid}/scope", summary="Limit a member to chosen categories, or give them all", tags=["Household"])
+def member_scope_set(uid: PathId, body: ScopeIn, user=Depends(allow("invite")), conn=Depends(acct),
+                     scope=Depends(visible_scope)):
+    """Limit a Member or Viewer to chosen categories, or give them all of them again."""
+    visible = _scope_of(scope)
+    m = _scope_member(conn, user, uid, write=True)
+    if body.all and body.category_ids:
+        raise HTTPException(400, "Choose all categories or a list, not both.")
+    wanted = sorted(set(body.category_ids))
+    if len(wanted) > SCOPE_MAX:
+        raise HTTPException(400, f"Choose at most {SCOPE_MAX} categories.")
+    hid = user["household_id"]
+    hconn = household_conn(hid, clock.household_today(user))
+    live = {r["id"] for r in hconn.execute("SELECT id FROM categories WHERE archived=0")}
+    if not body.all and any(cid not in live for cid in wanted):
+        raise HTTPException(400, "One of those categories isn't in this household.")
+    for cid in wanted:
+        _must_use(visible, cid)
+    before_all, before_ids = roles.stored_scope(conn, hid, uid)
+    with core.tx(conn):
+        if body.all:
+            conn.execute("UPDATE users SET scoped=0 WHERE id=? AND household_id=?", (uid, hid))
+        else:
+            conn.execute("UPDATE users SET scoped=1 WHERE id=? AND household_id=?", (uid, hid))
+        conn.execute("DELETE FROM member_scope WHERE household_id=? AND user_id=?", (hid, uid))
+        if not body.all and wanted:
+            conn.executemany("INSERT INTO member_scope(household_id, user_id, category_id) VALUES (?,?,?)",
+                             [(hid, uid, cid) for cid in wanted])
+    after_all, after_ids = roles.stored_scope(conn, hid, uid)
+    # Stored rows may still name a category archived or deleted since, so compare what the
+    # person can actually see now: repeating the scope GET showed must log nothing.
+    if (before_all, before_ids & live) != (after_all, after_ids):
+        name = _person_name(m)
+        if after_all:
+            summary = f"gave {name} all categories"
+        elif not after_ids:
+            summary = f"limited {name} to no categories"
+        else:
+            n = len(after_ids)
+            summary = f"limited {name} to {n} categor{'y' if n == 1 else 'ies'}"
+        _log_after_acct(user, "household.scope", summary)
+    return {"all": after_all, "category_ids": sorted(after_ids)}
+
+
+class TransferIn(StepUp):
+    user_id: StrictInt = Field(ge=1, lt=2**31)
+
+
+@app.post("/api/household/transfer", summary="Make another member the Owner; the old Owner becomes a Partner", tags=["Household"])
+def transfer_owner(body: TransferIn, user=Depends(allow("owner")), conn=Depends(acct)):
+    """Hand the household to someone else in it. Both changes happen together or not at all, so
+    there is always exactly one Owner (the unique index ux_one_owner backs this up). The old Owner
+    becomes a Partner."""
+    _step_up(conn, user, body.password, body.code)
+    with core.tx(conn):
+        m = conn.execute("SELECT id, display_name FROM users WHERE id=? AND household_id=?", (body.user_id, user["household_id"])).fetchone()
+        if m is None:
+            raise HTTPException(404, "That person isn't in this household.")
+        if m["id"] == user["id"]:
+            raise accounts.AccountError("You're already the Owner.")
+        if conn.execute("UPDATE users SET role='partner' WHERE id=? AND role='owner'", (user["id"],)).rowcount != 1:
+            raise HTTPException(409, "Ownership changed just now. Refresh and try again.")
+        conn.execute("UPDATE users SET role='owner' WHERE id=?", (body.user_id,))
+        # Owners and Partners always see every category; a later demotion starts from "all".
+        for uid in (user["id"], body.user_id):
+            conn.execute("UPDATE users SET scoped=0 WHERE id=? AND household_id=?", (uid, user["household_id"]))
+            conn.execute("DELETE FROM member_scope WHERE household_id=? AND user_id=?", (user["household_id"], uid))
+    _log_after_acct(user, "household.transfer", f"handed ownership of the household to {_person_name(m)}")
     return {"ok": True}
 
 
@@ -1326,8 +1919,8 @@ class PasswordConfirm(BaseModel):
     password: str = Field(max_length=200)
 
 
-@app.post("/api/household/delete")
-def delete_household(body: PasswordConfirm, request: Request, response: Response, user=Depends(owner), conn=Depends(acct)):
+@app.post("/api/household/delete", summary="Permanently delete the household's budget and every login in it", tags=["Household"])
+def delete_household(body: PasswordConfirm, request: Request, response: Response, user=Depends(allow("owner")), conn=Depends(acct)):
     """Permanently deletes the household's budget file and every login in it."""
     if not _pw_ok(user, body.password, conn):
         raise accounts.AccountError("That password isn't right.")
@@ -1336,6 +1929,11 @@ def delete_household(body: PasswordConfirm, request: Request, response: Response
         conn.execute("DELETE FROM tokens WHERE household_id=? OR user_id IN (SELECT id FROM users WHERE household_id=?)", (hid, hid))
         conn.execute("DELETE FROM users WHERE household_id=?", (hid,))
         conn.execute("DELETE FROM households WHERE id=?", (hid,))
+    # The log lives in the household's own file, so this last row goes with the file. Recording it
+    # first keeps the "every household change is recorded" rule true right up to the delete.
+    hconn = household_conn(hid, clock.household_today(user))
+    with core.tx(hconn):
+        activity.record(hconn, user, "household.delete", "deleted the household")
     close_household(hid)
     for suffix in ("", "-wal", "-shm"):
         p = Path(str(accounts.household_path(DATA_DIR, hid)) + suffix)
@@ -1346,34 +1944,59 @@ def delete_household(body: PasswordConfirm, request: Request, response: Response
 
 
 class AccountPatch(BaseModel):
-    display_name: str | None = Field(None, min_length=1, max_length=60)
+    display_name: CleanName | None = Field(None, max_length=60)
     email: str | None = Field(None, max_length=254)
     theme: Literal["bank", "paper", "system"] | None = None
     accent: Literal["teal", "blue", "violet", "rose", "amber", "green", "graphite", "gold"] | None = None
     style: Literal["sleek", "stone"] | None = None
+    # Only needed when the email changes (see _step_up).
+    password: str | None = Field(None, max_length=200)
+    code: str | None = Field(None, max_length=40)
 
 
-@app.patch("/api/account")
-def edit_account(body: AccountPatch, request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.patch("/api/account", summary="Update your display name, email, theme, accent and text style", tags=["Account"])
+def edit_account(body: AccountPatch, request: Request, user=Depends(allow("self")), conn=Depends(acct)):
     out = {"ok": True}
-    if body.theme:
-        conn.execute("UPDATE users SET theme=? WHERE id=?", (body.theme, user["id"]))
-    if body.accent:
-        conn.execute("UPDATE users SET accent=? WHERE id=?", (body.accent, user["id"]))
-    if body.style:
-        conn.execute("UPDATE users SET style=? WHERE id=?", (body.style, user["id"]))
-    if body.display_name:
-        conn.execute("UPDATE users SET display_name=? WHERE id=?", (body.display_name.strip(), user["id"]))
-        hconn = household_conn(user["household_id"])
-        accounts.sync_member(hconn, {**user, "display_name": body.display_name.strip()})
-    if body.email is not None and body.email.strip() != (user["email"] or ""):
+    email_changing = body.email is not None and body.email.strip() != (user["email"] or "")
+    if email_changing:
+        # Before anything is saved, so a refused change leaves the account untouched.
+        _step_up(conn, user, body.password, body.code)
+    # Check every field before writing any, and save them in one transaction: a 400 or 422 must
+    # leave the account exactly as it was (the connection is otherwise autocommit).
+    display_name = None
+    if body.display_name is not None:
+        display_name = accounts.one_line(body.display_name)
+        if not display_name:
+            raise accounts.AccountError("Enter your name.")
+    email = None
+    if email_changing:
         email = accounts.clean_email(body.email)
         if conn.execute("SELECT 1 FROM users WHERE (email=? OR username=?) AND id != ?", (email, email, user["id"])).fetchone():
             raise accounts.AccountError("Another account already uses that email.")
         if _limited(f"resend|{user['id']}", 3, 3600):
             raise HTTPException(429, "Too many emails sent. Try again in an hour.")
         _hit(f"resend|{user['id']}")
-        _send_verify(conn, request, user["id"], email)  # the address changes once they click the link
+    with core.tx(conn):
+        if body.theme:
+            conn.execute("UPDATE users SET theme=? WHERE id=?", (body.theme, user["id"]))
+        if body.accent:
+            conn.execute("UPDATE users SET accent=? WHERE id=?", (body.accent, user["id"]))
+        if body.style:
+            conn.execute("UPDATE users SET style=? WHERE id=?", (body.style, user["id"]))
+        if display_name:
+            conn.execute("UPDATE users SET display_name=? WHERE id=?", (display_name, user["id"]))
+        if email_changing:
+            if user["email"]:
+                # Tell the old address, so a real owner hears about a takeover attempt. No link or token inside.
+                accounts.send_email(user["email"], "Banktab: a new email address was requested",
+                                    f"Someone asked to change the email on your Banktab account to {email}.\n\n"
+                                    "The address only changes if the link sent to the new one is clicked. If this wasn't you, "
+                                    "change your password now and use 'Sign out other devices'.")
+            _send_verify(conn, request, user["id"], email)  # the address changes once they click the link
+    if display_name:
+        hconn = household_conn(user["household_id"], clock.household_today(user))
+        accounts.sync_member(hconn, {**user, "display_name": display_name})
+    if email_changing:
         out["verify_sent"] = True
     return out
 
@@ -1383,8 +2006,8 @@ class PasswordChange(BaseModel):
     new: str = Field(max_length=200)
 
 
-@app.post("/api/account/password")
-def change_password(body: PasswordChange, request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/account/password", summary="Change your password", tags=["Account"])
+def change_password(body: PasswordChange, request: Request, user=Depends(allow("self")), conn=Depends(acct)):
     if not _pw_ok(user, body.current, conn):
         raise accounts.AccountError("Your current password isn't right.")
     accounts.check_new_password(body.new)
@@ -1396,8 +2019,8 @@ def change_password(body: PasswordChange, request: Request, user=Depends(current
     return {"ok": True}
 
 
-@app.post("/api/account/logout-others")
-def logout_others(request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/account/logout-others", summary="Sign out your other sessions", tags=["Account"])
+def logout_others(request: Request, user=Depends(allow("self")), conn=Depends(acct)):
     n = conn.execute("DELETE FROM sessions WHERE user_id=? AND token_hash != ?",
                      (user["id"], sha(request.cookies.get(COOKIE, "")))).rowcount
     return {"signed_out": n}
@@ -1418,13 +2041,18 @@ class PasswordAndCode(BaseModel):
     code: str = Field(max_length=40)
 
 
-def _pw_ok(user: dict, password: str, conn) -> bool:
+_PW_OK, _PW_WRONG, _PW_STALE = "ok", "wrong", "stale"
+_STALE_ROLE = "Your role changed just now. Refresh and try again."
+
+
+def _pw_check(user: dict, password: str, conn) -> str:
     """Password confirm, hashing outside the global lock. The caller holds _lock on entry.
 
+    Returns "ok", "wrong", or "stale" when the password was right but the person's role or
+    household changed while we hashed, so a caller can say so instead of blaming the password.
     Attempts for one user run one at a time (the stripe lock), so a double-submit of the right
     password can't be refused because the first copy's attempt hadn't been refunded yet. The
-    attempt is counted first and refunded on success. If the password, household or role
-    changed while we hashed, the answer is no, so the caller never acts on a stale view."""
+    attempt is counted first and refunded when the password is right."""
     user_id = user["id"]
     k = f"pw|{user_id}"
     stripe = _stripe(k)
@@ -1437,24 +2065,34 @@ def _pw_ok(user: dict, password: str, conn) -> bool:
             raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
         row = conn.execute("SELECT password_hash FROM users WHERE id=?", (user_id,)).fetchone()
         if row is None:
-            return False
+            return _PW_WRONG
         stored = row["password_hash"]
         _hit(k)
         ok = _unlocked_verify(password, stored)
-        if ok:
-            fresh = conn.execute("SELECT password_hash, household_id, role FROM users WHERE id=?",
-                                 (user_id,)).fetchone()
-            ok = (fresh is not None and fresh["password_hash"] == stored
-                  and fresh["household_id"] == user["household_id"] and fresh["role"] == user["role"])
         if ok and _hits.get(k):
             _hits[k].pop()
-        return ok
+        if not ok:
+            return _PW_WRONG
+        fresh = conn.execute("SELECT password_hash, household_id, role FROM users WHERE id=?",
+                             (user_id,)).fetchone()
+        if fresh is None or fresh["password_hash"] != stored:
+            return _PW_WRONG
+        if fresh["household_id"] != user["household_id"] or fresh["role"] != user["role"]:
+            return _PW_STALE
+        return _PW_OK
     finally:
         stripe.release()
 
 
+def _pw_ok(user: dict, password: str, conn) -> bool:
+    return _pw_check(user, password, conn) == _PW_OK
+
+
 def _confirm_password(conn, user, password: str) -> None:
-    if not _pw_ok(user, password, conn):
+    status = _pw_check(user, password, conn)
+    if status == _PW_STALE:
+        raise HTTPException(409, _STALE_ROLE)
+    if status != _PW_OK:
         raise accounts.AccountError("Your password isn't right.")
 
 
@@ -1468,14 +2106,36 @@ def _confirm_code(conn, user, code: str) -> None:
         raise accounts.AccountError("That code isn't right. Use the newest code from your app, or a recovery code.")
 
 
-@app.get("/api/account/2fa")
-def twofa_status(user=Depends(current_user), conn=Depends(acct)):
+def _step_up(conn, user, password: str | None, code: str | None) -> None:
+    """Ask for the password (and a 2FA code when 2FA is on) before a risky action.
+
+    A stolen session cookie alone must not be able to change the email, mint a permanent AI key or
+    carry off the whole database. 403 = nothing was sent, 401 = it was wrong, 409 = your role
+    changed while the password was being checked (try again after refreshing), 429 = too many tries.
+    Uses the same rate-limit buckets as _confirm_password / _confirm_code, so guesses are shared."""
+    if not password:
+        raise HTTPException(403, "Enter your password to continue.")
+    try:
+        _confirm_password(conn, user, password)
+    except accounts.AccountError as e:
+        raise HTTPException(401, str(e)) from None
+    if user["totp_on_at"]:
+        if not (code or "").strip():
+            raise HTTPException(403, "Enter the 6-digit code from your authenticator app (or a recovery code).")
+        try:
+            _confirm_code(conn, user, code)
+        except accounts.AccountError as e:
+            raise HTTPException(401, str(e)) from None
+
+
+@app.get("/api/account/2fa", summary="Show whether two-step login is on and how many recovery codes are left", tags=["Account"])
+def twofa_status(user=Depends(allow("self")), conn=Depends(acct)):
     return {"on": bool(user["totp_on_at"]), "since": user["totp_on_at"],
             "recovery_left": _recovery_left(conn, user["id"]) if user["totp_on_at"] else 0}
 
 
-@app.post("/api/account/2fa/start")
-def twofa_start(body: PasswordOnly, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/account/2fa/start", summary="Start turning on two-step login and get a new secret to scan", tags=["Account"])
+def twofa_start(body: PasswordOnly, user=Depends(allow("self")), conn=Depends(acct)):
     """Step 1 of turning it on: a fresh secret to scan. Nothing changes until it's confirmed."""
     if user["totp_on_at"]:
         raise accounts.AccountError("Two-step login is already on.")
@@ -1486,8 +2146,8 @@ def twofa_start(body: PasswordOnly, user=Depends(current_user), conn=Depends(acc
     return {"secret": secret, "uri": link, "qr": totp.qr_svg_data_uri(link)}
 
 
-@app.post("/api/account/2fa/enable")
-def twofa_enable(body: CodeOnly, request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/account/2fa/enable", summary="Turn on two-step login by confirming a code and get recovery codes", tags=["Account"])
+def twofa_enable(body: CodeOnly, request: Request, user=Depends(allow("self")), conn=Depends(acct)):
     """Step 2: prove the app works by typing a code. Returns the recovery codes, shown once."""
     if user["totp_on_at"]:
         raise accounts.AccountError("Two-step login is already on.")
@@ -1508,8 +2168,8 @@ def twofa_enable(body: CodeOnly, request: Request, user=Depends(current_user), c
     return {"recovery_codes": codes}
 
 
-@app.post("/api/account/2fa/recovery-codes")
-def twofa_new_codes(body: PasswordAndCode, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/account/2fa/recovery-codes", summary="Replace your recovery codes", tags=["Account"])
+def twofa_new_codes(body: PasswordAndCode, user=Depends(allow("self")), conn=Depends(acct)):
     if not user["totp_on_at"]:
         raise accounts.AccountError("Two-step login is off.")
     _confirm_password(conn, user, body.password)
@@ -1519,8 +2179,8 @@ def twofa_new_codes(body: PasswordAndCode, user=Depends(current_user), conn=Depe
     return {"recovery_codes": codes}
 
 
-@app.post("/api/account/2fa/disable")
-def twofa_disable(body: PasswordAndCode, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/account/2fa/disable", summary="Turn off two-step login", tags=["Account"])
+def twofa_disable(body: PasswordAndCode, user=Depends(allow("self")), conn=Depends(acct)):
     if not user["totp_on_at"]:
         raise accounts.AccountError("Two-step login is already off.")
     _confirm_password(conn, user, body.password)
@@ -1545,10 +2205,11 @@ class SetupIn(BaseModel):
     income_cents: StrictInt = Field(0, ge=0, lt=10**10)
 
 
-@app.post("/api/setup")
-def setup(body: SetupIn, user=Depends(current_user), conn=Depends(db), aconn=Depends(acct)):
+@app.post("/api/setup", summary="Finish setting up the budget: categories, starting income and first budgets", tags=["Budget"])
+def setup(body: SetupIn, user=Depends(allow("manage")), conn=Depends(db), aconn=Depends(acct)):
     if user["setup_done"]:
         raise accounts.AccountError("This budget is already set up.")
+    added = 0
     with core.tx(conn):
         if conn.execute("SELECT count(*) FROM categories").fetchone()[0] == 0:
             for i, c in enumerate(body.categories, 1):
@@ -1556,32 +2217,42 @@ def setup(body: SetupIn, user=Depends(current_user), conn=Depends(db), aconn=Dep
                     continue
                 conn.execute("INSERT INTO categories(name, grp, sort, default_budget_cents, is_investment) VALUES (?,?,?,?,?)",
                              (c.name.strip(), c.grp or None, i, c.budget_cents, int(c.is_investment)))
+                added += 1
             if body.income_cents:
                 conn.execute("INSERT INTO income(name, amount_cents) VALUES ('Take-home pay', ?)", (body.income_cents,))
-        core.ensure_months(conn)
+        core.ensure_months(conn, core.ym_of(clock.household_today(user)))
         for c in conn.execute("SELECT id, default_budget_cents FROM categories").fetchall():
             for ym in core.open_months(conn):
                 conn.execute("INSERT OR IGNORE INTO month_budgets(ym, category_id, amount_cents) VALUES (?,?,?)",
                              (ym, c["id"], c["default_budget_cents"]))
+        _log(conn, user, "setup.done",
+             f"set up the budget with {added} categor{'y' if added == 1 else 'ies'}" if added
+             else "finished setting up the budget")
     aconn.execute("UPDATE households SET setup_done=1 WHERE id=?", (user["household_id"],))
     return {"ok": True}
 
 
 # ---------------------------------------------------------------- state
 
-def _cats(conn):
+def _cats(conn, visible=None):
+    cond, params = scope_rules.condition("id", visible)
     return [dict(r) for r in conn.execute(
         "SELECT id, name, grp, sort, default_budget_cents, budget_from_bills, archived, is_investment, goal_cents, goal_ym, track "
-        "FROM categories ORDER BY archived, sort, name")]
+        f"FROM categories WHERE {cond} ORDER BY archived, sort, name", params)]
 
 
-def _category_tags(conn):
+def _category_tags(conn, visible=None):
     tags = [dict(r) for r in conn.execute("SELECT id, name, icon, sort FROM category_tags ORDER BY sort, id")]
+    cond, params = scope_rules.condition("c.id", visible)
     members = {}
-    for r in conn.execute("SELECT m.tag_id, m.category_id FROM category_tag_members m JOIN categories c ON c.id = m.category_id"):
+    for r in conn.execute("SELECT m.tag_id, m.category_id FROM category_tag_members m JOIN categories c ON c.id = m.category_id"
+                          f" WHERE {cond}", params):
         members.setdefault(r["tag_id"], []).append(r["category_id"])
     for t in tags:
         t["category_ids"] = members.get(t["id"], [])
+    if visible is not None:
+        # A tag whose categories are all hidden would only show a name tied to nothing they can see.
+        tags = [t for t in tags if t["category_ids"]]
     return tags
 
 
@@ -1589,27 +2260,33 @@ def _tags(conn):
     return [dict(r) for r in conn.execute("SELECT id, name, kind, archived FROM tags ORDER BY archived, name")]
 
 
-@app.get("/api/state")
-def state(ym: YmQuery = None, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/state", summary="Everything the app needs for one month: categories, budgets, summary and entries", tags=["Budget"])
+def state(ym: YmQuery = None, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     # Read-only: household_conn (via db) has already created this month. See _roll_months.
+    visible = _scope_of(scope)
     months = [dict(r) for r in conn.execute("SELECT ym, status FROM months ORDER BY ym")]
     if ym is None:
         opens = [m["ym"] for m in months if m["status"] == "open"]
         ym = opens[-1] if opens else months[-1]["ym"]
     core.valid_ym(ym)
+    today = clock.household_today(user)
     return {
         "user": {**{k: user[k] for k in ("id", "username", "email", "display_name", "role", "theme", "accent", "style")},
                  "twofa": bool(user["totp_on_at"])},
+        # What this person's role allows, from the one permission map (app/roles.py). The screen uses
+        # it only to show or hide controls; every route checks the same map again.
+        "me": roles.summary(user["role"]),
         "household": {"id": user["household_id"], "name": user["household_name"], "setup_done": bool(user["setup_done"]),
                       "currency": user["currency"], "buffer_cents": user["buffer_cents"],
                       "fund_cents": user["fund_cents"], "fund_as_of": user["fund_as_of"],
-                      "fund_category_id": _fund_category(conn, user["fund_category_id"])},
-        "today": dt.date.today().isoformat(),
+                      "fund_category_id": _fund_category(conn, user["fund_category_id"], visible),
+                      "timezone": user["timezone"], "server_timezone": clock.server_zone_label()},
+        "today": today.isoformat(),
         "months": months,
-        "summary": core.month_summary(conn, ym),
-        "categories": _cats(conn),
+        "summary": core.month_summary(conn, ym, today, visible),
+        "categories": _cats(conn, visible),
         "tags": _tags(conn),
-        "category_tags": _category_tags(conn),
+        "category_tags": _category_tags(conn, visible),
         "users": [dict(r) for r in conn.execute("SELECT id, display_name FROM users")],
     }
 
@@ -1627,11 +2304,15 @@ LEFT JOIN users u ON u.id = t.entered_by
 """
 
 
-def _tx_out(rows):
+def _tx_out(rows, visible=None):
     out = []
     for r in rows:
         d = dict(r)
         d["tag_ids"] = [int(x) for x in (d.pop("tag_csv") or "").split(",") if x]
+        if visible is not None and d.get("kind") == "move" and not d.get("move_other"):
+            # The other half is hidden: the stored description names its category.
+            d["description"] = (f"Move {d.get('category') or ''} → another category" if d["amount_cents"] > 0
+                                else f"Move another category → {d.get('category') or ''}")
         out.append(d)
     return out
 
@@ -1670,8 +2351,11 @@ def _like(q):
     return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def _tx_where(ym, category_id, q, tag_id):
+def _tx_where(ym, category_id, q, tag_id, visible=None):  # noqa: PLR0913
     where, args = [], []
+    if category_id and visible is not None and category_id not in visible:
+        # A hidden category id looks like one that doesn't exist (404, not an empty list).
+        raise HTTPException(404, "No such category")
     if ym:
         where.append("t.ym = ?"); args.append(core.valid_ym(ym))
     if category_id:
@@ -1679,33 +2363,37 @@ def _tx_where(ym, category_id, q, tag_id):
     if tag_id:
         where.append("t.id IN (SELECT transaction_id FROM transaction_tags WHERE tag_id=?)"); args.append(tag_id)
     if q:
+        desc = _tx_desc(visible)
         rng = amount_range(q)
         if rng:   # a number: its amount range, or that text in a description / note ("Store 45")
-            where.append("(ABS(t.amount_cents) BETWEEN ? AND ? OR t.description LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')")
+            where.append(f"(ABS(t.amount_cents) BETWEEN ? AND ? OR ({desc}) LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')")
             args += [rng[0], rng[1], _like(q.strip()), _like(q.strip())]
         else:
-            where.append("(t.description LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')"); args += [_like(q), _like(q)]
+            where.append(f"(({desc}) LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')"); args += [_like(q), _like(q)]
     if not where:
         raise HTTPException(400, "Pick a month, category, tag or search")
+    cond, extra = scope_rules.condition("t.category_id", visible)
+    where.append(cond); args += extra
     return " AND ".join(where), args
 
 
-@app.get("/api/transactions")
+@app.get("/api/transactions", summary="List entries with optional month, category, text and tracker filters", tags=["Budget"])
 def transactions(ym: YmQuery = None, category_id: QueryId = None, q: Annotated[str | None, Query(max_length=200)] = None,
-                 tag_id: QueryId = None, user=Depends(current_user), conn=Depends(db)):
+                 tag_id: QueryId = None, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """The newest 2,000 matching entries. A tracker's list is never cut short: its page totals
     every entry. For a search's true totals, see /api/transactions/totals."""
-    where, args = _tx_where(ym, category_id, q, tag_id)
+    visible = _scope_of(scope)
+    where, args = _tx_where(ym, category_id, q, tag_id, visible)
     limit = "" if tag_id and not q else " LIMIT 2000"
-    sql = TX_SELECT + " WHERE " + where + " ORDER BY t.ym DESC, t.sort DESC, t.id DESC" + limit
-    return _tx_out(conn.execute(sql, args))
+    sql = _tx_select(visible) + " WHERE " + where + " ORDER BY t.ym DESC, t.sort DESC, t.id DESC" + limit
+    return _tx_out(conn.execute(sql, args), visible)
 
 
-@app.get("/api/transactions/totals")
+@app.get("/api/transactions/totals", summary="Count and total spending over every matching entry", tags=["Budget"])
 def transaction_totals(ym: YmQuery = None, category_id: QueryId = None, q: Annotated[str | None, Query(max_length=200)] = None,
-                       tag_id: QueryId = None, user=Depends(current_user), conn=Depends(db)):
+                       tag_id: QueryId = None, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """Count and spending over every match, however many there are (the list stops at 2,000)."""
-    where, args = _tx_where(ym, category_id, q, tag_id)
+    where, args = _tx_where(ym, category_id, q, tag_id, _scope_of(scope))
     n, spent = conn.execute(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN t.kind='spend' THEN t.amount_cents END), 0) FROM transactions t WHERE " + where,
         args).fetchone()
@@ -1771,19 +2459,25 @@ class EntryPatch(BaseModel):
     fund: StrictBool | None = None
 
 
-@app.get("/api/entries/{tx_id}")
-def get_entry(tx_id: PathId, user=Depends(current_user), conn=Depends(db)):
-    rows = _tx_out(conn.execute(TX_SELECT + " WHERE t.id=?", (tx_id,)))
+@app.get("/api/entries/{tx_id}", summary="Show one entry", tags=["Budget"])
+def get_entry(tx_id: PathId, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    cond, extra = scope_rules.condition("t.category_id", visible)
+    rows = _tx_out(conn.execute(_tx_select(visible) + f" WHERE t.id=? AND {cond}", (tx_id, *extra)), visible)
     if not rows:
         raise HTTPException(404, "That entry no longer exists")
     return rows[0]
 
 
-@app.get("/api/entries/{tx_id}/other")
-def get_move_other(tx_id: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/entries/{tx_id}/other", summary="Show the other half of a move", tags=["Budget"])
+def get_move_other(tx_id: PathId, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """The other half of a move."""
+    visible = _scope_of(scope)
+    cond, extra = scope_rules.condition("t.category_id", visible)
+    sub, sub_extra = scope_rules.condition("category_id", visible)
     rows = _tx_out(conn.execute(
-        TX_SELECT + " WHERE t.move_id = (SELECT move_id FROM transactions WHERE id=?) AND t.id != ?", (tx_id, tx_id)))
+        _tx_select(visible) + f" WHERE {cond} AND t.move_id = (SELECT move_id FROM transactions WHERE id=? AND "
+        + sub + ") AND t.id != ?", (*extra, tx_id, *sub_extra, tx_id)), visible)
     if not rows:
         raise HTTPException(404, "Not a move")
     return rows[0]
@@ -1823,39 +2517,68 @@ class _Once:
         return False
 
 
-@app.post("/api/entries")
-def create_entry(body: EntryIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/entries", summary="Add a spending, money-in or move entry", tags=["Budget"])
+def create_entry(body: EntryIn, request: Request, user=Depends(allow("spend")), conn=Depends(db),
+                 scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    _must_use(visible, body.category_id)
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
-        return once.done({"id": core.add_entry(conn, **body.model_dump(), user_id=user["id"])})
+        tid = core.add_entry(conn, **body.model_dump(), user_id=user["id"])
+        cat = _cat_name(conn, body.category_id)
+        amt = _money(user, body.amount_cents)
+        summary = f"spent {amt} in {cat}" if body.kind == "spend" else f"added {amt} to {cat}"
+        _log(conn, user, "entry.add", summary, category_id=body.category_id)
+        return once.done({"id": tid})
 
 
-@app.post("/api/moves")
-def create_move(body: MoveIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/moves", summary="Move money between two categories", tags=["Budget"])
+def create_move(body: MoveIn, request: Request, user=Depends(allow("move")), conn=Depends(db),
+                scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    _must_use(visible, body.from_id)
+    _must_use(visible, body.to_id)
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
-        return once.done({"move_id": core.add_move(conn, **body.model_dump(), user_id=user["id"])})
+        mid = core.add_move(conn, **body.model_dump(), user_id=user["id"])
+        _log(conn, user, "entry.move",
+             f"moved {_money(user, body.amount_cents)} from {_cat_name(conn, body.from_id)} to {_cat_name(conn, body.to_id)}")
+        return once.done({"move_id": mid})
 
 
-@app.post("/api/moves/split")
-def create_split_move(body: SplitMoveIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/moves/split", summary="Move money from several categories into one", tags=["Budget"])
+def create_split_move(body: SplitMoveIn, request: Request, user=Depends(allow("move")), conn=Depends(db),
+                      scope=Depends(visible_scope)):
     """One move into to_id from one or more categories, saved all together or not at all."""
+    visible = _scope_of(scope)
+    _must_use(visible, body.to_id)
+    for src in body.sources:
+        _must_use(visible, src.from_id)
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
         ids = core.add_split_move(conn, ym=body.ym, to_id=body.to_id, notes=body.notes, date=body.date, user_id=user["id"],
                                   sources=[(s.from_id, s.amount_cents) for s in body.sources])
+        total = sum(s.amount_cents for s in body.sources)
+        frm = ", ".join(_cat_name(conn, s.from_id) for s in body.sources)
+        _log(conn, user, "entry.move", f"moved {_money(user, total)} to {_cat_name(conn, body.to_id)} from {frm}")
         return once.done({"move_ids": ids})
 
 
-@app.post("/api/records")
-def create_record(body: RecordIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/records", summary="Add a tracking record with no month", tags=["Budget"])
+def create_record(body: RecordIn, request: Request, user=Depends(allow("spend")), conn=Depends(db),
+                  scope=Depends(visible_scope)):
+    # A tracking-only record has no category, so a limited person (who may use only their
+    # categories) can't add one.
+    _must_use(_scope_of(scope), None)
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
-        return once.done({"id": core.add_record(conn, **body.model_dump(), user_id=user["id"])})
+        rid = core.add_record(conn, **body.model_dump(), user_id=user["id"], today=clock.household_today(user))
+        _log(conn, user, "entry.add", f"added a tracking record of {_money(user, body.amount_cents)}")
+        return once.done({"id": rid})
 
 
 class BatchRow(BaseModel):
@@ -1871,10 +2594,14 @@ class BatchIn(BaseModel):
     rows: list[BatchRow] = Field(min_length=1, max_length=500)
 
 
-@app.post("/api/entries/batch")
-def create_batch(body: BatchIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/entries/batch", summary="Add several entries at once, all or nothing", tags=["Budget"])
+def create_batch(body: BatchIn, request: Request, user=Depends(allow("spend")), conn=Depends(db),
+                 scope=Depends(visible_scope)):
     """Several entries at once (the weekly catch-up grid). All or nothing: if any row is
     bad, nothing is saved and the error says which row."""
+    visible = _scope_of(scope)
+    for row in body.rows:
+        _must_use(visible, row.category_id)
     ids = []
     with _Once(request, conn) as once:
         if once.cached is not None:
@@ -1888,37 +2615,70 @@ def create_batch(body: BatchIn, request: Request, user=Depends(current_user), co
                                           description=r.description, notes=r.notes, date=r.date, user_id=user["id"]))
             except core.BudgetError as e:
                 raise core.BudgetError(f"Row {i}: {e}")
+        n = len(ids)
+        _log(conn, user, "entry.add", f"added {n} entr{'y' if n == 1 else 'ies'} in one batch")
         return once.done({"ids": ids})
 
 
-@app.patch("/api/entries/{tx_id}")
-def patch_entry(tx_id: PathId, body: EntryPatch, user=Depends(current_user), conn=Depends(db)):
+def _own_entry(conn, user: dict, tx_id: int, visible=None) -> None:
+    row = conn.execute("SELECT entered_by, kind, category_id FROM transactions WHERE id=?", (tx_id,)).fetchone()
+    if row is None or not scope_rules.sees(visible, row["category_id"]):
+        # Missing and hidden entries give the same 404, so a scoped person cannot tell them apart.
+        # A record has no category, so a scoped person doesn't see records either.
+        raise HTTPException(404, "That entry no longer exists")
+    if not roles.may_edit_entry(user, row["entered_by"], row["kind"]):
+        raise HTTPException(403, roles.entry_denied(user))
+
+
+@app.patch("/api/entries/{tx_id}", summary="Edit an entry", tags=["Budget"])
+def patch_entry(tx_id: PathId, body: EntryPatch, user=Depends(allow("spend")), conn=Depends(db),
+                scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
     fields = body.model_dump(exclude_unset=True)
+    _own_entry(conn, user, tx_id, visible)
+    if fields.get("category_id") is not None:
+        _must_use(visible, fields["category_id"])
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+        old_tags = _tag_ids(conn, tx_id)
         core.update_entry(conn, tx_id, **fields)
+        # update_entry gets the row again and raises 404 if it is gone, so `old` had a row.
+        new = conn.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+        if _changed(old, new, ignore=("updated_at",)) or _tag_ids(conn, tx_id) != old_tags:
+            # Read the kind from the stored row: a tracking record stays a record even if the patch sent `kind`.
+            summary, cid = _entry_summary(conn, new, "edited")
+            _log(conn, user, "entry.edit", summary, category_id=cid)
     return {"ok": True}
 
 
-@app.delete("/api/entries/{tx_id}")
-def remove_entry(tx_id: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/entries/{tx_id}", summary="Delete an entry", tags=["Budget"])
+def remove_entry(tx_id: PathId, user=Depends(allow("spend")), conn=Depends(db), scope=Depends(visible_scope)):
+    _own_entry(conn, user, tx_id, _scope_of(scope))
     with core.tx(conn):
+        old = conn.execute("SELECT kind, category_id FROM transactions WHERE id=?", (tx_id,)).fetchone()
         core.delete_entry(conn, tx_id)
+        summary, cid = _entry_summary(conn, old, "deleted")
+        _log(conn, user, "entry.delete", summary, category_id=cid)
     return {"ok": True}
 
 
 # ---------------------------------------------------------------- months & budgets
 
-@app.post("/api/months/{ym}/close")
-def close(ym: YmPath, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/months/{ym}/close", summary="Close a month so its entries and budgets lock", tags=["Budget"])
+def close(ym: YmPath, user=Depends(allow("manage")), conn=Depends(db)):
+    m = core.valid_ym(ym)
     with core.tx(conn):
-        core.close_month(conn, core.valid_ym(ym), user["id"])
+        core.close_month(conn, m, user["id"], clock.household_today(user))
+        _log(conn, user, "month.close", f"closed {core.ym_name(m)}")
     return {"ok": True}
 
 
-@app.post("/api/months/{ym}/reopen")
-def reopen(ym: YmPath, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/months/{ym}/reopen", summary="Reopen a closed month", tags=["Budget"])
+def reopen(ym: YmPath, user=Depends(allow("manage")), conn=Depends(db)):
+    m = core.valid_ym(ym)
     with core.tx(conn):
-        core.reopen_month(conn, core.valid_ym(ym))
+        core.reopen_month(conn, m)
+        _log(conn, user, "month.reopen", f"reopened {core.ym_name(m)}")
     return {"ok": True}
 
 
@@ -1926,10 +2686,18 @@ class Amount(BaseModel):
     amount_cents: StrictInt = Field(ge=0, lt=10**10)
 
 
-@app.put("/api/months/{ym}/budgets/{category_id}")
-def set_budget(ym: YmPath, category_id: PathId, body: Amount, user=Depends(current_user), conn=Depends(db)):
+@app.put("/api/months/{ym}/budgets/{category_id}", summary="Set one category's budget for a month", tags=["Budget"])
+def set_budget(ym: YmPath, category_id: PathId, body: Amount, user=Depends(allow("move")), conn=Depends(db),
+               scope=Depends(visible_scope)):
+    _must_use(_scope_of(scope), category_id)
+    m = core.valid_ym(ym)
     with core.tx(conn):
-        core.set_month_budget(conn, core.valid_ym(ym), category_id, body.amount_cents)
+        old = conn.execute("SELECT amount_cents FROM month_budgets WHERE ym=? AND category_id=?", (m, category_id)).fetchone()
+        core.set_month_budget(conn, m, category_id, body.amount_cents)
+        if old is None or old["amount_cents"] != body.amount_cents:
+            _log(conn, user, "month.budget",
+                 f"set the {core.ym_name(m)} budget for {_cat_name(conn, category_id)} to {_money(user, body.amount_cents)}",
+                 category_id=category_id)
     return {"ok": True}
 
 
@@ -1938,18 +2706,24 @@ class AssignIn(BaseModel):
     amount_cents: StrictInt = Field(gt=0, lt=10**10)
 
 
-@app.post("/api/months/{ym}/assign")
-def assign(ym: YmPath, body: AssignIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/months/{ym}/assign", summary="Give a category a budget out of Left to assign", tags=["Budget"])
+def assign(ym: YmPath, body: AssignIn, user=Depends(allow("move")), conn=Depends(db), scope=Depends(visible_scope)):
     """'Give it a job': raise one category's budget for this month out of Left to assign."""
+    _must_use(_scope_of(scope), body.category_id)
+    m = core.valid_ym(ym)
     with core.tx(conn):
-        core.assign_unassigned(conn, core.valid_ym(ym), body.category_id, body.amount_cents)
+        core.assign_unassigned(conn, m, body.category_id, body.amount_cents)
+        _log(conn, user, "month.assign",
+             f"gave {_cat_name(conn, body.category_id)} {_money(user, body.amount_cents)} from Left to assign in {core.ym_name(m)}",
+             category_id=body.category_id)
     return {"ok": True}
 
 
-@app.get("/api/history/{category_id}")
-def category_history(category_id: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/history/{category_id}", summary="Show budget, spending and balance for one category by month", tags=["Budget"])
+def category_history(category_id: PathId, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """Budget / spent / running balance for one category, every month.
     spent = purchases only; moved and added (money in, positive) are separate, as in month_summary."""
+    _must_see(_scope_of(scope), category_id)
     rows = conn.execute(
         """SELECT mb.ym, mb.amount_cents AS budget,
                   COALESCE(sum(CASE WHEN t.kind = 'spend' THEN t.amount_cents END), 0) AS spent,
@@ -1965,57 +2739,64 @@ def category_history(category_id: PathId, user=Depends(current_user), conn=Depen
     return out
 
 
-@app.get("/api/reports")
-def reports(start: MonthQuery, end: MonthQuery, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/reports", summary="Income, spending, budgets and bank totals by month and category", tags=["Budget"])
+def reports(start: MonthQuery, end: MonthQuery, user=Depends(allow("view")), conn=Depends(db),
+            scope=Depends(visible_scope)):
     """Per month and category: purchases ('spend' entries), money added ('add' entries), money moved
     in or out ('move', positive = in) and the month's budget, for months start..end inclusive.
     Moves aren't spending; they're returned so a category's money = budget + moved + added.
     to_fund is the part of spent that went to the emergency fund (still counted in spent).
     Also the total bank at the end of each month in the range."""
+    visible = _scope_of(scope)
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
-    rows = core.report_rows(conn, start, end)
+    rows = core.report_rows(conn, start, end, visible)
+    cond, extra = scope_rules.condition("category_id", visible)
     intents = conn.execute(
-        """SELECT COALESCE(intent, '') AS intent, sum(amount_cents) AS spent, count(*) AS n FROM transactions
-           WHERE ym BETWEEN ? AND ? AND kind='spend' GROUP BY 1""", (start, end)).fetchall()
-    bank = [{"ym": ym, "bank": cents} for ym, cents in core.bank_history(conn) if start <= ym <= end]
+        f"""SELECT COALESCE(intent, '') AS intent, sum(amount_cents) AS spent, count(*) AS n FROM transactions
+           WHERE ym BETWEEN ? AND ? AND kind='spend' AND {cond} GROUP BY 1""", (start, end, *extra)).fetchall()
+    bank = [{"ym": ym, "bank": cents} for ym, cents in core.bank_history(conn, visible) if start <= ym <= end]
     return {"rows": rows, "intents": [dict(r) for r in intents], "bank": bank}
 
 
-@app.get("/api/reports/places")
-def report_places(start: MonthQuery, end: MonthQuery, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/reports/places", summary="Show top places by spending for a range of months", tags=["Budget"])
+def report_places(start: MonthQuery, end: MonthQuery, user=Depends(allow("view")), conn=Depends(db),
+                  scope=Depends(visible_scope)):
     """Reports → Top places for months start..end (core.top_places)."""
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
-    return core.top_places(conn, start, end)
+    return core.top_places(conn, start, end, visible=_scope_of(scope))
 
 
-@app.get("/api/reports/place")
-def report_place(d: Annotated[str, Query(max_length=200)], start: MonthQuery, end: MonthQuery, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/reports/place", summary="Show the entries behind one place in Top places", tags=["Budget"])
+def report_place(d: Annotated[str, Query(max_length=200)], start: MonthQuery, end: MonthQuery, user=Depends(allow("view")),
+                 conn=Depends(db), scope=Depends(visible_scope)):
     """One place's entries behind a Top places row: the same months and the same shopping-only rule
     (core.SHOP_WHERE), matched on the description with case and spaces ignored."""
+    visible = _scope_of(scope)
     if not (core.valid_ym(start) and core.valid_ym(end)) or start > end:
         raise HTTPException(400, "Bad month range")
     k = d.strip().lower()
     if not k:
         raise HTTPException(400, "Which place?")
-    sql = (TX_SELECT + " WHERE " + core.SHOP_WHERE + " AND lower(trim(t.description)) = ?"
+    cond, extra = scope_rules.condition("t.category_id", visible)
+    sql = (_tx_select(visible) + " WHERE " + core.SHOP_WHERE + f" AND {cond} AND lower(trim(t.description)) = ?"
            + " ORDER BY t.ym DESC, t.sort DESC, t.id DESC")
-    return _tx_out(conn.execute(sql, (start, end, k)))
+    return _tx_out(conn.execute(sql, (start, end, *extra, k)), visible)
 
 
-@app.get("/api/budget-check")
-def budget_check(months: int = 12, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/budget-check", summary="Compare average budgets with average spending and suggest changes", tags=["Budget"])
+def budget_check(months: int = 12, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """Reports → Budget check: each category's average budget against its average spending over the
     last `months` finished months, with a suggested budget where it's clearly off (core.budget_vs_actual).
     Read-only; using a suggestion goes through PATCH /api/categories like Settings does."""
     months = max(1, min(120, months))
-    rng = core.budget_check_range(conn, months)
+    rng = core.budget_check_range(conn, months, today=clock.household_today(user))
     if rng is None:
         return {"start": None, "end": None, "months": months, "counted": 0, "categories": []}
     start, end = rng
     return {"start": start, "end": end, "months": months, "counted": core.months_between(start, end) + 1,
-            "categories": core.budget_vs_actual(conn, start, end)}
+            "categories": core.budget_vs_actual(conn, start, end, _scope_of(scope))}
 
 
 # ---------------------------------------------------------------- cards: rewards analysis of card exports
@@ -2038,33 +2819,51 @@ def _card_args(body: CardIn) -> dict:
     return {**body.model_dump(exclude={"rates"}), "rates": [(r.bank_category, r.rate) for r in body.rates]}
 
 
-@app.get("/api/cards")
-def get_cards(user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/cards", summary="List cards", tags=["Cards"])
+def get_cards(user=Depends(allow("view")), conn=Depends(db)):
     return cards.list_cards(conn)
 
 
-@app.post("/api/cards")
-def add_card(body: CardIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/cards", summary="Add a card", tags=["Cards"])
+def add_card(body: CardIn, user=Depends(allow("manage")), conn=Depends(db)):
     with core.tx(conn):
-        return {"id": cards.save_card(conn, None, **_card_args(body))}
+        cid = cards.save_card(conn, None, **_card_args(body))
+        _log(conn, user, "card.add", f"added a card called {' '.join(body.name.split())}")
+        return {"id": cid}
 
 
-@app.put("/api/cards/{card_id}")
-def put_card(card_id: PathId, body: CardIn, user=Depends(current_user), conn=Depends(db)):
+@app.put("/api/cards/{card_id}", summary="Edit a card and how its bank categories map to yours", tags=["Cards"])
+def put_card(card_id: PathId, body: CardIn, user=Depends(allow("manage")), conn=Depends(db)):
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+        old_rates = sorted((r["bank_category"], r["rate"]) for r in conn.execute(
+            "SELECT bank_category, rate FROM card_rates WHERE card_id=?", (card_id,)))
         cards.save_card(conn, card_id, **_card_args(body))
+        new = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+        new_rates = sorted((r["bank_category"], r["rate"]) for r in conn.execute(
+            "SELECT bank_category, rate FROM card_rates WHERE card_id=?", (card_id,)))
+        if _changed(old, new) or old_rates != new_rates:
+            name = " ".join(body.name.split())
+            summary = f"renamed card {old['name']} to {name}" if old is not None and old["name"] != name else f"edited card {name}"
+            _log(conn, user, "card.edit", summary)
     return {"ok": True}
 
 
-@app.delete("/api/cards/{card_id}")
-def delete_card(card_id: PathId, purchases_only: bool = False, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/cards/{card_id}", summary="Delete a card and its purchases, or only its purchases", tags=["Cards"])
+def delete_card(card_id: PathId, purchases_only: bool = False, user=Depends(allow("delete")), conn=Depends(db), aconn=Depends(acct),
+        body: Annotated[StepUp | None, Body()] = None):
     """The card and its imported purchases, or with purchases_only just the purchases (to import again)."""
+    _step_up_if_needed(aconn, user, "delete", body)
     with core.tx(conn):
-        if not conn.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone():
+        card = conn.execute("SELECT name FROM cards WHERE id=?", (card_id,)).fetchone()
+        if card is None:
             raise HTTPException(404, "That card doesn't exist")
         n = conn.execute("DELETE FROM card_txns WHERE card_id=?", (card_id,)).rowcount
         if not purchases_only:
             conn.execute("DELETE FROM cards WHERE id=?", (card_id,))
+        summary = (f"removed the imported purchases from card {card['name']}" if purchases_only
+                   else f"deleted card {card['name']}")
+        _log(conn, user, "card.delete", summary)
     return {"deleted_purchases": n}
 
 
@@ -2081,17 +2880,20 @@ class CardImportIn(BaseModel):
     rows: list[CardRow] = Field(min_length=1, max_length=5000)
 
 
-@app.post("/api/cards/import")
-def import_card_rows(body: CardImportIn, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/cards/import", summary="Import purchases from a card export; payments and duplicates are skipped", tags=["Cards"])
+def import_card_rows(body: CardImportIn, request: Request, user=Depends(allow("manage")), conn=Depends(db)):
     """Purchases from card exports. All or nothing; payments, fees and rows already here are skipped."""
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
-        return once.done(cards.import_rows(conn, [r.model_dump() for r in body.rows]))
+        res = cards.import_rows(conn, [r.model_dump() for r in body.rows])
+        n = res["added"]
+        _log(conn, user, "card.import", f"imported {n} card purchase{'' if n == 1 else 's'}")
+        return once.done(res)
 
 
-@app.get("/api/cards/summary")
-def cards_summary(months: int = 12, user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/cards/summary", summary="Spending summary for cards over a number of months", tags=["Cards"])
+def cards_summary(months: int = 12, user=Depends(allow("view")), conn=Depends(db)):
     return cards.summary(conn, months if months in (0, 3, 6, 12, 24) else 12)
 
 
@@ -2129,8 +2931,8 @@ def _category_name(conn, name: str, cid: int | None = None) -> str:
     return name
 
 
-@app.post("/api/categories")
-def add_category(body: CategoryIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/categories", summary="Create a category", tags=["Categories"])
+def add_category(body: CategoryIn, user=Depends(allow("manage")), conn=Depends(db), scope=Depends(visible_scope)):
     body.name = _category_name(conn, body.name)
     with core.tx(conn):
         sort = conn.execute("SELECT COALESCE(max(sort),0)+1 FROM categories WHERE archived=0").fetchone()[0]
@@ -2139,12 +2941,16 @@ def add_category(body: CategoryIn, user=Depends(current_user), conn=Depends(db))
             (body.name.strip(), body.grp or None, sort, int(body.budget_from_bills))).lastrowid
         core.set_default_budget(conn, cid, body.default_budget_cents)
         core.refresh_bill_budgets(conn)
+        _log(conn, user, "category.add", f"added category {body.name.strip()}", category_id=cid)
     return {"id": cid}
 
 
-@app.patch("/api/categories/{cid}")
-def edit_category(cid: PathId, body: CategoryPatch, user=Depends(current_user), conn=Depends(db)):
-    if not conn.execute("SELECT 1 FROM categories WHERE id=?", (cid,)).fetchone():
+@app.patch("/api/categories/{cid}", summary="Edit, archive or reorder a category", tags=["Categories"])
+def edit_category(cid: PathId, body: CategoryPatch, user=Depends(allow("manage")), conn=Depends(db),
+                  aconn=Depends(acct), scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    if not conn.execute("SELECT 1 FROM categories WHERE id=?", (cid,)).fetchone() or (
+            visible is not None and cid not in visible):
         raise HTTPException(404, "No such category")
     f = body.model_dump(exclude_unset=True)
     if f.get("name") is not None:
@@ -2152,6 +2958,7 @@ def edit_category(cid: PathId, body: CategoryPatch, user=Depends(current_user), 
     elif "name" in f:
         del f["name"]
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone()
         for k in ("name", "grp", "sort"):
             if k in f:
                 conn.execute(f"UPDATE categories SET {k}=? WHERE id=?", (f[k].strip() if k == "name" else f[k], cid))
@@ -2176,6 +2983,23 @@ def edit_category(cid: PathId, body: CategoryPatch, user=Depends(current_user), 
             conn.execute("UPDATE categories SET goal_ym=? WHERE id=?",
                          (core.valid_ym(f["goal_ym"]) if f["goal_ym"] else None, cid))
         core.refresh_bill_budgets(conn)
+        new = conn.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone()
+        if _changed(old, new):
+            new_name = f["name"] if f.get("name") is not None else old["name"]
+            parts = []
+            if f.get("name") is not None and f["name"] != old["name"]:
+                parts.append(f"renamed category {old['name']} to {f['name']}")
+            if "archived" in f and bool(f["archived"]) != bool(old["archived"]):
+                parts.append(("retired category " if f["archived"] else "brought back category ") + new_name)
+            if len(f) > len([k for k in ("name", "archived") if k in f]) or not parts:
+                parts.append(f"edited category {new_name}")
+            _log(conn, user, "category.edit", "; ".join(parts), category_id=cid)
+    if f.get("archived"):
+        # An archived category drops out of everyone's scope. Filtering also ignores archived
+        # ids, so this only keeps the stored rows tidy (an unarchived category stays out).
+        with core.tx(aconn):
+            aconn.execute("DELETE FROM member_scope WHERE household_id=? AND category_id=?",
+                          (user["household_id"], cid))
     return {"ok": True}
 
 
@@ -2191,10 +3015,12 @@ class BillIn(BaseModel):
     due_month: int | None = Field(None, ge=1, le=12)
 
 
-@app.get("/api/bills")
-def bills(user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/bills", summary="List recurring bills", tags=["Bills"])
+def bills(user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
+    cond, extra = scope_rules.condition("category_id", _scope_of(scope))
     return [dict(r) for r in conn.execute(
-        "SELECT * FROM bills ORDER BY category_id, CASE frequency WHEN 'monthly' THEN 0 WHEN 'quarterly' THEN 1 ELSE 2 END, name")]
+        f"SELECT * FROM bills WHERE {cond} ORDER BY category_id, CASE frequency WHEN 'monthly' THEN 0 WHEN 'quarterly' THEN 1 ELSE 2 END, name",
+        extra)]
 
 
 def _exists(conn, table: str, row_id: int, what: str) -> None:
@@ -2202,19 +3028,27 @@ def _exists(conn, table: str, row_id: int, what: str) -> None:
         raise HTTPException(404, f"That {what} doesn't exist any more. Refresh the page.")
 
 
-def _bill_category(conn, category_id: int | None) -> None:
+def _bill_category(conn, category_id: int | None, visible=None) -> None:
     if category_id is None:
         return
     c = conn.execute("SELECT archived FROM categories WHERE id=?", (category_id,)).fetchone()
     if not c:
         raise core.BudgetError("Pick a category for this bill")
+    _must_use(visible, category_id)
     if c["archived"]:
         raise core.BudgetError("That category is retired; pick another one for this bill")
 
 
-@app.post("/api/bills")
-def add_bill(body: BillIn, user=Depends(current_user), conn=Depends(db)):
-    _bill_category(conn, body.category_id)
+BILL_HIDDEN = "That bill doesn't exist any more. Refresh the page."
+
+
+def _bill_visible(row, visible) -> bool:
+    return row is not None and scope_rules.sees(visible, row["category_id"])
+
+
+@app.post("/api/bills", summary="Add a recurring bill", tags=["Bills"])
+def add_bill(body: BillIn, user=Depends(allow("manage")), conn=Depends(db), scope=Depends(visible_scope)):
+    _bill_category(conn, body.category_id, _scope_of(scope))
     with core.tx(conn):
         bid = conn.execute(
             "INSERT INTO bills(name, amount_cents, frequency, renews, category_id, notes, active, due_day, due_month) "
@@ -2223,35 +3057,52 @@ def add_bill(body: BillIn, user=Depends(current_user), conn=Depends(db)):
              body.due_day, body.due_month if body.frequency != "monthly" else None),
         ).lastrowid
         core.refresh_bill_budgets(conn, force=True)
+        _log(conn, user, "bill.add", f"added bill {body.name} for {_money(user, body.amount_cents)}",
+             category_id=body.category_id)
     return {"id": bid}
 
 
-@app.put("/api/bills/{bid}")
-def edit_bill(bid: PathId, body: BillIn, user=Depends(current_user), conn=Depends(db)):
+@app.put("/api/bills/{bid}", summary="Edit a recurring bill", tags=["Bills"])
+def edit_bill(bid: PathId, body: BillIn, user=Depends(allow("manage")), conn=Depends(db), scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
     _exists(conn, "bills", bid, "bill")
-    _bill_category(conn, body.category_id)
+    old_row = conn.execute("SELECT category_id FROM bills WHERE id=?", (bid,)).fetchone()
+    if not _bill_visible(old_row, visible):
+        raise HTTPException(404, BILL_HIDDEN)
+    _bill_category(conn, body.category_id, visible)
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM bills WHERE id=?", (bid,)).fetchone()
         conn.execute(
             "UPDATE bills SET name=?, amount_cents=?, frequency=?, renews=?, category_id=?, notes=?, active=?, due_day=?, due_month=? "
             "WHERE id=?",
             (body.name, body.amount_cents, body.frequency, body.renews, body.category_id, body.notes, int(body.active),
              body.due_day, body.due_month if body.frequency != "monthly" else None, bid))
         core.refresh_bill_budgets(conn, force=True)
+        new = conn.execute("SELECT * FROM bills WHERE id=?", (bid,)).fetchone()
+        if _changed(old, new):
+            summary = f"renamed bill {old['name']} to {body.name}" if old is not None and old["name"] != body.name else f"edited bill {body.name}"
+            _log(conn, user, "bill.edit", summary, category_id=body.category_id)
     return {"ok": True}
 
 
-@app.delete("/api/bills/{bid}")
-def delete_bill(bid: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/bills/{bid}", summary="Delete a recurring bill", tags=["Bills"])
+def delete_bill(bid: PathId, user=Depends(allow("manage")), conn=Depends(db), scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
     _exists(conn, "bills", bid, "bill")
     with core.tx(conn):
+        old = conn.execute("SELECT name, category_id FROM bills WHERE id=?", (bid,)).fetchone()
+        if not _bill_visible(old, visible):
+            raise HTTPException(404, BILL_HIDDEN)
         conn.execute("DELETE FROM bills WHERE id=?", (bid,))
         core.refresh_bill_budgets(conn, force=True)
+        _log(conn, user, "bill.delete", f"deleted bill {old['name'] if old else 'a bill'}",
+             category_id=old["category_id"] if old else None)
     return {"ok": True}
 
 
-@app.get("/api/bills/due")
-def bills_due(ym: MonthQuery, user=Depends(current_user), conn=Depends(db)):
-    return core.bills_due(conn, core.valid_ym(ym))
+@app.get("/api/bills/due", summary="List bills due in a month", tags=["Bills"])
+def bills_due(ym: MonthQuery, user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
+    return core.bills_due(conn, core.valid_ym(ym), _scope_of(scope))
 
 
 class BillLog(BaseModel):
@@ -2261,13 +3112,27 @@ class BillLog(BaseModel):
     category_id: StrictId | None = None
 
 
-@app.post("/api/bills/{bid}/log")
-def log_bill(bid: PathId, body: BillLog, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/bills/{bid}/log", summary="Log a bill as paid in a month", tags=["Bills"])
+def log_bill(bid: PathId, body: BillLog, request: Request, user=Depends(allow("spend")), conn=Depends(db),
+             scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    _exists(conn, "bills", bid, "bill")
+    bill = conn.execute("SELECT name, category_id FROM bills WHERE id=?", (bid,)).fetchone()
+    if not _bill_visible(bill, visible):
+        raise HTTPException(404, BILL_HIDDEN)
+    if body.category_id is not None:
+        _must_use(visible, body.category_id)
     with _Once(request, conn) as once:
         if once.cached is not None:
             return once.cached
-        tx_id = core.log_bill(conn, bid, ym=core.valid_ym(body.ym), amount_cents=body.amount_cents,
-                              date=body.date or None, category_id=body.category_id, user_id=user["id"])
+        m = core.valid_ym(body.ym)
+        tx_id = core.log_bill(conn, bid, ym=m, amount_cents=body.amount_cents,
+                              date=body.date or None, category_id=body.category_id, user_id=user["id"],
+                              visible=visible)
+        bill = conn.execute("SELECT name, category_id FROM bills WHERE id=?", (bid,)).fetchone()
+        _log(conn, user, "bill.log",
+             f"logged bill {bill['name']} for {_money(user, body.amount_cents)} in {core.ym_name(m)}",
+             category_id=body.category_id or bill["category_id"])
         return once.done({"id": tx_id})
 
 
@@ -2276,17 +3141,25 @@ class BillSkip(BaseModel):
     skip: bool = True
 
 
-@app.post("/api/bills/{bid}/skip")
-def skip_bill(bid: PathId, body: BillSkip, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/bills/{bid}/skip", summary="Skip a bill for a month", tags=["Bills"])
+def skip_bill(bid: PathId, body: BillSkip, user=Depends(allow("manage")), conn=Depends(db),
+              scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
     ym = core.valid_ym(body.ym)
+    _exists(conn, "bills", bid, "bill")
     with core.tx(conn):
+        bill = conn.execute("SELECT name, category_id FROM bills WHERE id=?", (bid,)).fetchone()
+        if not _bill_visible(bill, visible):
+            raise HTTPException(404, BILL_HIDDEN)
         core.require_open(conn, ym)
-        if not conn.execute("SELECT 1 FROM bills WHERE id=?", (bid,)).fetchone():
-            raise core.BudgetError("That bill no longer exists")
         if body.skip:
-            conn.execute("INSERT OR IGNORE INTO bill_skips(bill_id, ym) VALUES (?,?)", (bid, ym))
+            changed = conn.execute("INSERT OR IGNORE INTO bill_skips(bill_id, ym) VALUES (?,?)", (bid, ym)).rowcount
+            summary = f"skipped bill {bill['name']} for {core.ym_name(ym)}"
         else:
-            conn.execute("DELETE FROM bill_skips WHERE bill_id=? AND ym=?", (bid, ym))
+            changed = conn.execute("DELETE FROM bill_skips WHERE bill_id=? AND ym=?", (bid, ym)).rowcount
+            summary = f"put bill {bill['name']} back on the list for {core.ym_name(ym)}"
+        if changed:
+            _log(conn, user, "bill.skip", summary)
     return {"ok": True}
 
 
@@ -2296,33 +3169,41 @@ class IncomeIn(BaseModel):
     active: bool = True
 
 
-@app.get("/api/income")
-def income(user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/income", summary="List planned income sources", tags=["Income"])
+def income(user=Depends(allow("view")), conn=Depends(db)):
     return [dict(r) for r in conn.execute("SELECT * FROM income ORDER BY id")]
 
 
-@app.post("/api/income")
-def add_income(body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/income", summary="Add an income source", tags=["Income"])
+def add_income(body: IncomeIn, user=Depends(allow("manage")), conn=Depends(db)):
     with core.tx(conn):
         iid = conn.execute("INSERT INTO income(name, amount_cents, active) VALUES (?,?,?)",
                            (body.name, body.amount_cents, int(body.active))).lastrowid
+        _log(conn, user, "income.add", f"added income {body.name} of {_money(user, body.amount_cents)}")
     return {"id": iid}
 
 
-@app.put("/api/income/{iid}")
-def edit_income(iid: PathId, body: IncomeIn, user=Depends(current_user), conn=Depends(db)):
+@app.put("/api/income/{iid}", summary="Edit an income source", tags=["Income"])
+def edit_income(iid: PathId, body: IncomeIn, user=Depends(allow("manage")), conn=Depends(db)):
     _exists(conn, "income", iid, "income")
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM income WHERE id=?", (iid,)).fetchone()
         conn.execute("UPDATE income SET name=?, amount_cents=?, active=? WHERE id=?",
                      (body.name, body.amount_cents, int(body.active), iid))
+        new = conn.execute("SELECT * FROM income WHERE id=?", (iid,)).fetchone()
+        if _changed(old, new):
+            summary = f"renamed income {old['name']} to {body.name}" if old is not None and old["name"] != body.name else f"edited income {body.name}"
+            _log(conn, user, "income.edit", summary)
     return {"ok": True}
 
 
-@app.delete("/api/income/{iid}")
-def delete_income(iid: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/income/{iid}", summary="Delete an income source", tags=["Income"])
+def delete_income(iid: PathId, user=Depends(allow("manage")), conn=Depends(db)):
     _exists(conn, "income", iid, "income")
     with core.tx(conn):
+        old = conn.execute("SELECT name FROM income WHERE id=?", (iid,)).fetchone()
         conn.execute("DELETE FROM income WHERE id=?", (iid,))
+        _log(conn, user, "income.delete", f"deleted income {old['name'] if old else 'an income source'}")
     return {"ok": True}
 
 
@@ -2334,18 +3215,20 @@ class TagIn(BaseModel):
     archived: bool = False
 
 
-@app.get("/api/tags")
-def tags_with_totals(user=Depends(current_user), conn=Depends(db)):
-    """Each tag with totals per year. Year = purchase date, else the entry's month."""
+@app.get("/api/tags", summary="List trackers with totals per year", tags=["Trackers"])
+def tags_with_totals(user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
+    """Each tag with totals per year. Year = purchase date, else the entry's month.
+    A scoped person's totals count only entries in their categories."""
+    cond, extra = scope_rules.condition("t.category_id", _scope_of(scope))
     rows = conn.execute(
-        """SELECT tg.id, tg.name, tg.kind, tg.archived,
+        f"""SELECT tg.id, tg.name, tg.kind, tg.archived,
                   COALESCE(substr(t.date,1,4), substr(t.ym,1,4), CAST(t.year AS TEXT)) AS yr,
                   sum(t.amount_cents) AS total, count(t.id) AS n,
                   sum(CASE WHEN t.reimbursed THEN t.amount_cents ELSE 0 END) AS reimbursed
            FROM tags tg LEFT JOIN transaction_tags tt ON tt.tag_id = tg.id
-           LEFT JOIN transactions t ON t.id = tt.transaction_id
+           LEFT JOIN transactions t ON t.id = tt.transaction_id AND {cond}
            -- alias must not be "year": SQLite would group by the transactions.year column instead
-           GROUP BY tg.id, yr ORDER BY tg.archived, tg.name, yr""").fetchall()
+           GROUP BY tg.id, yr ORDER BY tg.archived, tg.name, yr""", extra).fetchall()
     out = {}
     for r in rows:
         t = out.setdefault(r["id"], {"id": r["id"], "name": r["name"], "kind": r["kind"],
@@ -2368,33 +3251,48 @@ def _tag_name(conn, name: str, tid: int | None = None) -> str:
     return name
 
 
-@app.post("/api/tags")
-def add_tag(body: TagIn, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/tags", summary="Add a tracker", tags=["Trackers"])
+def add_tag(body: TagIn, user=Depends(allow("manage")), conn=Depends(db)):
     body.name = _tag_name(conn, body.name)
     with core.tx(conn):
         tid = conn.execute("INSERT INTO tags(name, kind, archived) VALUES (?,?,?)",
                            (body.name.strip(), body.kind, int(body.archived))).lastrowid
+        _log(conn, user, "tag.add", f"added tracker {body.name.strip()}")
     return {"id": tid}
 
 
-@app.put("/api/tags/{tid}")
-def edit_tag(tid: PathId, body: TagIn, user=Depends(current_user), conn=Depends(db)):
+@app.put("/api/tags/{tid}", summary="Edit a tracker", tags=["Trackers"])
+def edit_tag(tid: PathId, body: TagIn, user=Depends(allow("manage")), conn=Depends(db)):
     if not conn.execute("SELECT 1 FROM tags WHERE id=?", (tid,)).fetchone():
         raise HTTPException(404, "No such tracker")
     body.name = _tag_name(conn, body.name, tid)
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM tags WHERE id=?", (tid,)).fetchone()
         conn.execute("UPDATE tags SET name=?, kind=?, archived=? WHERE id=?",
                      (body.name.strip(), body.kind, int(body.archived), tid))
+        new = conn.execute("SELECT * FROM tags WHERE id=?", (tid,)).fetchone()
+        if _changed(old, new):
+            parts = []
+            if old is not None and old["name"] != body.name:
+                parts.append(f"renamed tracker {old['name']} to {body.name}")
+            if old is not None and bool(old["archived"]) != bool(body.archived):
+                parts.append(("retired tracker " if body.archived else "brought back tracker ") + body.name)
+            if not parts:
+                parts.append(f"edited tracker {body.name}")
+            _log(conn, user, "tag.edit", "; ".join(parts))
     return {"ok": True}
 
 
-@app.delete("/api/tags/{tid}")
-def delete_tag(tid: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/tags/{tid}", summary="Delete a tracker and its unshared tracking records", tags=["Trackers"])
+def delete_tag(tid: PathId, user=Depends(allow("delete")), conn=Depends(db), aconn=Depends(acct),
+        body: Annotated[StepUp | None, Body()] = None):
     """Delete a tracker. Envelope entries just lose the tag; tracking-only records that
     belong to no other tracker are deleted too (they'd count toward nothing otherwise).
     Records have no month, so closed months never block this."""
+    _step_up_if_needed(aconn, user, "delete", body)
     with core.tx(conn):
-        if conn.execute("SELECT 1 FROM tags WHERE id=?", (tid,)).fetchone() is None:
+        tag = conn.execute("SELECT name FROM tags WHERE id=?", (tid,)).fetchone()
+        if tag is None:
             raise HTTPException(404)
         orphan = """SELECT t.id FROM transactions t JOIN transaction_tags tt ON tt.transaction_id = t.id
                     WHERE tt.tag_id = ? AND t.kind = 'record'
@@ -2403,6 +3301,7 @@ def delete_tag(tid: PathId, user=Depends(current_user), conn=Depends(db)):
         conn.execute("DELETE FROM transaction_tags WHERE tag_id=?", (tid,))
         conn.executemany("DELETE FROM transactions WHERE id=? AND kind='record'", [(i,) for i in ids])
         conn.execute("DELETE FROM tags WHERE id=?", (tid,))
+        _log(conn, user, "tag.delete", f"deleted tracker {tag['name']}")
     return {"ok": True, "records_deleted": len(ids)}
 
 
@@ -2418,7 +3317,7 @@ class CategoryTagIn(BaseModel):
     category_ids: list[StrictId] = Field(default_factory=list, max_length=500)
 
 
-def _category_tag_check(conn, body: CategoryTagIn, tid: int | None = None) -> tuple[str, list[int]]:
+def _category_tag_check(conn, body: CategoryTagIn, tid: int | None = None, visible=None) -> tuple[str, list[int]]:
     name = " ".join(body.name.split())
     if not name:
         raise core.BudgetError("Give the tag a name")
@@ -2430,39 +3329,63 @@ def _category_tag_check(conn, body: CategoryTagIn, tid: int | None = None) -> tu
         found = {r[0] for r in conn.execute(f"SELECT id FROM categories WHERE id IN ({','.join('?' * len(ids))})", ids)}
         if len(found) != len(ids):
             raise core.BudgetError("One of those categories doesn't exist any more. Reload and try again.")
+        for cid in ids:
+            _must_use(visible, cid)
     return name, ids
 
 
-@app.post("/api/category-tags")
-def add_category_tag(body: CategoryTagIn, user=Depends(current_user), conn=Depends(db)):
-    name, ids = _category_tag_check(conn, body)
+def _category_tag_visible(conn, tid: int, visible) -> bool:
+    """A scoped person may only touch a side-rail tag whose categories are all theirs."""
+    if visible is None:
+        return True
+    ids = [r[0] for r in conn.execute("SELECT category_id FROM category_tag_members WHERE tag_id=?", (tid,))]
+    return bool(ids) and all(cid in visible for cid in ids)
+
+
+@app.post("/api/category-tags", summary="Create a category tag from chosen categories", tags=["Trackers"])
+def add_category_tag(body: CategoryTagIn, user=Depends(allow("manage")), conn=Depends(db),
+                     scope=Depends(visible_scope)):
+    name, ids = _category_tag_check(conn, body, visible=_scope_of(scope))
     with core.tx(conn):
         if conn.execute("SELECT count(*) FROM category_tags").fetchone()[0] >= MAX_CATEGORY_TAGS:
             raise core.BudgetError(f"That's the most tags there can be ({MAX_CATEGORY_TAGS}). Delete one first.")
         sort = conn.execute("SELECT COALESCE(max(sort), 0) + 1 FROM category_tags").fetchone()[0]
         tid = conn.execute("INSERT INTO category_tags(name, icon, sort) VALUES (?,?,?)", (name, body.icon, sort)).lastrowid
         conn.executemany("INSERT INTO category_tag_members(tag_id, category_id) VALUES (?,?)", [(tid, c) for c in ids])
+        _log(conn, user, "category_tag.add", f"added category tag {name}")
     return {"id": tid}
 
 
-@app.put("/api/category-tags/{tid}")
-def edit_category_tag(tid: PathId, body: CategoryTagIn, user=Depends(current_user), conn=Depends(db)):
-    if not conn.execute("SELECT 1 FROM category_tags WHERE id=?", (tid,)).fetchone():
+@app.put("/api/category-tags/{tid}", summary="Edit a category tag", tags=["Trackers"])
+def edit_category_tag(tid: PathId, body: CategoryTagIn, user=Depends(allow("manage")), conn=Depends(db),
+                      scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    if not conn.execute("SELECT 1 FROM category_tags WHERE id=?", (tid,)).fetchone() or not _category_tag_visible(conn, tid, visible):
         raise HTTPException(404, "That tag was deleted. Reload to see the current ones.")
-    name, ids = _category_tag_check(conn, body, tid)
+    name, ids = _category_tag_check(conn, body, tid, visible)
     with core.tx(conn):
+        old = conn.execute("SELECT * FROM category_tags WHERE id=?", (tid,)).fetchone()
+        old_members = sorted(r[0] for r in conn.execute(
+            "SELECT category_id FROM category_tag_members WHERE tag_id=?", (tid,)))
         conn.execute("UPDATE category_tags SET name=?, icon=? WHERE id=?", (name, body.icon, tid))
         conn.execute("DELETE FROM category_tag_members WHERE tag_id=?", (tid,))
         conn.executemany("INSERT INTO category_tag_members(tag_id, category_id) VALUES (?,?)", [(tid, c) for c in ids])
+        new = conn.execute("SELECT * FROM category_tags WHERE id=?", (tid,)).fetchone()
+        if _changed(old, new) or old_members != ids:
+            summary = f"renamed category tag {old['name']} to {name}" if old is not None and old["name"] != name else f"edited category tag {name}"
+            _log(conn, user, "category_tag.edit", summary)
     return {"ok": True}
 
 
-@app.delete("/api/category-tags/{tid}")
-def delete_category_tag(tid: PathId, user=Depends(current_user), conn=Depends(db)):
+@app.delete("/api/category-tags/{tid}", summary="Delete a category tag; its categories are untouched", tags=["Trackers"])
+def delete_category_tag(tid: PathId, user=Depends(allow("manage")), conn=Depends(db), scope=Depends(visible_scope)):
     """Only the tag goes; its categories and their money are untouched."""
+    visible = _scope_of(scope)
     with core.tx(conn):
-        if not conn.execute("DELETE FROM category_tags WHERE id=?", (tid,)).rowcount:
+        old = conn.execute("SELECT name FROM category_tags WHERE id=?", (tid,)).fetchone()
+        if old is None or not _category_tag_visible(conn, tid, visible) or not conn.execute("DELETE FROM category_tags WHERE id=?", (tid,)).rowcount:
             raise HTTPException(404, "That tag was already deleted.")
+        _log(conn, user, "category_tag.delete", f"deleted category tag {old['name']}")
     return {"ok": True}
 
 
@@ -2481,8 +3404,9 @@ def _csv_response(rows, name):
         w.writerow([r["date"] or "", r["ym"] or "", _cell(r["category"]), _cell(r["description"]), f"{r['amount_cents'] / 100:.2f}",
                     r["kind"], _cell(r["notes"]), r["intent"] or "", "yes" if r["reimbursed"] else "", _cell(r["entered_by_name"]),
                     ("to" if r["kind"] == "spend" else "from" if r["kind"] == "add" else "") if r["fund"] else ""])
+    # no-store: the file is a household's spending history, so no browser or proxy cache keeps a copy.
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
-                             headers={"Content-Disposition": _attachment(name)})
+                             headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
 
 
 def _attachment(name: str) -> str:
@@ -2528,36 +3452,78 @@ def _file_stem(name: str) -> str:
     return stem
 
 
-@app.get("/api/tags/{tid}/export.csv")
-def tag_csv(tid: PathId, year: Annotated[str | None, Query(max_length=4)] = None, user=Depends(current_user), conn=Depends(db)):
+# CSV exports ask for the password again (and a 2FA code), like the backup. A stolen session
+# cookie could otherwise carry off a household's whole spending history in one request. They are POSTs so
+# the password stays in the body (never a URL or a log) and a planted link can't start a download.
+class TagExportIn(StepUp):
+    # [0-9], not \d: \d also matches Arabic-Indic, Persian and full-width digits, which then
+    # break the Latin-1 Content-Disposition header (a 500).
+    year: str | None = Field(None, max_length=4, pattern=r"^[0-9]{4}$")
+
+
+OLD_EXPORT_GET = ("Downloads now ask for your password first. Open Banktab and use the "
+                  "Download button on that screen.")
+
+
+@app.api_route("/api/export.csv", methods=["GET", "HEAD"], include_in_schema=False)
+def old_export_link(_perm=Depends(allow("public"))):
+    # An old bookmark or a saved link: say what changed instead of a bare "Method Not Allowed". Never the file.
+    raise HTTPException(405, OLD_EXPORT_GET, headers={"Allow": "POST"})
+
+
+@app.api_route("/api/tags/{tid}/export.csv", methods=["GET", "HEAD"], include_in_schema=False)
+def old_tag_export_link(tid: PathId, _perm=Depends(allow("public"))):
+    raise HTTPException(405, OLD_EXPORT_GET, headers={"Allow": "POST"})
+
+
+@app.post("/api/tags/{tid}/export.csv", summary="Download the entries with one tracker as CSV", tags=["Export and import"])
+def tag_csv(tid: PathId, body: TagExportIn, user=Depends(allow("export")), conn=Depends(acct),
+            scope=Depends(visible_scope)):
+    _step_up(conn, user, body.password, body.code)
+    return _tag_csv(tid, body.year, db(user), _scope_of(scope))
+
+
+def _tag_csv(tid: int, year: str | None, conn, visible=None):
+    """One tracker's entries as CSV, limited to the categories a scoped person may see (export
+    is an Owner/Partner action today, so this guards the day that changes)."""
     tag = conn.execute("SELECT name FROM tags WHERE id=?", (tid,)).fetchone()
     if tag is None:
         raise HTTPException(404)
     if year and not _YEAR_RE.fullmatch(year):
         raise HTTPException(400, "Pick a year like 2026")
-    sql = TX_SELECT + " WHERE t.id IN (SELECT transaction_id FROM transaction_tags WHERE tag_id=?)"
-    args: list = [tid]
+    cond, extra = scope_rules.condition("t.category_id", visible)
+    sql = _tx_select(visible) + f" WHERE t.id IN (SELECT transaction_id FROM transaction_tags WHERE tag_id=?) AND {cond}"
+    args: list = [tid, *extra]
     if year:
         sql += " AND COALESCE(substr(t.date,1,4), substr(t.ym,1,4), CAST(t.year AS TEXT)) = ?"
         args.append(year)
-    rows = conn.execute(sql + " ORDER BY COALESCE(t.date, t.ym)", args).fetchall()
+    rows = _tx_out(conn.execute(sql + " ORDER BY COALESCE(t.date, t.ym)", args).fetchall(), visible)
     return _csv_response(rows, f"{_file_stem(tag['name'])}{'-' + year if year else ''}.csv")
 
 
-@app.get("/api/export.csv")
-def export_all(user=Depends(current_user), conn=Depends(db)):
-    rows = conn.execute(TX_SELECT + " ORDER BY t.ym, t.sort, t.id").fetchall()
-    return _csv_response(rows, f"budget-export-{dt.date.today().isoformat()}.csv")
+def _export_rows(conn, visible=None):
+    """Every entry in scope for the CSV export."""
+    cond, extra = scope_rules.condition("t.category_id", visible)
+    return _tx_out(conn.execute(_tx_select(visible) + f" WHERE {cond} ORDER BY t.ym, t.sort, t.id", extra).fetchall(), visible)
 
 
-@app.get("/api/suggestions")
-def suggestions(user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/export.csv", summary="Download every entry as CSV", tags=["Export and import"])
+def export_all(body: StepUp, user=Depends(allow("export")), conn=Depends(acct), scope=Depends(visible_scope)):
+    _step_up(conn, user, body.password, body.code)
+    conn = db(user)
+    rows = _export_rows(conn, _scope_of(scope))
+    return _csv_response(rows, f"budget-export-{clock.household_today(user).isoformat()}.csv")
+
+
+@app.get("/api/suggestions", summary="Recent descriptions and their usual category for autocomplete", tags=["Budget"])
+def suggestions(user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """Recent descriptions with the category they were last used with (for autocomplete)."""
+    cond, extra = scope_rules.condition("category_id", _scope_of(scope))
     rows = conn.execute(
-        """WITH base AS (
+        f"""WITH base AS (
                SELECT lower(trim(description)) AS k, trim(description) AS description, category_id, ym, sort, id,
                       abs(amount_cents) AS amt
-               FROM transactions WHERE kind IN ('spend','add') AND description != '' AND ym >= ?),
+               FROM transactions WHERE kind IN ('spend','add') AND description != '' AND ym >= ? AND {cond}),
            recent AS (
                SELECT k, description, category_id, count(*) OVER (PARTITION BY k) AS n,
                       row_number() OVER (PARTITION BY k ORDER BY ym DESC, sort DESC, id DESC) AS rn FROM base),
@@ -2580,21 +3546,22 @@ def suggestions(user=Depends(current_user), conn=Depends(db)):
            FROM recent r JOIN usual u ON u.k = r.k AND u.urn = 1
            JOIN amt a ON a.k = r.k JOIN fix f ON f.k = r.k
            WHERE r.rn = 1 ORDER BY r.n DESC LIMIT 1500""",
-        (f"{dt.date.today().year - 2}-01",)).fetchall()
+        (f"{clock.household_today(user).year - 2}-01", *extra)).fetchall()
     return [dict(r) for r in rows]
 
 
-@app.get("/api/categories/frequent")
-def frequent_categories(user=Depends(current_user), conn=Depends(db)):
+@app.get("/api/categories/frequent", summary="Categories used most in the last 90 days", tags=["Categories"])
+def frequent_categories(user=Depends(allow("view")), conn=Depends(db), scope=Depends(visible_scope)):
     """The categories used most in the last 90 days, per entry kind, for the Add form to show first."""
-    since = (dt.date.today() - dt.timedelta(days=90)).isoformat()
+    since = (clock.household_today(user) - dt.timedelta(days=90)).isoformat()
+    cond, extra = scope_rules.condition("t.category_id", _scope_of(scope))
     out = {"spend": [], "add": []}
     for kind in out:
         rows = conn.execute(
-            """SELECT t.category_id FROM transactions t JOIN categories c ON c.id = t.category_id
-               WHERE t.kind = ? AND NOT c.archived AND COALESCE(t.date, t.ym || '-15') >= ?
+            f"""SELECT t.category_id FROM transactions t JOIN categories c ON c.id = t.category_id
+               WHERE t.kind = ? AND NOT c.archived AND COALESCE(t.date, t.ym || '-15') >= ? AND {cond}
                GROUP BY t.category_id HAVING count(*) >= 2 ORDER BY count(*) DESC, max(t.id) DESC LIMIT 6""",
-            (kind, since)).fetchall()
+            (kind, since, *extra)).fetchall()
         out[kind] = [r[0] for r in rows]
     return out
 
@@ -2624,8 +3591,8 @@ def _merchant(desc: str) -> str:
     return "amazon" if key in ("amzn", "amazon") else key
 
 
-@app.post("/api/import/check")
-def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/import/check", summary="Match statement rows against existing entries before importing", tags=["Export and import"])
+def import_check(body: ImportCheck, user=Depends(allow("spend")), conn=Depends(db), scope=Depends(visible_scope)):
     """For each row: is something with the same amount, going the same way (spent vs. money in),
     already logged within 4 days of it? (Card purchases often post a day or two after you log them.)
     Entries with no date (from the old sheet) count by month: the row's month, or the next or previous
@@ -2634,6 +3601,8 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
     exactly to one entry (an Amazon order charged as $42.17 + $65.30, logged once as $107.47)."""
     # Each logged entry can only account for one row: two $5.00 coffees on the same day in the file,
     # with one already logged, give one "already logged" and one new row, not two duplicates.
+    # A scoped person only matches against entries in their categories (never a hidden one).
+    scond, sextra = scope_rules.condition("t.category_id", _scope_of(scope))
     out, used = [], []
 
     def find(cents, lo, hi, near):
@@ -2644,10 +3613,11 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                WHERE t.kind IN ('spend','add') AND t.amount_cents = ?
                  AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
                       OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))
+                 AND {scond}
                  {f"AND t.id NOT IN ({','.join('?' * len(used))})" if used else ""}
                ORDER BY (t.date IS NULL AND t.ym != ?),
                         abs(julianday(COALESCE(t.posted_date, t.date, t.ym || '-15')) - julianday(?)), t.id DESC LIMIT 1""",
-            (cents, lo.isoformat(), hi.isoformat(), *months, *used, near.isoformat()[:7], near.isoformat())).fetchone()
+            (cents, lo.isoformat(), hi.isoformat(), *months, *sextra, *used, near.isoformat()[:7], near.isoformat())).fetchone()
 
     days, linked_to = [], {}     # entry id -> the row it accounts for
     for i, r in enumerate(body.rows):
@@ -2675,8 +3645,9 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                     LEFT JOIN categories c ON c.id = t.category_id
                     WHERE t.kind = 'spend' AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
                           OR (t.date IS NULL AND t.ym BETWEEN ? AND ?))
+                    AND {scond}
                     {f"AND t.id NOT IN ({','.join('?' * len(used))})" if used else ""}""",
-                (lo.isoformat(), hi.isoformat(), lo.isoformat()[:7], hi.isoformat()[:7], *used)):
+                (lo.isoformat(), hi.isoformat(), lo.isoformat()[:7], hi.isoformat()[:7], *sextra, *used)):
             by_amount.setdefault(e["amount_cents"], []).append(dict(e))
 
         def pick(total, first, last):
@@ -2742,10 +3713,11 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                  AND abs(t.amount_cents) BETWEEN ? AND ?
                  AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
                       OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))
+                 AND {scond}
                  {f"AND t.id NOT IN ({','.join('?' * len(skip))})" if skip else ""}
                ORDER BY abs(t.amount_cents - ?)""",
             (r.amount_cents, abs(r.amount_cents) // 10, abs(r.amount_cents) * 10, lo.isoformat(), hi.isoformat(),
-             *months, *skip, r.amount_cents)).fetchall()
+             *months, *sextra, *skip, r.amount_cents)).fetchall()
         digits = sorted(str(abs(r.amount_cents)))
         for e in cands:
             swapped = sorted(str(abs(e["amount_cents"]))) == digits
@@ -2768,8 +3740,9 @@ def import_check(body: ImportCheck, user=Depends(current_user), conn=Depends(db)
                LEFT JOIN categories c ON c.id = t.category_id
                WHERE t.amount_cents = ? AND t.id IN ({','.join('?' * len(ids))})
                  AND (COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
-                      OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))""",
-            (r.amount_cents, *ids, lo.isoformat(), hi.isoformat(), *months)).fetchall()
+                      OR (t.date IS NULL AND t.ym IN ({','.join('?' * len(months))})))
+                 AND {scond}""",
+            (r.amount_cents, *ids, lo.isoformat(), hi.isoformat(), *months, *sextra)).fetchall()
         if twins:
             out[i]["twin"] = {**dict(twins[0]), "count": len(twins), "linked_date": body.rows[linked_to[twins[0]["id"]]].date}
     return out
@@ -2781,8 +3754,9 @@ class StatementGap(BaseModel):
     matched_ids: list[StrictId] = Field(default=[], max_length=5000)
 
 
-@app.post("/api/import/unmatched")
-def import_unmatched(body: StatementGap, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/import/unmatched", summary="List entries in a date range that no statement row matched", tags=["Export and import"])
+def import_unmatched(body: StatementGap, user=Depends(allow("spend")), conn=Depends(db),
+                     scope=Depends(visible_scope)):
     """The other direction of a statement check: entries logged in Banktab, dated inside the
     statement's range, that no row of the statement matched. Typos and double entries show up
     here (so do cash and other cards, which the page says)."""
@@ -2793,13 +3767,14 @@ def import_unmatched(body: StatementGap, user=Depends(current_user), conn=Depend
     if end < start or (end - start).days > 400:
         raise core.BudgetError("A statement should cover a year or less")
     skip = set(body.matched_ids)
+    cond, extra = scope_rules.condition("t.category_id", _scope_of(scope))
     rows = conn.execute(
-        """SELECT t.id, COALESCE(t.posted_date, t.date) AS date, t.description, t.amount_cents, t.kind, t.ym,
+        f"""SELECT t.id, COALESCE(t.posted_date, t.date) AS date, t.description, t.amount_cents, t.kind, t.ym,
                   c.name AS category, t.source
            FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
-           WHERE t.kind IN ('spend', 'add') AND COALESCE(t.posted_date, t.date) BETWEEN ? AND ?
+           WHERE t.kind IN ('spend', 'add') AND COALESCE(t.posted_date, t.date) BETWEEN ? AND ? AND {cond}
            ORDER BY COALESCE(t.posted_date, t.date) DESC, t.id DESC""",
-        (start.isoformat(), end.isoformat())).fetchall()
+        (start.isoformat(), end.isoformat(), *extra)).fetchall()
     return [dict(r) for r in rows if r["id"] not in skip]
 
 
@@ -2812,11 +3787,17 @@ class ImportCommit(BaseModel):
     rows: list[ImportCommitRow] = Field(max_length=5000)   # same as a check, so anything reviewed can be added
 
 
-@app.post("/api/import/commit")
-def import_commit(body: ImportCommit, request: Request, user=Depends(current_user), conn=Depends(db)):
+@app.post("/api/import/commit", summary="Add the checked statement rows as entries, all or nothing", tags=["Export and import"])
+def import_commit(body: ImportCommit, request: Request, user=Depends(allow("spend")), conn=Depends(db),
+                  scope=Depends(visible_scope)):
+    visible = _scope_of(scope)
+    for r in body.rows:
+        if r.amount_cents != 0:
+            _must_use(visible, r.category_id)
     with _Once(request, conn) as once:  # all or nothing, and never twice
         if once.cached is not None:
             return once.cached
+        added = 0
         for r in body.rows:
             if r.amount_cents == 0:
                 continue
@@ -2824,7 +3805,9 @@ def import_commit(body: ImportCommit, request: Request, user=Depends(current_use
                                  amount_cents=abs(r.amount_cents), kind="spend" if r.amount_cents > 0 else "add",
                                  description=r.description, date=r.date, user_id=user["id"], source="csv")
             conn.execute("UPDATE transactions SET posted_date=date WHERE id=?", (tid,))
-        return once.done({"added": len([r for r in body.rows if r.amount_cents])})
+            added += 1
+        _log(conn, user, "entry.import", f"imported {added} entr{'y' if added == 1 else 'ies'} from a statement")
+        return once.done({"added": added})
 
 
 # ---------------------------------------------------------------- AI connector (MCP)
@@ -2851,14 +3834,14 @@ def _rpc(id_, result=None, error=None, status=200):
     return JSONResponse(body, status_code=status)
 
 
-@app.api_route("/mcp", methods=["GET", "DELETE", "PUT", "PATCH"])
-def mcp_other():
+@app.api_route("/mcp", methods=["GET", "DELETE", "PUT", "PATCH"], include_in_schema=False)
+def mcp_other(_perm=Depends(allow("public"))):
     """Only POST: this server is stateless and never streams, so there's no session to open or close."""
     return JSONResponse({"detail": "Use POST"}, status_code=405, headers={"Allow": "POST"})
 
 
-@app.post("/mcp")
-async def mcp(request: Request):
+@app.post("/mcp", summary="MCP endpoint for AI apps (JSON-RPC over POST with a Bearer key)", tags=["AI access"])
+async def mcp(request: Request, _perm=Depends(allow("public"))):
     ip = _ip(request)
     # A web page can't use this: browsers send Origin, and only Banktab's own is accepted (no DNS rebinding).
     origin = request.headers.get("origin")
@@ -2882,7 +3865,10 @@ def _mcp_handle(request: Request, ip: str, raw: bytes):
     auth = request.headers.get("authorization", "")
     key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     conn = acct(None)
-    row = conn.execute("SELECT id, user_id, household_id, name FROM ai_keys WHERE token_hash=?", (sha(key),)).fetchone() if key else None
+    row = conn.execute("""SELECT k.id, k.user_id, k.household_id, k.name FROM ai_keys k
+                          JOIN users u ON u.id = k.user_id AND u.household_id = k.household_id
+                          WHERE k.token_hash=? AND u.role IN (%s)""" % ",".join("?" * len(roles.ACTIONS["export"])),
+                       (sha(key), *sorted(roles.ACTIONS["export"]))).fetchone() if key else None
     if row is None:
         _hit(f"ai:{ip}")
         return JSONResponse({"detail": "An AI connector key is needed (Settings → Account → AI connector)."},
@@ -2918,7 +3904,10 @@ def _mcp_handle(request: Request, ip: str, raw: bytes):
     user = conn.execute(USER_SQL + " WHERE u.id=?", (row["user_id"],)).fetchone()
     if user is None or user["household_id"] != row["household_id"]:   # moved household: the key no longer applies
         return JSONResponse({"detail": "This key is no longer valid."}, status_code=401)
-    ctx = ai.Ctx(household_conn(row["household_id"]), dict(user))
+    user_dict = dict(user)
+    hconn = household_conn(row["household_id"], clock.household_today(user_dict))
+    visible = scope_rules.resolve(hconn, conn, row["household_id"], user_dict)
+    ctx = ai.Ctx(hconn, user_dict, visible)
     try:
         result, err = ai.call(ctx, str(name), args)
     except Exception:
@@ -2934,6 +3923,8 @@ def _mcp_handle(request: Request, ip: str, raw: bytes):
 
 class AIKeyIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+    password: str | None = Field(None, max_length=200)
+    code: str | None = Field(None, max_length=40)
 
 
 def _ai_keys_out(conn, user) -> list[dict]:
@@ -2944,8 +3935,8 @@ def _ai_keys_out(conn, user) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-@app.get("/api/ai-keys")
-def ai_keys(request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.get("/api/ai-keys", summary="List your AI access keys and recent activity", tags=["AI access"])
+def ai_keys(request: Request, user=Depends(allow("export")), conn=Depends(acct)):
     _ai_cleanup(conn)
     activity = conn.execute(
         """SELECT l.at, l.tool, l.summary, l.ok, k.name AS key_name FROM ai_log l JOIN ai_keys k ON k.id = l.key_id
@@ -2954,8 +3945,9 @@ def ai_keys(request: Request, user=Depends(current_user), conn=Depends(acct)):
             "max_keys": AI_MAX_KEYS, "log_days": AI_LOG_DAYS}
 
 
-@app.post("/api/ai-keys")
-def ai_key_create(body: AIKeyIn, request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/ai-keys", summary="Create an AI access key; the key is shown only once", tags=["AI access"])
+def ai_key_create(body: AIKeyIn, request: Request, user=Depends(allow("export")), conn=Depends(acct)):
+    _step_up(conn, user, body.password, body.code)
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "Give the key a name, like the app you'll use it in")
@@ -2967,8 +3959,8 @@ def ai_key_create(body: AIKeyIn, request: Request, user=Depends(current_user), c
     return {"id": kid, "name": name, "key": key, "url": _mcp_url(request)}
 
 
-@app.delete("/api/ai-keys/{kid}")
-def ai_key_revoke(kid: PathId, user=Depends(current_user), conn=Depends(acct)):
+@app.delete("/api/ai-keys/{kid}", summary="Revoke one of your AI access keys", tags=["AI access"])
+def ai_key_revoke(kid: PathId, user=Depends(allow("export")), conn=Depends(acct)):
     if not conn.execute("DELETE FROM ai_keys WHERE id=? AND user_id=?", (kid, user["id"])).rowcount:
         raise HTTPException(404, "That key isn't there any more.")
     return {"ok": True}
@@ -2982,6 +3974,8 @@ def ai_key_revoke(kid: PathId, user=Depends(current_user), conn=Depends(acct)):
 # are never in backups, and are deleted 7 days after the session starts. Secrets are scrubbed here
 # as well as in the browser, so a client that forgets can't store a password.
 DEBUG_HOURS, DEBUG_MAX_HOURS, DEBUG_KEEP_DAYS = 1, 4, 7
+# Recordings take disk and memory, so a hostile or buggy client can't start them without end.
+DEBUG_ACTIVE_USER, DEBUG_ACTIVE_HOUSEHOLD, DEBUG_STARTS_PER_HOUR = 1, 3, 10
 DEBUG_MAX_FILE = 5 * 1024 * 1024
 DEBUG_MAX_BATCH = 256 * 1024
 DEBUG_KINDS = {"start", "screen", "tap", "change", "api", "toast", "error", "note", "stop", "info"}
@@ -3043,7 +4037,7 @@ def _own_session(conn, user, sid: str):
 
 def _debug_append(sid: str, events: list[dict]) -> int:
     d = _debug_dir()
-    d.mkdir(parents=True, exist_ok=True)
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in events).encode("utf-8")
     with open(d / f"{sid}.jsonl", "ab") as f:
         f.write(data)
@@ -3058,19 +4052,32 @@ class DebugEvents(BaseModel):
     events: list[dict] = Field(..., max_length=200)
 
 
-@app.get("/api/debug")
-def debug_list(user=Depends(current_user), conn=Depends(acct)):
+@app.get("/api/debug", summary="List your debug recordings", tags=["Debug"])
+def debug_list(user=Depends(allow("self")), conn=Depends(acct)):
     _debug_cleanup(conn)
     rows = conn.execute("SELECT * FROM debug_sessions WHERE user_id=? ORDER BY started_at DESC, rowid DESC", (user["id"],)).fetchall()
     return {"sessions": [_debug_row(r) for r in rows], "keep_days": DEBUG_KEEP_DAYS}
 
 
-@app.post("/api/debug/start")
-def debug_start(body: DebugStart, user=Depends(current_user), conn=Depends(acct)):
-    """One session at a time per person: starting here ends one left on somewhere else."""
+@app.post("/api/debug/start", summary="Start a debug recording", tags=["Debug"])
+def debug_start(body: DebugStart, user=Depends(allow("self")), conn=Depends(acct)):
+    """One active recording per person and three per household, and at most ten starts an hour
+    per person. A stopped, deleted, full or expired recording frees its place; an orphaned row
+    expires at ends_at (no later than four hours after it started) and is deleted after seven days."""
     _debug_cleanup(conn)
     now = _utc()
-    conn.execute("UPDATE debug_sessions SET ended_at=? WHERE user_id=? AND ended_at IS NULL AND ends_at > ?", (now, user["id"], now))
+    key = f"debug-start|{user['id']}"
+    if _limited(key, DEBUG_STARTS_PER_HOUR, 3600):
+        raise HTTPException(429, f"You've started {DEBUG_STARTS_PER_HOUR} debug recordings in the last hour. Try again later.")
+    active = "ended_at IS NULL AND ends_at > ?"
+    if conn.execute(f"SELECT 1 FROM debug_sessions WHERE user_id=? AND {active} LIMIT 1",
+                    (user["id"], now)).fetchone():
+        raise HTTPException(429, "You already have a debug recording running. Turn it off before starting another.")
+    running = conn.execute(f"SELECT COUNT(*) FROM debug_sessions WHERE household_id=? AND {active}",
+                           (user["household_id"], now)).fetchone()[0]
+    if running >= DEBUG_ACTIVE_HOUSEHOLD:
+        raise HTTPException(429, f"Your household already has {DEBUG_ACTIVE_HOUSEHOLD} debug recordings running. Turn one off before starting another.")
+    _hit(key)
     sid = secrets.token_urlsafe(18)
     device = body.device.strip()
     conn.execute("INSERT INTO debug_sessions(id, user_id, household_id, device, started_at, ends_at) VALUES (?,?,?,?,?,?)",
@@ -3080,8 +4087,8 @@ def debug_start(body: DebugStart, user=Depends(current_user), conn=Depends(acct)
     return _debug_row(conn.execute("SELECT * FROM debug_sessions WHERE id=?", (sid,)).fetchone())
 
 
-@app.post("/api/debug/{sid}/events")
-def debug_events(sid: Annotated[str, PathParam(max_length=64)], body: DebugEvents, request: Request, user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/debug/{sid}/events", summary="Add events to an active debug recording", tags=["Debug"])
+def debug_events(sid: Annotated[str, PathParam(max_length=64)], body: DebugEvents, request: Request, user=Depends(allow("self")), conn=Depends(acct)):
     r = _own_session(conn, user, sid)
     if not _debug_row(r)["active"]:
         raise HTTPException(409, "Debug mode has ended.")
@@ -3110,8 +4117,8 @@ def debug_events(sid: Annotated[str, PathParam(max_length=64)], body: DebugEvent
     return {"ok": True, "saved": len(out)}
 
 
-@app.post("/api/debug/{sid}/stop")
-def debug_stop(sid: Annotated[str, PathParam(max_length=64)], user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/debug/{sid}/stop", summary="Stop a debug recording", tags=["Debug"])
+def debug_stop(sid: Annotated[str, PathParam(max_length=64)], user=Depends(allow("self")), conn=Depends(acct)):
     r = _own_session(conn, user, sid)
     if _debug_row(r)["active"]:
         now = _utc()
@@ -3120,8 +4127,8 @@ def debug_stop(sid: Annotated[str, PathParam(max_length=64)], user=Depends(curre
     return _debug_row(conn.execute("SELECT * FROM debug_sessions WHERE id=?", (sid,)).fetchone())
 
 
-@app.post("/api/debug/{sid}/extend")
-def debug_extend(sid: Annotated[str, PathParam(max_length=64)], user=Depends(current_user), conn=Depends(acct)):
+@app.post("/api/debug/{sid}/extend", summary="Extend an active debug recording by an hour", tags=["Debug"])
+def debug_extend(sid: Annotated[str, PathParam(max_length=64)], user=Depends(allow("self")), conn=Depends(acct)):
     r = _own_session(conn, user, sid)
     if not _debug_row(r)["active"]:
         raise HTTPException(409, "Debug mode has ended. Turn it on again to start a new session.")
@@ -3133,8 +4140,8 @@ def debug_extend(sid: Annotated[str, PathParam(max_length=64)], user=Depends(cur
     return _debug_row(conn.execute("SELECT * FROM debug_sessions WHERE id=?", (sid,)).fetchone())
 
 
-@app.delete("/api/debug/{sid}")
-def debug_delete(sid: Annotated[str, PathParam(max_length=64)], user=Depends(current_user), conn=Depends(acct)):
+@app.delete("/api/debug/{sid}", summary="Delete a debug recording", tags=["Debug"])
+def debug_delete(sid: Annotated[str, PathParam(max_length=64)], user=Depends(allow("self")), conn=Depends(acct)):
     _own_session(conn, user, sid)
     conn.execute("DELETE FROM debug_sessions WHERE id=?", (sid,))
     (_debug_dir() / f"{sid}.jsonl").unlink(missing_ok=True)
@@ -3143,26 +4150,31 @@ def debug_delete(sid: Annotated[str, PathParam(max_length=64)], user=Depends(cur
 
 # ---------------------------------------------------------------- front end
 
-@app.get("/api/me")
-def me(user=Depends(current_user)):
+@app.get("/api/me", summary="The signed-in user's own details", tags=["Account"])
+def me(user=Depends(allow("self"))):
     return user
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
-@app.get("/sw.js")
-def service_worker():
+@app.get("/sw.js", include_in_schema=False)
+def service_worker(_perm=Depends(allow("public"))):
     return FileResponse(STATIC / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
 
-@app.get("/manifest.webmanifest")
-def manifest():
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def manifest(_perm=Depends(allow("public"))):
     return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
 
 
-@app.get("/{path:path}")
-def spa(path: str):
-    if path.startswith("api/"):
+# Paths FastAPI's built-in documentation would live at. They stay off in the live app: the SPA
+# fallback serves the app shell for unknown paths, so without this they would answer 200.
+DOCS_OFF = frozenset({"docs", "redoc", "openapi.json", "docs/oauth2-redirect"})
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str, _perm=Depends(allow("public"))):
+    if path.startswith("api/") or path.rstrip("/") in DOCS_OFF:
         raise HTTPException(404)
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})

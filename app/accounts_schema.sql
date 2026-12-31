@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS households (
     fund_as_of  TEXT,                         -- date that balance was last entered
     fund_set_at TEXT,                         -- UTC time it was entered; transfers logged after adjust the estimate
     fund_category_id INTEGER,                 -- budget category staged for the fund: NULL = the one named 'Emergency fund', 0 = none
+    timezone    TEXT,                         -- IANA zone for "today", see app/clock.py. NULL = the server's zone
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS users (
     display_name      TEXT NOT NULL,
     password_hash     TEXT NOT NULL,
     household_id      INTEGER NOT NULL REFERENCES households(id),
-    role              TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'member')),
+    role              TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'partner', 'member', 'viewer')),  -- app/roles.py
+    scoped            INTEGER NOT NULL DEFAULT 0,            -- 1 = a Member/Viewer limited to member_scope categories (decision 0031)
     theme             TEXT NOT NULL DEFAULT 'bank',           -- bank (dark) / paper (light) / system (follows the device)
     accent            TEXT NOT NULL DEFAULT 'gold',
     style             TEXT NOT NULL DEFAULT 'sleek',          -- window style: sleek / stone (beveled frames)
@@ -37,6 +39,19 @@ CREATE TABLE IF NOT EXISTS users (
     created_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS ix_users_household ON users(household_id);
+-- Exactly one Owner per household (at most one here; transfer_owner and the migration keep it at one).
+CREATE UNIQUE INDEX IF NOT EXISTS ux_one_owner ON users(household_id) WHERE role = 'owner';
+
+-- Which categories a limited Member or Viewer may see (decision 0031). No rows (or scoped = 0)
+-- means every category; scoped = 1 with no rows means they see nothing, not everything.
+-- category_id has no foreign key: categories live in the household's own database file, so the
+-- API checks them and removes rows when a category is deleted or archived.
+CREATE TABLE IF NOT EXISTS member_scope (
+    household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    category_id  INTEGER NOT NULL,
+    PRIMARY KEY (household_id, user_id, category_id)
+);
 
 -- Password was right, waiting for the two-step code. Short-lived, stored hashed.
 CREATE TABLE IF NOT EXISTS login_challenges (
@@ -80,7 +95,8 @@ CREATE TABLE IF NOT EXISTS tokens (
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at    TEXT NOT NULL,
-    used_at       TEXT
+    used_at       TEXT,
+    role          TEXT                       -- invites: the role they join with (NULL = member)
 );
 
 -- Debug mode: a person records one flow (screens, taps, saves, errors) to help track down a problem.

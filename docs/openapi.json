@@ -1,0 +1,6918 @@
+{
+  "components": {
+    "schemas": {
+      "AIKeyIn": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AIKeyIn",
+        "type": "object"
+      },
+      "AccountPatch": {
+        "properties": {
+          "accent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "teal",
+                  "blue",
+                  "violet",
+                  "rose",
+                  "amber",
+                  "green",
+                  "graphite",
+                  "gold"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accent"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sleek",
+                  "stone"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style"
+          },
+          "theme": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bank",
+                  "paper",
+                  "system"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Theme"
+          }
+        },
+        "title": "AccountPatch",
+        "type": "object"
+      },
+      "Amount": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "minimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "amount_cents"
+        ],
+        "title": "Amount",
+        "type": "object"
+      },
+      "AssignIn": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category_id",
+          "amount_cents"
+        ],
+        "title": "AssignIn",
+        "type": "object"
+      },
+      "BatchIn": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/BatchRow"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "BatchIn",
+        "type": "object"
+      },
+      "BatchRow": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": -10000000000.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Description",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Notes",
+            "type": "string"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ym",
+          "category_id",
+          "amount_cents"
+        ],
+        "title": "BatchRow",
+        "type": "object"
+      },
+      "BillIn": {
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "minimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "due_day": {
+            "anyOf": [
+              {
+                "maximum": 31.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Day"
+          },
+          "due_month": {
+            "anyOf": [
+              {
+                "maximum": 12.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Month"
+          },
+          "frequency": {
+            "enum": [
+              "monthly",
+              "quarterly",
+              "yearly"
+            ],
+            "title": "Frequency",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Notes",
+            "type": "string"
+          },
+          "renews": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Renews",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "amount_cents",
+          "frequency"
+        ],
+        "title": "BillIn",
+        "type": "object"
+      },
+      "BillLog": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ym",
+          "amount_cents"
+        ],
+        "title": "BillLog",
+        "type": "object"
+      },
+      "BillSkip": {
+        "properties": {
+          "skip": {
+            "default": true,
+            "title": "Skip",
+            "type": "boolean"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ym"
+        ],
+        "title": "BillSkip",
+        "type": "object"
+      },
+      "CardImportIn": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CardRow"
+            },
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "CardImportIn",
+        "type": "object"
+      },
+      "CardIn": {
+        "properties": {
+          "base_rate": {
+            "default": 1,
+            "title": "Base Rate",
+            "type": "number"
+          },
+          "last4": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Last4",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "point_cents": {
+            "default": 1,
+            "title": "Point Cents",
+            "type": "number"
+          },
+          "rates": {
+            "items": {
+              "$ref": "#/components/schemas/CardRate"
+            },
+            "maxItems": 40,
+            "title": "Rates",
+            "type": "array"
+          },
+          "unit": {
+            "default": "cash",
+            "enum": [
+              "cash",
+              "points"
+            ],
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CardIn",
+        "type": "object"
+      },
+      "CardRate": {
+        "properties": {
+          "bank_category": {
+            "maxLength": 60,
+            "title": "Bank Category",
+            "type": "string"
+          },
+          "rate": {
+            "title": "Rate",
+            "type": "number"
+          }
+        },
+        "required": [
+          "bank_category",
+          "rate"
+        ],
+        "title": "CardRate",
+        "type": "object"
+      },
+      "CardRow": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": -10000000000.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "bank_category": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Bank Category",
+            "type": "string"
+          },
+          "card_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Card Id",
+            "type": "integer"
+          },
+          "date": {
+            "maxLength": 10,
+            "title": "Date",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Description",
+            "type": "string"
+          },
+          "src": {
+            "default": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Src",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "card_id",
+          "date",
+          "amount_cents"
+        ],
+        "title": "CardRow",
+        "type": "object"
+      },
+      "CategoryIn": {
+        "properties": {
+          "budget_from_bills": {
+            "default": false,
+            "title": "Budget From Bills",
+            "type": "boolean"
+          },
+          "default_budget_cents": {
+            "default": 0,
+            "exclusiveMaximum": 10000000000.0,
+            "minimum": 0.0,
+            "title": "Default Budget Cents",
+            "type": "integer"
+          },
+          "grp": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grp"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CategoryIn",
+        "type": "object"
+      },
+      "CategoryPatch": {
+        "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
+          "budget_from_bills": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget From Bills"
+          },
+          "default_budget_cents": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 10000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Budget Cents"
+          },
+          "goal_cents": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 10000000000.0,
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Cents"
+          },
+          "goal_ym": {
+            "anyOf": [
+              {
+                "maxLength": 7,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Ym"
+          },
+          "grp": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grp"
+          },
+          "is_investment": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Investment"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 2147483648.0,
+                "exclusiveMinimum": -2147483648.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort"
+          },
+          "track": {
+            "anyOf": [
+              {
+                "enum": [
+                  "spending",
+                  "bill",
+                  "saving",
+                  "payback"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track"
+          }
+        },
+        "title": "CategoryPatch",
+        "type": "object"
+      },
+      "CategoryTagIn": {
+        "properties": {
+          "category_ids": {
+            "items": {
+              "exclusiveMaximum": 9.223372036854776e+18,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "icon": {
+            "default": "letter",
+            "enum": [
+              "letter",
+              "coins",
+              "house",
+              "pouch",
+              "scroll",
+              "shield",
+              "chest"
+            ],
+            "title": "Icon",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 40,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CategoryTagIn",
+        "type": "object"
+      },
+      "CodeOnly": {
+        "properties": {
+          "code": {
+            "maxLength": 40,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "CodeOnly",
+        "type": "object"
+      },
+      "DebugEvents": {
+        "properties": {
+          "events": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 200,
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "DebugEvents",
+        "type": "object"
+      },
+      "DebugStart": {
+        "properties": {
+          "device": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Device",
+            "type": "string"
+          }
+        },
+        "title": "DebugStart",
+        "type": "object"
+      },
+      "EmailIn": {
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "EmailIn",
+        "type": "object"
+      },
+      "EntryIn": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Description",
+            "type": "string"
+          },
+          "fund": {
+            "default": false,
+            "title": "Fund",
+            "type": "boolean"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent"
+          },
+          "kind": {
+            "default": "spend",
+            "enum": [
+              "spend",
+              "add"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Notes",
+            "type": "string"
+          },
+          "reimbursed": {
+            "default": false,
+            "title": "Reimbursed",
+            "type": "boolean"
+          },
+          "tag_ids": {
+            "items": {
+              "exclusiveMaximum": 9.223372036854776e+18,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "title": "Tag Ids",
+            "type": "array"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ym",
+          "category_id",
+          "amount_cents"
+        ],
+        "title": "EntryIn",
+        "type": "object"
+      },
+      "EntryPatch": {
+        "properties": {
+          "amount_cents": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 10000000000.0,
+                "exclusiveMinimum": -10000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Cents"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "fund": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fund"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "spend",
+                  "add"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "reimbursed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reimbursed"
+          },
+          "tag_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "exclusiveMaximum": 9.223372036854776e+18,
+                  "minimum": 1.0,
+                  "type": "integer"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tag Ids"
+          },
+          "ym": {
+            "anyOf": [
+              {
+                "maxLength": 7,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ym"
+          }
+        },
+        "title": "EntryPatch",
+        "type": "object"
+      },
+      "FirstRunIn": {
+        "properties": {
+          "code": {
+            "maxLength": 20,
+            "title": "Code",
+            "type": "string"
+          },
+          "household": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Household",
+            "type": "string"
+          },
+          "login": {
+            "maxLength": 254,
+            "minLength": 2,
+            "title": "Login",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "login",
+          "password"
+        ],
+        "title": "FirstRunIn",
+        "type": "object"
+      },
+      "FundCategory": {
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 2147483648.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          }
+        },
+        "required": [
+          "category_id"
+        ],
+        "title": "FundCategory",
+        "type": "object"
+      },
+      "FundPatch": {
+        "properties": {
+          "fund_cents": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 10000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fund Cents"
+          }
+        },
+        "required": [
+          "fund_cents"
+        ],
+        "title": "FundPatch",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HouseholdPatch": {
+        "properties": {
+          "buffer_cents": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 10000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buffer Cents"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "maxLength": 3,
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          }
+        },
+        "title": "HouseholdPatch",
+        "type": "object"
+      },
+      "ImportCheck": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRow"
+            },
+            "maxItems": 5000,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "ImportCheck",
+        "type": "object"
+      },
+      "ImportCommit": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ImportCommitRow"
+            },
+            "maxItems": 5000,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "ImportCommit",
+        "type": "object"
+      },
+      "ImportCommitRow": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": -10000000000.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "date": {
+            "maxLength": 10,
+            "title": "Date",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Description",
+            "type": "string"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "amount_cents",
+          "category_id",
+          "ym"
+        ],
+        "title": "ImportCommitRow",
+        "type": "object"
+      },
+      "ImportRow": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": -10000000000.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "date": {
+            "maxLength": 10,
+            "title": "Date",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "amount_cents"
+        ],
+        "title": "ImportRow",
+        "type": "object"
+      },
+      "IncomeIn": {
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "minimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "amount_cents"
+        ],
+        "title": "IncomeIn",
+        "type": "object"
+      },
+      "InviteIn": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "email": {
+            "default": "",
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "role": {
+            "default": "member",
+            "enum": [
+              "owner",
+              "partner",
+              "member",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "title": "InviteIn",
+        "type": "object"
+      },
+      "JoinIn": {
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 200,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "name",
+          "email",
+          "password"
+        ],
+        "title": "JoinIn",
+        "type": "object"
+      },
+      "Login": {
+        "properties": {
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 254,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "Login",
+        "type": "object"
+      },
+      "MemberPatch": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "partner",
+              "member",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "MemberPatch",
+        "type": "object"
+      },
+      "MoveIn": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "from_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "From Id",
+            "type": "integer"
+          },
+          "notes": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Notes",
+            "type": "string"
+          },
+          "to_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "To Id",
+            "type": "integer"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ym",
+          "from_id",
+          "to_id",
+          "amount_cents"
+        ],
+        "title": "MoveIn",
+        "type": "object"
+      },
+      "MoveSource": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "from_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "From Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_id",
+          "amount_cents"
+        ],
+        "title": "MoveSource",
+        "type": "object"
+      },
+      "PasswordAndCode": {
+        "properties": {
+          "code": {
+            "maxLength": 40,
+            "title": "Code",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password",
+          "code"
+        ],
+        "title": "PasswordAndCode",
+        "type": "object"
+      },
+      "PasswordChange": {
+        "properties": {
+          "current": {
+            "maxLength": 200,
+            "title": "Current",
+            "type": "string"
+          },
+          "new": {
+            "maxLength": 200,
+            "title": "New",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "new"
+        ],
+        "title": "PasswordChange",
+        "type": "object"
+      },
+      "PasswordConfirm": {
+        "properties": {
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "PasswordConfirm",
+        "type": "object"
+      },
+      "PasswordOnly": {
+        "properties": {
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "PasswordOnly",
+        "type": "object"
+      },
+      "PositionsIn": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account"
+          },
+          "csv": {
+            "maxLength": 2000000,
+            "title": "Csv",
+            "type": "string"
+          }
+        },
+        "required": [
+          "csv"
+        ],
+        "title": "PositionsIn",
+        "type": "object"
+      },
+      "RecordIn": {
+        "properties": {
+          "amount_cents": {
+            "exclusiveMaximum": 10000000000.0,
+            "exclusiveMinimum": -10000000000.0,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Description",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Notes",
+            "type": "string"
+          },
+          "reimbursed": {
+            "default": false,
+            "title": "Reimbursed",
+            "type": "boolean"
+          },
+          "tag_ids": {
+            "items": {
+              "exclusiveMaximum": 9.223372036854776e+18,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "title": "Tag Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "amount_cents"
+        ],
+        "title": "RecordIn",
+        "type": "object"
+      },
+      "ResetCheckIn": {
+        "properties": {
+          "token": {
+            "maxLength": 200,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "ResetCheckIn",
+        "type": "object"
+      },
+      "ResetIn": {
+        "properties": {
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 200,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ],
+        "title": "ResetIn",
+        "type": "object"
+      },
+      "ScopeIn": {
+        "properties": {
+          "all": {
+            "title": "All",
+            "type": "boolean"
+          },
+          "category_ids": {
+            "items": {
+              "exclusiveMaximum": 9.223372036854776e+18,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 10000,
+            "title": "Category Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "all"
+        ],
+        "title": "ScopeIn",
+        "type": "object"
+      },
+      "SecondStep": {
+        "properties": {
+          "code": {
+            "maxLength": 40,
+            "title": "Code",
+            "type": "string"
+          },
+          "ticket": {
+            "maxLength": 200,
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "code"
+        ],
+        "title": "SecondStep",
+        "type": "object"
+      },
+      "SetupCategory": {
+        "properties": {
+          "budget_cents": {
+            "default": 0,
+            "exclusiveMaximum": 10000000000.0,
+            "minimum": 0.0,
+            "title": "Budget Cents",
+            "type": "integer"
+          },
+          "grp": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grp"
+          },
+          "is_investment": {
+            "default": false,
+            "title": "Is Investment",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SetupCategory",
+        "type": "object"
+      },
+      "SetupIn": {
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/SetupCategory"
+            },
+            "maxItems": 80,
+            "title": "Categories",
+            "type": "array"
+          },
+          "income_cents": {
+            "default": 0,
+            "exclusiveMaximum": 10000000000.0,
+            "minimum": 0.0,
+            "title": "Income Cents",
+            "type": "integer"
+          }
+        },
+        "title": "SetupIn",
+        "type": "object"
+      },
+      "SignupIn": {
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "household": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Household",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 200,
+            "title": "Password",
+            "type": "string"
+          },
+          "timezone": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Timezone",
+            "type": "string"
+          },
+          "website": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "email",
+          "password"
+        ],
+        "title": "SignupIn",
+        "type": "object"
+      },
+      "SplitMoveIn": {
+        "properties": {
+          "date": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "notes": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Notes",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/MoveSource"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          },
+          "to_id": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "To Id",
+            "type": "integer"
+          },
+          "ym": {
+            "maxLength": 7,
+            "title": "Ym",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ym",
+          "to_id",
+          "sources"
+        ],
+        "title": "SplitMoveIn",
+        "type": "object"
+      },
+      "StatementGap": {
+        "properties": {
+          "end": {
+            "maxLength": 10,
+            "title": "End",
+            "type": "string"
+          },
+          "matched_ids": {
+            "default": [],
+            "items": {
+              "exclusiveMaximum": 9.223372036854776e+18,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 5000,
+            "title": "Matched Ids",
+            "type": "array"
+          },
+          "start": {
+            "maxLength": 10,
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "StatementGap",
+        "type": "object"
+      },
+      "StepUp": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          }
+        },
+        "title": "StepUp",
+        "type": "object"
+      },
+      "TagExportIn": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maxLength": 4,
+                "pattern": "^[0-9]{4}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "title": "TagExportIn",
+        "type": "object"
+      },
+      "TagIn": {
+        "properties": {
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "kind": {
+            "default": "project",
+            "enum": [
+              "tax",
+              "project"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TagIn",
+        "type": "object"
+      },
+      "TokenIn": {
+        "properties": {
+          "token": {
+            "maxLength": 200,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "TokenIn",
+        "type": "object"
+      },
+      "TransferIn": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "user_id": {
+            "exclusiveMaximum": 2147483648.0,
+            "minimum": 1.0,
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "TransferIn",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VaultBalanceIn": {
+        "properties": {
+          "cents": {
+            "exclusiveMaximum": 100000000000.0,
+            "minimum": 0.0,
+            "title": "Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cents"
+        ],
+        "title": "VaultBalanceIn",
+        "type": "object"
+      },
+      "VaultIn": {
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 2147483648.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "kind": {
+            "enum": [
+              "cash",
+              "invest",
+              "retire",
+              "property",
+              "debt",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 40,
+            "title": "Name",
+            "type": "string"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 2147483648.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          },
+          "valued": {
+            "default": "typed",
+            "enum": [
+              "typed",
+              "holdings"
+            ],
+            "title": "Valued",
+            "type": "string"
+          },
+          "where_note": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Where Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "title": "VaultIn",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Banktab is a self-hosted envelope-budgeting app. Each household's budget lives in its own SQLite database. The app sends the session cookie and, on writes, an X-Budget: 1 header.",
+    "title": "Banktab API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/account": {
+      "patch": {
+        "operationId": "edit_account_api_account_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update your display name, email, theme, accent and text style",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/2fa": {
+      "get": {
+        "operationId": "twofa_status_api_account_2fa_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Show whether two-step login is on and how many recovery codes are left",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/2fa/disable": {
+      "post": {
+        "operationId": "twofa_disable_api_account_2fa_disable_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordAndCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Turn off two-step login",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/2fa/enable": {
+      "post": {
+        "description": "Step 2: prove the app works by typing a code. Returns the recovery codes, shown once.",
+        "operationId": "twofa_enable_api_account_2fa_enable_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Turn on two-step login by confirming a code and get recovery codes",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/2fa/recovery-codes": {
+      "post": {
+        "operationId": "twofa_new_codes_api_account_2fa_recovery_codes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordAndCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replace your recovery codes",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/2fa/start": {
+      "post": {
+        "description": "Step 1 of turning it on: a fresh secret to scan. Nothing changes until it's confirmed.",
+        "operationId": "twofa_start_api_account_2fa_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start turning on two-step login and get a new secret to scan",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/logout-others": {
+      "post": {
+        "operationId": "logout_others_api_account_logout_others_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sign out your other sessions",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/password": {
+      "post": {
+        "operationId": "change_password_api_account_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change your password",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/activity": {
+      "get": {
+        "description": "Who changed what in this household, newest first, one page at a time (Owners and Partners).\n\n`before` is the `next_before` cursor from the previous page; `limit` is 1 to 200; `category_id`\nand `action` narrow to one category or one kind of change. Out-of-range values are a plain 422.\n`total_kept` is the household's whole kept log, whatever the filters or cursor.",
+        "operationId": "activity_log_api_activity_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 9223372036854775808,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 9223372036854775808,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List household changes newest first, one page at a time",
+        "tags": [
+          "Activity log"
+        ]
+      }
+    },
+    "/api/ai-keys": {
+      "get": {
+        "operationId": "ai_keys_api_ai_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List your AI access keys and recent activity",
+        "tags": [
+          "AI access"
+        ]
+      },
+      "post": {
+        "operationId": "ai_key_create_api_ai_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIKeyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create an AI access key; the key is shown only once",
+        "tags": [
+          "AI access"
+        ]
+      }
+    },
+    "/api/ai-keys/{kid}": {
+      "delete": {
+        "operationId": "ai_key_revoke_api_ai_keys__kid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Kid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke one of your AI access keys",
+        "tags": [
+          "AI access"
+        ]
+      }
+    },
+    "/api/bills": {
+      "get": {
+        "operationId": "bills_api_bills_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List recurring bills",
+        "tags": [
+          "Bills"
+        ]
+      },
+      "post": {
+        "operationId": "add_bill_api_bills_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a recurring bill",
+        "tags": [
+          "Bills"
+        ]
+      }
+    },
+    "/api/bills/due": {
+      "get": {
+        "operationId": "bills_due_api_bills_due_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ym",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Ym",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List bills due in a month",
+        "tags": [
+          "Bills"
+        ]
+      }
+    },
+    "/api/bills/{bid}": {
+      "delete": {
+        "operationId": "delete_bill_api_bills__bid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Bid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a recurring bill",
+        "tags": [
+          "Bills"
+        ]
+      },
+      "put": {
+        "operationId": "edit_bill_api_bills__bid__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Bid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit a recurring bill",
+        "tags": [
+          "Bills"
+        ]
+      }
+    },
+    "/api/bills/{bid}/log": {
+      "post": {
+        "operationId": "log_bill_api_bills__bid__log_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Bid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillLog"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Log a bill as paid in a month",
+        "tags": [
+          "Bills"
+        ]
+      }
+    },
+    "/api/bills/{bid}/skip": {
+      "post": {
+        "operationId": "skip_bill_api_bills__bid__skip_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Bid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillSkip"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Skip a bill for a month",
+        "tags": [
+          "Bills"
+        ]
+      }
+    },
+    "/api/budget-check": {
+      "get": {
+        "description": "Reports → Budget check: each category's average budget against its average spending over the\nlast `months` finished months, with a suggested budget where it's clearly off (core.budget_vs_actual).\nRead-only; using a suggestion goes through PATCH /api/categories like Settings does.",
+        "operationId": "budget_check_api_budget_check_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "months",
+            "required": false,
+            "schema": {
+              "default": 12,
+              "title": "Months",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare average budgets with average spending and suggest changes",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/cards": {
+      "get": {
+        "operationId": "get_cards_api_cards_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List cards",
+        "tags": [
+          "Cards"
+        ]
+      },
+      "post": {
+        "operationId": "add_card_api_cards_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a card",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/api/cards/import": {
+      "post": {
+        "description": "Purchases from card exports. All or nothing; payments, fees and rows already here are skipped.",
+        "operationId": "import_card_rows_api_cards_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardImportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import purchases from a card export; payments and duplicates are skipped",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/api/cards/summary": {
+      "get": {
+        "operationId": "cards_summary_api_cards_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "months",
+            "required": false,
+            "schema": {
+              "default": 12,
+              "title": "Months",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Spending summary for cards over a number of months",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/api/cards/{card_id}": {
+      "delete": {
+        "description": "The card and its imported purchases, or with purchases_only just the purchases (to import again).",
+        "operationId": "delete_card_api_cards__card_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "card_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Card Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "purchases_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Purchases Only",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a card and its purchases, or only its purchases",
+        "tags": [
+          "Cards"
+        ]
+      },
+      "put": {
+        "operationId": "put_card_api_cards__card_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "card_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Card Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit a card and how its bank categories map to yours",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/api/categories": {
+      "post": {
+        "operationId": "add_category_api_categories_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create a category",
+        "tags": [
+          "Categories"
+        ]
+      }
+    },
+    "/api/categories/frequent": {
+      "get": {
+        "description": "The categories used most in the last 90 days, per entry kind, for the Add form to show first.",
+        "operationId": "frequent_categories_api_categories_frequent_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Categories used most in the last 90 days",
+        "tags": [
+          "Categories"
+        ]
+      }
+    },
+    "/api/categories/{cid}": {
+      "patch": {
+        "operationId": "edit_category_api_categories__cid__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Cid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit, archive or reorder a category",
+        "tags": [
+          "Categories"
+        ]
+      }
+    },
+    "/api/category-tags": {
+      "post": {
+        "operationId": "add_category_tag_api_category_tags_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryTagIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create a category tag from chosen categories",
+        "tags": [
+          "Trackers"
+        ]
+      }
+    },
+    "/api/category-tags/{tid}": {
+      "delete": {
+        "description": "Only the tag goes; its categories and their money are untouched.",
+        "operationId": "delete_category_tag_api_category_tags__tid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a category tag; its categories are untouched",
+        "tags": [
+          "Trackers"
+        ]
+      },
+      "put": {
+        "operationId": "edit_category_tag_api_category_tags__tid__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryTagIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit a category tag",
+        "tags": [
+          "Trackers"
+        ]
+      }
+    },
+    "/api/config": {
+      "get": {
+        "description": "Public: what the login screen should offer.",
+        "operationId": "config_api_config_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Public settings for the sign-in screen",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/debug": {
+      "get": {
+        "operationId": "debug_list_api_debug_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List your debug recordings",
+        "tags": [
+          "Debug"
+        ]
+      }
+    },
+    "/api/debug/start": {
+      "post": {
+        "description": "One active recording per person and three per household, and at most ten starts an hour\nper person. A stopped, deleted, full or expired recording frees its place; an orphaned row\nexpires at ends_at (no later than four hours after it started) and is deleted after seven days.",
+        "operationId": "debug_start_api_debug_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start a debug recording",
+        "tags": [
+          "Debug"
+        ]
+      }
+    },
+    "/api/debug/{sid}": {
+      "delete": {
+        "operationId": "debug_delete_api_debug__sid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Sid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a debug recording",
+        "tags": [
+          "Debug"
+        ]
+      }
+    },
+    "/api/debug/{sid}/events": {
+      "post": {
+        "operationId": "debug_events_api_debug__sid__events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Sid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugEvents"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add events to an active debug recording",
+        "tags": [
+          "Debug"
+        ]
+      }
+    },
+    "/api/debug/{sid}/extend": {
+      "post": {
+        "operationId": "debug_extend_api_debug__sid__extend_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Sid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Extend an active debug recording by an hour",
+        "tags": [
+          "Debug"
+        ]
+      }
+    },
+    "/api/debug/{sid}/stop": {
+      "post": {
+        "operationId": "debug_stop_api_debug__sid__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Sid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop a debug recording",
+        "tags": [
+          "Debug"
+        ]
+      }
+    },
+    "/api/display/summary": {
+      "get": {
+        "description": "Read-only month totals for a wall display, authorized by a display key (tools/manage.py).\nReturns totals and the names of over-budget categories only: no transactions, notes or people.",
+        "operationId": "display_summary_api_display_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Month totals and over-budget categories for a display key",
+        "tags": [
+          "Display"
+        ]
+      }
+    },
+    "/api/entries": {
+      "post": {
+        "operationId": "create_entry_api_entries_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a spending, money-in or move entry",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/entries/batch": {
+      "post": {
+        "description": "Several entries at once (the weekly catch-up grid). All or nothing: if any row is\nbad, nothing is saved and the error says which row.",
+        "operationId": "create_batch_api_entries_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add several entries at once, all or nothing",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/entries/{tx_id}": {
+      "delete": {
+        "operationId": "remove_entry_api_entries__tx_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tx Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete an entry",
+        "tags": [
+          "Budget"
+        ]
+      },
+      "get": {
+        "operationId": "get_entry_api_entries__tx_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tx Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show one entry",
+        "tags": [
+          "Budget"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_entry_api_entries__tx_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tx Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntryPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit an entry",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/entries/{tx_id}/other": {
+      "get": {
+        "description": "The other half of a move.",
+        "operationId": "get_move_other_api_entries__tx_id__other_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tx Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show the other half of a move",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/export.csv": {
+      "post": {
+        "operationId": "export_all_api_export_csv_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download every entry as CSV",
+        "tags": [
+          "Export and import"
+        ]
+      }
+    },
+    "/api/first-run": {
+      "post": {
+        "description": "Create the very first account on a new install (needs the code from the server log).",
+        "operationId": "first_run_api_first_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstRunIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create the first account on a new install with the setup code",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/forgot": {
+      "post": {
+        "description": "Always says the same thing, so it can't be used to find out who has an account.",
+        "operationId": "forgot_api_forgot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ask for a password reset link by email",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/fund": {
+      "get": {
+        "description": "The emergency fund estimate: the balance last typed in, plus spends sent to the fund and\nminus adds that came from it, counting only entries logged after that balance was typed in\n(anything earlier is already in it). With no balance entered there's nothing to add to, so\nonly the count of logged transfers comes back. Interest isn't known here.\nA scoped person sees only transfers in their categories; the estimate adds those only.",
+        "operationId": "fund_api_fund_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Emergency fund estimate from the entered balance and later transfers",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health_api_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Check that the server is up",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/history/{category_id}": {
+      "get": {
+        "description": "Budget / spent / running balance for one category, every month.\nspent = purchases only; moved and added (money in, positive) are separate, as in month_summary.",
+        "operationId": "category_history_api_history__category_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Category Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show budget, spending and balance for one category by month",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/household": {
+      "get": {
+        "operationId": "household_api_household_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Show household members, invitations and your role",
+        "tags": [
+          "Household"
+        ]
+      },
+      "patch": {
+        "operationId": "rename_household_api_household_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HouseholdPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update household settings: name, currency, buffer and time zone",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/backup": {
+      "post": {
+        "description": "The whole budget as one SQLite file (a consistent copy, safe while in use).\n\nA POST, not a GET: the password goes in the body (never a URL or a log), and a link can't be\nplanted in a page to trigger it.",
+        "operationId": "household_backup_api_household_backup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download a consistent copy of the household database",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/delete": {
+      "post": {
+        "description": "Permanently deletes the household's budget file and every login in it.",
+        "operationId": "delete_household_api_household_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Permanently delete the household's budget and every login in it",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/fund": {
+      "patch": {
+        "description": "The emergency fund balance kept outside the budget (e.g. a savings account). Any member\ncan update it; it only feeds the Emergency fund page and never touches the budget.\nfund_set_at (UTC) is when it was typed in: transfers logged after it adjust the estimate.",
+        "operationId": "set_fund_api_household_fund_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FundPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set or clear the emergency fund balance kept outside the budget",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/fund-category": {
+      "patch": {
+        "description": "Which budget category holds money waiting to go to the emergency fund (the \"staging bucket\").\nOnly changes labels: the budget maths never depends on it. Any member can change it.",
+        "operationId": "set_fund_category_api_household_fund_category_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FundCategory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Choose the category that holds money for the emergency fund",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/invites": {
+      "post": {
+        "operationId": "create_invite_api_household_invites_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Invite someone to this household with a role",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/invites/{rowid}": {
+      "delete": {
+        "operationId": "cancel_invite_api_household_invites__rowid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rowid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Rowid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel an unused invitation",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/members/{uid}": {
+      "delete": {
+        "description": "Removes the login. Their past entries stay, still labeled with their name.",
+        "operationId": "remove_member_api_household_members__uid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Uid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove a member's login; their past entries stay",
+        "tags": [
+          "Household"
+        ]
+      },
+      "patch": {
+        "operationId": "set_role_api_household_members__uid__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Uid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change a member's role",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/members/{uid}/scope": {
+      "get": {
+        "description": "The categories one member of this household can see. Everyone in the household may ask,\nbut the answer only names categories the caller can see too: a limited caller never learns\nan id outside their own scope. Owner and Partner rows are always all.",
+        "operationId": "member_scope_get_api_household_members__uid__scope_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Uid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show which categories a member can see",
+        "tags": [
+          "Household"
+        ]
+      },
+      "put": {
+        "description": "Limit a Member or Viewer to chosen categories, or give them all of them again.",
+        "operationId": "member_scope_set_api_household_members__uid__scope_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Uid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Limit a member to chosen categories, or give them all",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/household/transfer": {
+      "post": {
+        "description": "Hand the household to someone else in it. Both changes happen together or not at all, so\nthere is always exactly one Owner (the unique index ux_one_owner backs this up). The old Owner\nbecomes a Partner.",
+        "operationId": "transfer_owner_api_household_transfer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Make another member the Owner; the old Owner becomes a Partner",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/import/check": {
+      "post": {
+        "description": "For each row: is something with the same amount, going the same way (spent vs. money in),\nalready logged within 4 days of it? (Card purchases often post a day or two after you log them.)\nEntries with no date (from the old sheet) count by month: the row's month, or the next or previous\nmonth when the row is within 4 days of it (bought on the 31st, logged with the next month).\nThen split charges: two to four rows from the same store, within a week of each other, that add up\nexactly to one entry (an Amazon order charged as $42.17 + $65.30, logged once as $107.47).",
+        "operationId": "import_check_api_import_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Match statement rows against existing entries before importing",
+        "tags": [
+          "Export and import"
+        ]
+      }
+    },
+    "/api/import/commit": {
+      "post": {
+        "operationId": "import_commit_api_import_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCommit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add the checked statement rows as entries, all or nothing",
+        "tags": [
+          "Export and import"
+        ]
+      }
+    },
+    "/api/import/unmatched": {
+      "post": {
+        "description": "The other direction of a statement check: entries logged in Banktab, dated inside the\nstatement's range, that no row of the statement matched. Typos and double entries show up\nhere (so do cash and other cards, which the page says).",
+        "operationId": "import_unmatched_api_import_unmatched_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatementGap"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List entries in a date range that no statement row matched",
+        "tags": [
+          "Export and import"
+        ]
+      }
+    },
+    "/api/income": {
+      "get": {
+        "operationId": "income_api_income_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List planned income sources",
+        "tags": [
+          "Income"
+        ]
+      },
+      "post": {
+        "operationId": "add_income_api_income_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncomeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add an income source",
+        "tags": [
+          "Income"
+        ]
+      }
+    },
+    "/api/income/{iid}": {
+      "delete": {
+        "operationId": "delete_income_api_income__iid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Iid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete an income source",
+        "tags": [
+          "Income"
+        ]
+      },
+      "put": {
+        "operationId": "edit_income_api_income__iid__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Iid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncomeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit an income source",
+        "tags": [
+          "Income"
+        ]
+      }
+    },
+    "/api/invite": {
+      "get": {
+        "operationId": "invite_info_api_invite_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Token",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show who invited you and to which household",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/join": {
+      "post": {
+        "operationId": "join_api_join_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept an invitation and create your login",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/login": {
+      "post": {
+        "operationId": "login_api_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Login"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sign in with a username or email and a password",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/login/2fa": {
+      "post": {
+        "operationId": "login_second_step_api_login_2fa_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Finish signing in with a two-step or recovery code",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/logout": {
+      "post": {
+        "operationId": "logout_api_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sign out of this browser",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/me": {
+      "get": {
+        "operationId": "me_api_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "The signed-in user's own details",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/months/{ym}/assign": {
+      "post": {
+        "description": "'Give it a job': raise one category's budget for this month out of Left to assign.",
+        "operationId": "assign_api_months__ym__assign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ym",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Ym",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Give a category a budget out of Left to assign",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/months/{ym}/budgets/{category_id}": {
+      "put": {
+        "operationId": "set_budget_api_months__ym__budgets__category_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ym",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Ym",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Category Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Amount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set one category's budget for a month",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/months/{ym}/close": {
+      "post": {
+        "operationId": "close_api_months__ym__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ym",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Ym",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Close a month so its entries and budgets lock",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/months/{ym}/reopen": {
+      "post": {
+        "operationId": "reopen_api_months__ym__reopen_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ym",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Ym",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reopen a closed month",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/moves": {
+      "post": {
+        "operationId": "create_move_api_moves_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Move money between two categories",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/moves/split": {
+      "post": {
+        "description": "One move into to_id from one or more categories, saved all together or not at all.",
+        "operationId": "create_split_move_api_moves_split_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitMoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Move money from several categories into one",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/networth": {
+      "get": {
+        "description": "Every vault's value, totals by kind and by person, and history. The Bank isn't included:\nbudget money already has a job; it counts here once it lands in a vault.",
+        "operationId": "networth_api_networth_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "owner",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "maxLength": 20,
+              "title": "Owner",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show vault values, totals by kind and owner, and history",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/records": {
+      "post": {
+        "operationId": "create_record_api_records_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a tracking record with no month",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/reports": {
+      "get": {
+        "description": "Per month and category: purchases ('spend' entries), money added ('add' entries), money moved\nin or out ('move', positive = in) and the month's budget, for months start..end inclusive.\nMoves aren't spending; they're returned so a category's money = budget + moved + added.\nto_fund is the part of spent that went to the emergency fund (still counted in spent).\nAlso the total bank at the end of each month in the range.",
+        "operationId": "reports_api_reports_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "End",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Income, spending, budgets and bank totals by month and category",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/reports/place": {
+      "get": {
+        "description": "One place's entries behind a Top places row: the same months and the same shopping-only rule\n(core.SHOP_WHERE), matched on the description with case and spaces ignored.",
+        "operationId": "report_place_api_reports_place_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "d",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "D",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "End",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show the entries behind one place in Top places",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/reports/places": {
+      "get": {
+        "description": "Reports → Top places for months start..end (core.top_places).",
+        "operationId": "report_places_api_reports_places_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "maxLength": 7,
+              "title": "End",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show top places by spending for a range of months",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/reset": {
+      "post": {
+        "operationId": "reset_api_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set a new password with a reset link token",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/reset/check": {
+      "post": {
+        "description": "Says whether a reset link still works, without using it up, so the page can say\n\"This link has expired\" before anyone types a new password. It's a POST with the CSRF\nheader (like the reset itself) so the token stays out of URLs and logs. It's rate limited\nper IP, although guessing a 256-bit token is hopeless anyway. The answer is only\n{\"ok\": true|false}, with no account details.",
+        "operationId": "reset_check_api_reset_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check whether a password reset link still works",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/setup": {
+      "post": {
+        "operationId": "setup_api_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Finish setting up the budget: categories, starting income and first budgets",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/signup": {
+      "post": {
+        "operationId": "signup_api_signup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignupIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create a new household account when sign-up is open",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/state": {
+      "get": {
+        "operationId": "state_api_state_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ym",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 7,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ym"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Everything the app needs for one month: categories, budgets, summary and entries",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/suggestions": {
+      "get": {
+        "description": "Recent descriptions with the category they were last used with (for autocomplete).",
+        "operationId": "suggestions_api_suggestions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Recent descriptions and their usual category for autocomplete",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/tags": {
+      "get": {
+        "description": "Each tag with totals per year. Year = purchase date, else the entry's month.\nA scoped person's totals count only entries in their categories.",
+        "operationId": "tags_with_totals_api_tags_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List trackers with totals per year",
+        "tags": [
+          "Trackers"
+        ]
+      },
+      "post": {
+        "operationId": "add_tag_api_tags_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a tracker",
+        "tags": [
+          "Trackers"
+        ]
+      }
+    },
+    "/api/tags/{tid}": {
+      "delete": {
+        "description": "Delete a tracker. Envelope entries just lose the tag; tracking-only records that\nbelong to no other tracker are deleted too (they'd count toward nothing otherwise).\nRecords have no month, so closed months never block this.",
+        "operationId": "delete_tag_api_tags__tid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a tracker and its unshared tracking records",
+        "tags": [
+          "Trackers"
+        ]
+      },
+      "put": {
+        "operationId": "edit_tag_api_tags__tid__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit a tracker",
+        "tags": [
+          "Trackers"
+        ]
+      }
+    },
+    "/api/tags/{tid}/export.csv": {
+      "post": {
+        "operationId": "tag_csv_api_tags__tid__export_csv_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Tid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagExportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download the entries with one tracker as CSV",
+        "tags": [
+          "Export and import"
+        ]
+      }
+    },
+    "/api/timezones": {
+      "get": {
+        "description": "The IANA zones Settings offers (from this server's zone database), plus the server's own.",
+        "operationId": "timezones_api_timezones_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List the time zones Settings offers and the current one",
+        "tags": [
+          "Household"
+        ]
+      }
+    },
+    "/api/transactions": {
+      "get": {
+        "description": "The newest 2,000 matching entries. A tracker's list is never cut short: its page totals\nevery entry. For a search's true totals, see /api/transactions/totals.",
+        "operationId": "transactions_api_transactions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ym",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 7,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ym"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 9223372036854775808,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 9223372036854775808,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tag Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List entries with optional month, category, text and tracker filters",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/transactions/totals": {
+      "get": {
+        "description": "Count and spending over every match, however many there are (the list stops at 2,000).",
+        "operationId": "transaction_totals_api_transactions_totals_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ym",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 7,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ym"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 9223372036854775808,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 9223372036854775808,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tag Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Count and total spending over every matching entry",
+        "tags": [
+          "Budget"
+        ]
+      }
+    },
+    "/api/vaults": {
+      "post": {
+        "operationId": "add_vault_api_vaults_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a vault",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/vaults/{vid}": {
+      "delete": {
+        "description": "The vault, its balance history and holdings go. The budget is untouched.",
+        "operationId": "delete_vault_api_vaults__vid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Vid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a vault, its balance history and holdings",
+        "tags": [
+          "Vaults"
+        ]
+      },
+      "get": {
+        "operationId": "vault_detail_api_vaults__vid__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Vid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show one vault with its value, history and holdings",
+        "tags": [
+          "Vaults"
+        ]
+      },
+      "put": {
+        "operationId": "edit_vault_api_vaults__vid__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Vid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit a vault",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/vaults/{vid}/balance": {
+      "post": {
+        "operationId": "set_vault_balance_api_vaults__vid__balance_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Vid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultBalanceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set the balance of a vault valued by a typed balance",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/vaults/{vid}/positions": {
+      "post": {
+        "description": "Replace the vault's holdings with the file's positions. Only symbols, names, share counts\nand values are kept; the file itself isn't stored.",
+        "operationId": "import_positions_api_vaults__vid__positions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Vid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PositionsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replace a vault's holdings with a positions export",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/vaults/{vid}/positions/preview": {
+      "post": {
+        "description": "Read a positions export without saving anything.",
+        "operationId": "preview_positions_api_vaults__vid__positions_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vid",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 9223372036854775808,
+              "minimum": 1,
+              "title": "Vid",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PositionsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview a positions export without saving it",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/verify": {
+      "post": {
+        "operationId": "verify_api_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify an email address with the link's token",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/mcp": {
+      "post": {
+        "operationId": "mcp_mcp_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "MCP endpoint for AI apps (JSON-RPC over POST with a Bearer key)",
+        "tags": [
+          "AI access"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Sign in, sign-up, password reset, invitation links and first-run setup.",
+      "name": "Authentication"
+    },
+    {
+      "description": "Your own profile, password and two-step login.",
+      "name": "Account"
+    },
+    {
+      "description": "Household settings, members, invitations, backups and the emergency fund.",
+      "name": "Household"
+    },
+    {
+      "description": "Who changed what in this household. Owner and Partner only.",
+      "name": "Activity log"
+    },
+    {
+      "description": "Months, entries, moves, budgets and reports.",
+      "name": "Budget"
+    },
+    {
+      "description": "Budget categories and the order they appear in.",
+      "name": "Categories"
+    },
+    {
+      "description": "Cards and the purchases imported from their statements.",
+      "name": "Cards"
+    },
+    {
+      "description": "Recurring bills.",
+      "name": "Bills"
+    },
+    {
+      "description": "Planned monthly income.",
+      "name": "Income"
+    },
+    {
+      "description": "Trackers and category tags.",
+      "name": "Trackers"
+    },
+    {
+      "description": "Savings, investments and net worth outside the budget.",
+      "name": "Vaults"
+    },
+    {
+      "description": "CSV downloads and statement import checks.",
+      "name": "Export and import"
+    },
+    {
+      "description": "AI connector keys and the MCP endpoint.",
+      "name": "AI access"
+    },
+    {
+      "description": "Read-only month summary for a wall display.",
+      "name": "Display"
+    },
+    {
+      "description": "Debug recordings.",
+      "name": "Debug"
+    }
+  ]
+}

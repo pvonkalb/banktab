@@ -3,7 +3,7 @@
 
 <p align="center">
   <b>A self-hosted envelope budget for households.</b><br>
-  Give every dollar a job, let what you don't spend roll over, and see where it all went.
+  Split your income into categories, let what you don't spend roll over, and see where it all went.
 </p>
 
 <p align="center">
@@ -156,11 +156,12 @@ MMO: money goes into the tabs at the start of the month, and whatever's left in 
 
 **Households**
 - Several households per server, **each in its own database file**.
-- Invite a partner by link; owners and members; sign-up with email confirmation; password reset.
+- Invite people by link as Owner, Partner, Member or Viewer (see [Household roles](#household-roles)); sign-up with email confirmation; password reset.
+- **Activity log** (Settings → Household, for Owners and Partners): who changed what in the budget, newest first, in the household's time zone, with **Show older changes** to page back. Members and Viewers don't see it.
 - Optional **two-step login** with any authenticator app, plus one-time recovery codes.
 - Two themes: **Bank** (dark wood and gold, the default) and **Paper** (warm parchment), or let it follow your device's light/dark setting. Eight accent colors, picked per person.
 - Two window styles: **Sleek** (clean, with raised edges) or **Stone window** (carved, bevelled frames around the tables, tiles and tabs: dark wood on Bank, sandstone on Paper).
-- Installable on a phone (PWA), currency per household, CSV export and full-backup download.
+- Installable on a phone (PWA), currency and time zone per household ("today" and "this month" follow the household, not the server), CSV export and full-backup download.
 
 <p align="center"><img src="docs/screenshots/month.png" alt="The Month page on the Fun tab: a compact table of spent, left in budget and bank per category, then the month's entries oldest first, with an empty row at the bottom for the next charge" width="900"><br><sub><b>Month.</b> A quick table, then every entry, like the sheet it replaced.</sub></p>
 
@@ -239,6 +240,107 @@ Browser (plain JS, no build step)  ──HTTPS──▶  FastAPI  ──▶  dat
 - **The front end** is plain JavaScript (no framework, no build step) that builds the DOM with `textContent`
   only (never `innerHTML`), so nothing a user types can become markup.
 
+## Household roles
+
+Everyone in a household works in the same budget. What they can see and change depends on their
+role, and the server checks the role on every request; hiding a button is not the control. A
+Member or Viewer can also be limited to chosen categories (see below).
+
+| Action | Owner | Partner | Member | Viewer |
+|---|---|---|---|---|
+| See the budget and balances | yes | yes | yes | yes |
+| Add spending, edit entries | yes | yes | only entries they added | no |
+| Move money, edit categories and bills, close a month | yes | yes | no | no |
+| Delete vaults, trackers or cards | yes | yes, with your password again | no | no |
+| CSV export, creating AI keys | yes, with your password again | yes, with your password again | no | no |
+| Invite people, change roles | yes | yes, Member or Viewer only | no | no |
+| Hand over ownership, delete the household | yes | no | no | no |
+| See the activity log | yes | yes | no | no |
+
+- The **Owner** can do everything, including handing the household to someone else and deleting it.
+  There is always exactly one Owner; handing it over makes the old Owner a Partner.
+- A **Partner** runs the budget day to day and can invite people as Member or Viewer. A Partner
+  can't change the Owner or another Partner. An invite never gives more than the role it was made
+  for: if the person who made it is removed or lowered before it's accepted, the invite is narrowed
+  to what they can still grant (a Viewer invite still joins as a Viewer).
+- A **Member** can see everything and add spending, and can change or delete only the entries they
+  added themselves.
+- A **Viewer** can see the budget and balances without changing anything.
+- A **limited Member or Viewer** sees and touches only the categories they were given. The plan
+  limits them now through `GET/PUT /api/household/members/{id}/scope`; the Settings control is
+  coming next. Every read is filtered on the server: categories, the month view, totals and
+  balances (the sum of their categories only), entries, search, reports, bills, the emergency
+  fund, tracker totals, CSV exports and the AI connector. Adding spending outside their
+  categories is refused with `403`, and a hidden category, entry or bill id answers `404`. A
+  category that is archived or deleted drops out of the scope, and an empty scope sees nothing.
+  See [decision 0031](docs/DECISIONS/0031-member-category-scope.md) and
+  [decision 0033](docs/DECISIONS/0033-member-scope-enforcement.md).
+- The kitchen-screen display key is not a role: it stays read-only.
+- Creating an AI key asks for your password again; revoking one doesn't, because it only takes
+  access away.
+
+Change roles in **Settings → Household**: each person's role is listed with what it allows, and the
+role picker offers only the roles you may give. Controls your role can't use are hidden or disabled
+with a plain reason. Refused requests answer `403` with a message like "Your role (Viewer) can't
+move money between categories. Ask the household Owner."
+
+A household created before roles existed keeps working: every Member becomes a Partner, so nobody
+loses anything they could do before, and the earliest Owner stays the Owner. The details, the
+threat-model entries and how to reverse the migration are in
+[SECURITY.md](SECURITY.md#household-roles) and [decision 0021](docs/DECISIONS/0021-household-roles.md).
+
+![Settings → Household as the Owner at 1280 px](docs/screenshots/household-roles-1280.png)
+
+![Settings → Household as a Viewer at 390 px](docs/screenshots/household-roles-viewer-390.png)
+
+### Activity log
+
+Owners and Partners can read the household's activity log ("who changed what") from the API and
+from the screen in Settings → Household. Every change to the household budget or its members
+records one plain-words row as it happens, so the list shows who changed what. Changes to the budget file
+and their rows are saved in the same transaction; changes to household settings and members
+write the accounts file first and add the row right after that commit, with the whole request
+holding the lock. Refused, rolled-back, no-op and retried saves record nothing, and personal
+account settings and sign-in are not household activity
+([decision 0028](docs/DECISIONS/0028-activity-log-writes.md)).
+
+The screen shows those rows ([decision 0029](docs/DECISIONS/0029-activity-log-screen.md)):
+
+Owners and Partners see the household's activity log in **Settings → Household**: every change
+newest first, with the time in the household's time zone (or on the device's clock while the
+household follows the server's time, which the screen says), who made it and what they did in
+plain words. **Show older changes** pages back through the log 25 at a time. The screen explains
+what the log is, that only the Owner and Partners can see it, that the newest 10,000 changes are
+kept, and that passwords, sign-in codes and card numbers are never stored in it. Members and
+Viewers don't see the section, and the server refuses them directly. The screen loads with the
+same loading, empty and error states as the rest of the app; a failed load never looks empty,
+and **Try again** keeps keyboard focus inside the activity card.
+
+The same rows are available from the API:
+
+```sh
+# newest first; returns {"items": [...], "next_before": 123, "total_kept": 45}
+curl -b cookies.txt "https://banktab.example.com/api/activity?limit=50"
+
+# the next page, older rows only
+curl -b cookies.txt "https://banktab.example.com/api/activity?limit=50&before=123"
+
+# only one category, or one kind of change
+curl -b cookies.txt "https://banktab.example.com/api/activity?category_id=4&action=entry.add"
+```
+
+- Login is a session cookie, like the rest of `/api/`; a display key or a logged-out request gets
+  `401`. Members and Viewers get `403`.
+- `limit` is 1 to 200 (default 50). `before` and `category_id` are positive ids. `action` is one
+  of the action keys in `app/activity.py` (`entry.add`, `category.edit`, `household.role`, …).
+  A bad value answers `422`.
+- Each item has `id`, `at` (UTC, `YYYY-MM-DD HH:MM:SS`), `user_id` (`null` for the system),
+  `user_name` (the name at the time), `action`, `summary` and `category_id`.
+- `next_before` is the cursor for the next page, or `null` on the last page. `total_kept` is the
+  household's whole kept log (at most 10,000 rows), not the size of the filtered page.
+- Filtering by a category that was deleted still returns the rows logged for it; an id with no
+  rows is an empty page, never an error. Rows are never shared with another household.
+
 ## Security
 
 Built to be exposed to the internet by someone who isn't a security expert:
@@ -246,6 +348,16 @@ Built to be exposed to the internet by someone who isn't a security expert:
 - A fresh install can only be claimed with a **one-time setup code** printed in the server log.
 - Optional **two-step login** (TOTP, RFC 6238): codes can't be replayed, wrong codes are rate-limited,
   recovery codes are stored hashed, and email links (reset, confirm) never skip the second step.
+- **Password again for risky actions.** Changing your email, creating an AI key, downloading a full
+  backup or a CSV export, creating an invite link, making someone a Partner and handing over
+  ownership each ask for your password (and a two-step code if that's on), even when you're logged
+  in, so a stolen login cookie alone can't take over the account, let a new login in, or download
+  the whole backup in one go. A Partner also enters their password to delete a vault, card or
+  tracker. Wrong tries share the usual limit of 5 per 15 minutes. The backup is a POST, so the
+  password never goes in a URL.
+- **Household roles checked by the server.** Owner, Partner, Member and Viewer, with one permission
+  map checked on every route (see [Household roles](#household-roles)). A new route without a
+  declared permission is refused.
 - Passwords hashed with **scrypt**. Sessions are random tokens **stored hashed**, in HttpOnly,
   SameSite=Strict cookies that become HTTPS-only automatically over HTTPS.
 - **Rate limits** per IP, per account (across any number of IPs), on sign-ups, resets and invites.
@@ -296,6 +408,16 @@ All settings are optional environment variables (see [`.env.example`](.env.examp
 | `BANKTAB_BROWSER_PATH` | unset | developer tools only: an installed Chrome/Chromium for the browser tests and `tools/shots.py` |
 | `BUDGET_PASSWORD` | unset | password for `manage.py adduser` / `passwd` in scripts, instead of the prompt |
 | `OFFSITE_REMOTE`, `OFFSITE_RECIPIENT`, `OFFSITE_KEEP_DAILY` (30), `OFFSITE_KEEP_MONTHLY` (12), `RCLONE_CONFIG`, `HC_PING_URL` | unset | settings for `tools/offsite_backup.py`, below |
+
+### File permissions
+
+On Linux and macOS, Banktab keeps the data folder private. At every start it sets the folder and
+its subfolders (`households/`, `backups/`, `debug/`) to `0700` and every file in them
+(`accounts.db`, the household databases and their `-wal`/`-shm` files, `device.key`, backups and
+debug recordings) to `0600`, and new files start private (a process `umask` of `077`). An existing
+install with looser modes is tightened automatically; a file it cannot change (for example a bind
+mount owned by another user) only logs a warning. On Windows it relies on the folder's ACLs,
+because `chmod` there can only set the read-only bit.
 
 ### Running behind a proxy (Caddy, Cloudflare Tunnel)
 
@@ -375,13 +497,22 @@ No Playwright Chromium (for example on a server)? Point the browser tests at an 
 BANKTAB_BROWSER_PATH=/usr/bin/chromium .venv/bin/python -m pytest -q tests/browser
 ```
 
+The API reference is `docs/openapi.json`. Regenerate it after changing a route, model or summary:
+
+```sh
+.venv/bin/python tools/openapi.py          # rewrite docs/openapi.json
+.venv/bin/python tools/openapi.py --check  # exit 1 when it is out of date
+```
+
+The live server keeps `/docs`, `/redoc` and `/openapi.json` off (they answer 404). Open the file in any OpenAPI 3.1 viewer to read it; `docs/ARCHITECTURE.md` has the details.
+
 | Path | |
 |---|---|
 | `app/core.py` | budget rules: months, envelopes, rollover, moves, locking |
 | `app/accounts.py` | households, passwords, one-time links, email, backups |
 | `app/main.py` | HTTP API, sessions, rate limits, security headers |
 | `app/static/` | the whole front end: `app.js`, `styles.css`, service worker |
-| `tools/` | admin CLI, backups, demo data |
+| `tools/` | admin CLI, backups, demo data, the API reference writer |
 | `tests/` | API, isolation, security and budget-logic tests |
 | `tests/browser/` | clicks through the app in a real browser on demo data (skipped without Playwright) |
 

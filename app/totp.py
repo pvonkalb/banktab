@@ -40,11 +40,14 @@ def current_step(now: float | None = None) -> int:
 def verify(secret: str, code: str, *, last_step: int | None = None, now: float | None = None) -> int | None:
     """Return the step the code matched, or None. A step at or before `last_step` is refused,
     so a code that was already used (or seen over someone's shoulder) can't be replayed."""
-    code = "".join(ch for ch in (code or "") if ch.isdigit())
+    # Only ASCII digits: hmac.compare_digest refuses non-ASCII str, and a code typed with
+    # Arabic-Indic or fullwidth digits is simply a wrong code, not a server error.
+    code = "".join(ch for ch in (code or "") if "0" <= ch <= "9")
     if len(code) != DIGITS:
         return None
     now_step = current_step(now)
-    for step in range(now_step - WINDOW, now_step + WINDOW + 1):
+    # Steps are packed as unsigned 64-bit, so never look before step 0.
+    for step in range(max(0, now_step - WINDOW), now_step + WINDOW + 1):
         if last_step is not None and step <= last_step:
             continue
         if hmac.compare_digest(code_at(secret, step), code):

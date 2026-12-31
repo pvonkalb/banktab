@@ -60,8 +60,12 @@ From `requirements-dev.txt` (it includes `requirements.txt`). Used by tests and 
 | Package | Version | Licence (package metadata) | Licence file says | Pulled in by | URL |
 |---|---|---|---|---|---|
 | pytest | 9.0.3 | MIT | MIT | direct | [PyPI](https://pypi.org/project/pytest/9.0.3/) |
+| pytest-cov | 7.1.0 | MIT | MIT (`LICENSE` in the wheel) | direct | [PyPI](https://pypi.org/project/pytest-cov/7.1.0/) |
+| coverage | 7.18.1 | Apache-2.0 (metadata `License`; no SPDX field) | Apache-2.0 (`LICENSE.txt` in the wheel) | pytest-cov | [PyPI](https://pypi.org/project/coverage/7.18.1/) |
 | httpx | 0.28.1 | BSD-3-Clause | BSD-3-Clause | direct | [PyPI](https://pypi.org/project/httpx/0.28.1/) |
 | playwright | 1.49.1 | Apache-2.0 | Apache-2.0 (the bundled driver also carries MIT text) | direct | [PyPI](https://pypi.org/project/playwright/1.49.1/) |
+| hypothesis | 6.179.0 | MPL-2.0 | MPL-2.0 (`LICENSE.txt` in the wheel) | direct | [PyPI](https://pypi.org/project/hypothesis/6.179.0/) |
+| sortedcontainers | 2.4.0 | Apache-2.0 | Apache-2.0 | hypothesis | [PyPI](https://pypi.org/project/sortedcontainers/2.4.0/) |
 | httpcore | 1.0.9 | BSD-3-Clause | BSD-3-Clause | httpx | [PyPI](https://pypi.org/project/httpcore/1.0.9/) |
 | certifi | 2026.11.20 | **MPL-2.0** | MPL-2.0 | httpx | [PyPI](https://pypi.org/project/certifi/2026.11.20/) |
 | greenlet | 3.1.1 | MIT | MIT (plus PSF text for some files) | playwright | [PyPI](https://pypi.org/project/greenlet/3.1.1/) |

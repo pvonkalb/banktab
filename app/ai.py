@@ -14,7 +14,7 @@ import difflib
 import json
 import math
 
-from . import core
+from . import clock, core, scope as scope_rules
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 SERVER_INFO = {"name": "banktab", "title": "Banktab", "version": "1.0.0"}
@@ -39,11 +39,15 @@ class ToolError(Exception):
 # ---------------------------------------------------------------- helpers
 
 class Ctx:
-    def __init__(self, conn, user: dict):
+    def __init__(self, conn, user: dict, visible: set[int] | None = None):
         self.conn, self.user = conn, user
+        # Category scope from roles.visible_categories (None = every category). Every tool
+        # filters with it, so a key acting as a limited person sees only their categories.
+        self.visible = visible
         code = (user.get("currency") or "USD").upper()
         self.sym = {"USD": "$", "CAD": "$", "AUD": "$", "NZD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹"}.get(code)
         self.code = code
+        self.today = clock.household_today(user)   # the household's date, not the server's
 
     def money(self, cents: int | None) -> str | None:
         if cents is None:
@@ -57,10 +61,10 @@ def _months(conn) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT ym, status FROM months ORDER BY ym")]
 
 
-def _current_ym(conn) -> str:
+def _current_ym(conn, today: dt.date | None = None) -> str:
     """The same month the app opens on: this month if the budget has it, else the latest open one."""
     months = _months(conn)
-    today = core.ym_of(dt.date.today())
+    today = core.ym_of(today or clock.household_today(None))
     if any(m["ym"] == today for m in months):
         return today
     opn = [m["ym"] for m in months if m["status"] == "open"]
@@ -71,9 +75,10 @@ def _current_ym(conn) -> str:
     raise ToolError("This budget has no months yet.")
 
 
-def _month(conn, value, name="month") -> str:
+def _month(ctx, value, name="month") -> str:
+    """A month argument, or the household's current month when it's left out (its zone, not the server's)."""
     if value in (None, ""):
-        return _current_ym(conn)
+        return _current_ym(ctx.conn, ctx.today)
     if not isinstance(value, str):
         raise ToolError(f"{name} must be a month like 2026-03")
     try:
@@ -99,18 +104,30 @@ def _int(args, key, default, lo, hi) -> int:
     return max(lo, min(hi, int(v)))
 
 
+MAX_AMOUNT_CENTS = 10**14   # $1 trillion: far above any real entry, still exact in a float and SQLite
+
+
 def _cents(args, key) -> int | None:
     v = args.get(key)
     if v is None:
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
         raise ToolError(f"{key} must be a positive amount in dollars, like 25 or 19.99")
+    # A JSON number can be a huge integer or an infinite float; compare to the cap before doing
+    # any float conversion, so neither math.isfinite nor round(v * 100) can raise OverflowError.
+    if isinstance(v, float) and not math.isfinite(v):
+        raise ToolError(f"{key} must be a positive amount in dollars, like 25 or 19.99")
+    if v > MAX_AMOUNT_CENTS / 100:
+        raise ToolError(f"{key} is too large; the most it can be is 1,000,000,000,000 dollars")
     return round(v * 100)
 
 
-def _category(conn, value) -> dict:
-    """A category by name (any case) or id, with close matches suggested if it isn't found."""
-    cats = [dict(r) for r in conn.execute("SELECT id, name, grp, archived FROM categories ORDER BY archived, sort, name")]
+def _category(conn, value, visible: set[int] | None = None) -> dict:
+    """A category by name (any case) or id, with close matches suggested if it isn't found.
+    A hidden category is simply not found, and close matches only name categories in scope."""
+    cond, params = scope_rules.condition("id", visible)
+    cats = [dict(r) for r in conn.execute(
+        f"SELECT id, name, grp, archived FROM categories WHERE {cond} ORDER BY archived, sort, name", params)]
     if isinstance(value, int) and not isinstance(value, bool):
         hit = next((c for c in cats if c["id"] == value), None)
     elif isinstance(value, str) and value.strip():
@@ -138,21 +155,22 @@ def _main():
 
 def t_list_categories(ctx: Ctx, args: dict) -> dict:
     ms = _months(ctx.conn)
+    cond, params = scope_rules.condition("id", ctx.visible)
     rows = ctx.conn.execute(
-        """SELECT name, grp, default_budget_cents, track, is_investment, archived, goal_cents, goal_ym
-           FROM categories ORDER BY archived, sort, name""").fetchall()
+        f"""SELECT name, grp, default_budget_cents, track, is_investment, archived, goal_cents, goal_ym
+           FROM categories WHERE {cond} ORDER BY archived, sort, name""", params).fetchall()
     return {"categories": [{
         "name": r["name"], "group": r["grp"] or "Other", "monthly_budget": ctx.money(r["default_budget_cents"]),
         "track": r["track"], "investment": bool(r["is_investment"]), "retired": bool(r["archived"]),
         **({"goal": ctx.money(r["goal_cents"]), "goal_month": r["goal_ym"]} if r["goal_cents"] else {}),
-    } for r in rows], "months": ({"first": ms[0]["ym"], "last": ms[-1]["ym"], "current": _current_ym(ctx.conn)} if ms else None),
+    } for r in rows], "months": ({"first": ms[0]["ym"], "last": ms[-1]["ym"], "current": _current_ym(ctx.conn, ctx.today)} if ms else None),
         "currency": ctx.code}
 
 
 def t_month_overview(ctx: Ctx, args: dict) -> dict:
-    ym = _month(ctx.conn, args.get("month"))
+    ym = _month(ctx, args.get("month"))
     _have_month(ctx.conn, ym)
-    s = core.month_summary(ctx.conn, ym)
+    s = core.month_summary(ctx.conn, ym, ctx.today, ctx.visible)
     m = ctx.money
     groups: dict[str, dict] = {}
     for c in s["categories"]:
@@ -181,19 +199,23 @@ SORTS = {"newest": "t.ym DESC, COALESCE(t.date, '') DESC, t.id DESC", "oldest": 
 
 def t_search_entries(ctx: Ctx, args: dict) -> dict:
     where, params = ["1=1"], []
+    scond, sextra = scope_rules.condition("t.category_id", ctx.visible)
+    where.append(scond); params += sextra
     text = args.get("text")
     if text:
         if not isinstance(text, str):
             raise ToolError("text must be words to look for")
-        where.append("(t.description LIKE ? OR t.notes LIKE ?)"); params += [f"%{text.strip()}%"] * 2
+        desc = _main()._tx_desc(ctx.visible)
+        where.append(f"(({desc}) LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')")
+        params += [_main()._like(text.strip())] * 2
     if args.get("category") not in (None, ""):
-        where.append("t.category_id = ?"); params.append(_category(ctx.conn, args["category"])["id"])
+        where.append("t.category_id = ?"); params.append(_category(ctx.conn, args["category"], ctx.visible)["id"])
     if args.get("group"):
         where.append("COALESCE(c.grp, 'Other') = ?"); params.append(str(args["group"]))
     if args.get("from_month"):
-        where.append("t.ym >= ?"); params.append(_month(ctx.conn, args["from_month"], "from_month"))
+        where.append("t.ym >= ?"); params.append(_month(ctx, args["from_month"], "from_month"))
     if args.get("to_month"):
-        where.append("t.ym <= ?"); params.append(_month(ctx.conn, args["to_month"], "to_month"))
+        where.append("t.ym <= ?"); params.append(_month(ctx, args["to_month"], "to_month"))
     kind = args.get("kind")
     if kind:
         if kind not in ("spend", "add", "move", "record"):
@@ -215,13 +237,15 @@ def t_search_entries(ctx: Ctx, args: dict) -> dict:
     n, spent, added = ctx.conn.execute(
         "SELECT count(*), COALESCE(sum(CASE WHEN t.kind='spend' THEN t.amount_cents END), 0), "
         "-COALESCE(sum(CASE WHEN t.kind='add' THEN t.amount_cents END), 0) " + base, params).fetchone()
+    other_cond = scope_rules.literal("o.category_id", ctx.visible)
     rows = ctx.conn.execute(
-        """SELECT t.id, t.ym, t.date, t.year, t.kind, t.amount_cents, t.description, t.notes, t.intent, t.reimbursed,
+        f"""SELECT t.id, t.ym, t.date, t.year, t.kind, t.amount_cents, t.description, t.notes, t.intent, t.reimbursed,
                   t.fund, c.name AS category, u.display_name AS entered_by,
                   (SELECT group_concat(tg.name, ', ') FROM transaction_tags tt JOIN tags tg ON tg.id = tt.tag_id
                     WHERE tt.transaction_id = t.id) AS tags,
                   (SELECT c2.name FROM transactions o JOIN categories c2 ON c2.id = o.category_id
-                    WHERE o.move_id = t.move_id AND o.id != t.id) AS other
+                    WHERE o.move_id = t.move_id AND o.id != t.id
+                      AND {other_cond}) AS other
            FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
            LEFT JOIN users u ON u.id = t.entered_by WHERE """ + w + " ORDER BY " + SORTS[sort] + " LIMIT ?",
         [*params, limit]).fetchall()
@@ -233,11 +257,19 @@ def t_search_entries(ctx: Ctx, args: dict) -> dict:
         elif r["kind"] == "add":
             what = f"added {ctx.money(-a)}"
         elif r["kind"] == "move":
-            what = f"moved {ctx.money(abs(a))} " + (f"out to {r['other']}" if a > 0 else f"in from {r['other']}")
+            # The other half may be out of scope (its category is hidden): don't invent a name.
+            if r["other"]:
+                side = f"out to {r['other']}" if a > 0 else f"in from {r['other']}"
+            else:
+                side = "out" if a > 0 else "in"
+            what = f"moved {ctx.money(abs(a))} {side}"
         else:
             what = f"record of {ctx.money(a)} (tracking only, not in the budget)"
+        desc = r["description"]
+        if ctx.visible is not None and r["kind"] == "move" and not r["other"]:
+            desc = f"Move {r['category']} → another category" if a > 0 else f"Move another category → {r['category']}"
         e = {"month": r["ym"], "date": r["date"], "category": r["category"], "what": what,
-             "description": r["description"]}
+             "description": desc}
         for k in ("notes", "tags", "intent", "entered_by"):
             if r[k]:
                 e[k] = r[k]
@@ -254,10 +286,10 @@ def t_search_entries(ctx: Ctx, args: dict) -> dict:
 
 
 def t_category_history(ctx: Ctx, args: dict) -> dict:
-    cat = _category(ctx.conn, args.get("category"))
+    cat = _category(ctx.conn, args.get("category"), ctx.visible)
     months = _int(args, "months", 12, 1, 120)
-    end = _month(ctx.conn, args.get("end_month"), "end_month")
-    rows = [r for r in _main().category_history(cat["id"], user=None, conn=ctx.conn) if r["ym"] <= end][-months:]
+    end = _month(ctx, args.get("end_month"), "end_month")
+    rows = [r for r in _main().category_history(cat["id"], user=None, conn=ctx.conn, scope=ctx.visible) if r["ym"] <= end][-months:]
     m = ctx.money
     n = len(rows)
     tb, ts = sum(r["budget"] for r in rows), sum(r["spent"] for r in rows)
@@ -274,19 +306,21 @@ def _report_rows(ctx: Ctx, start: str, end: str):
     months = _months(ctx.conn)
     if not months:
         raise ToolError("This budget has no months yet.")
-    first, this = months[0]["ym"], core.ym_of(dt.date.today())
+    first, this = months[0]["ym"], core.ym_of(ctx.today)
     s, e = max(start, first), min(end, this)
     if s > e:
         raise ToolError(f"No months to report between {start} and {end} (the budget runs {first} to {months[-1]['ym']}).")
-    cats = {r["id"]: dict(r) for r in ctx.conn.execute("SELECT id, name, grp, is_investment, sort, archived FROM categories")}
-    data = _main().reports(s, e, user=None, conn=ctx.conn)
+    cond, params = scope_rules.condition("id", ctx.visible)
+    cats = {r["id"]: dict(r) for r in ctx.conn.execute(
+        f"SELECT id, name, grp, is_investment, sort, archived FROM categories WHERE {cond}", params)}
+    data = _main().reports(s, e, user=None, conn=ctx.conn, scope=ctx.visible)
     rows = [r for r in data["rows"] if cats.get(r["category_id"], {}).get("name") != UNCATEGORIZED]
     return s, e, cats, rows, data
 
 
 def t_report(ctx: Ctx, args: dict) -> dict:
-    start = _month(ctx.conn, args.get("start_month"), "start_month")
-    end = _month(ctx.conn, args.get("end_month") or args.get("start_month"), "end_month")
+    start = _month(ctx, args.get("start_month"), "start_month")
+    end = _month(ctx, args.get("end_month") or args.get("start_month"), "end_month")
     if start > end:
         raise ToolError("start_month must be on or before end_month")
     s, e, cats, rows, data = _report_rows(ctx, start, end)
@@ -327,8 +361,8 @@ def t_report(ctx: Ctx, args: dict) -> dict:
 def t_budget_vs_actual(ctx: Ctx, args: dict) -> dict:
     """The same numbers as Reports → Budget check (core.budget_vs_actual)."""
     months = _int(args, "months", 12, 1, 120)
-    end = _month(ctx.conn, args["end_month"], "end_month") if args.get("end_month") else None
-    rng = core.budget_check_range(ctx.conn, months, include_current=args.get("include_current_month") is True, end=end)
+    end = _month(ctx, args["end_month"], "end_month") if args.get("end_month") else None
+    rng = core.budget_check_range(ctx.conn, months, today=ctx.today, include_current=args.get("include_current_month") is True, end=end)
     if rng is None:
         raise ToolError("There are no finished months to compare yet.")
     s, e = rng
@@ -346,8 +380,8 @@ def t_budget_vs_actual(ctx: Ctx, args: dict) -> dict:
         "current_monthly_budget": m(c["current_budget"]), "verdict": labels[c["status"]],
         **({"suggested_budget": m(c["suggested"])} if c["suggested"] is not None else {}),
         **({"investment": True} if c["is_investment"] else {}), **({"retired": True} if c["archived"] else {}),
-    } for c in core.budget_vs_actual(ctx.conn, s, e)]
-    this = core.ym_of(dt.date.today())
+    } for c in core.budget_vs_actual(ctx.conn, s, e, ctx.visible)]
+    this = core.ym_of(ctx.today)
     return {"from": s, "to": e, "categories": out,
             "notes": "Averages are over the months each category had a budget or spending in this range (the same as "
                      "Reports → Budget check in the app). average_over_or_under is spent minus budget (positive = spent more). "
@@ -359,9 +393,9 @@ def t_budget_vs_actual(ctx: Ctx, args: dict) -> dict:
 
 
 def t_emergency_fund(ctx: Ctx, args: dict) -> dict:
-    f = _main().fund(user=ctx.user, conn=ctx.conn)
-    ym = _current_ym(ctx.conn)
-    s = core.month_summary(ctx.conn, ym)
+    f = _main().fund(user=ctx.user, conn=ctx.conn, scope=ctx.visible)
+    ym = _current_ym(ctx.conn, ctx.today)
+    s = core.month_summary(ctx.conn, ym, ctx.today, ctx.visible)
     per: dict[str, int] = {}
     for c in s["categories"]:
         if c["track"] == "payback" or not c["budget"]:
@@ -385,9 +419,9 @@ def t_emergency_fund(ctx: Ctx, args: dict) -> dict:
 
 
 def t_bills_due(ctx: Ctx, args: dict) -> dict:
-    ym = _month(ctx.conn, args.get("month"))
+    ym = _month(ctx, args.get("month"))
     _have_month(ctx.conn, ym)
-    d = core.bills_due(ctx.conn, ym)
+    d = core.bills_due(ctx.conn, ym, ctx.visible)
     m = ctx.money
     out = []
     for b in d["due"]:
@@ -409,7 +443,7 @@ def t_trackers(ctx: Ctx, args: dict) -> dict:
         raise ToolError("year must be a year like 2026")
     m = ctx.money
     out = []
-    for t in _main().tags_with_totals(user=None, conn=ctx.conn):
+    for t in _main().tags_with_totals(user=None, conn=ctx.conn, scope=ctx.visible):
         years = [y for y in t["years"] if year is None or str(y["year"]) == str(year)]
         if year is not None and not years:
             continue
