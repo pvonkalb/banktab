@@ -271,3 +271,13 @@ def test_money_into_a_reopened_month_for_a_newer_category_counts(conn):
     # nothing saved anywhere it isn't counted
     assert conn.execute("""SELECT count(*) FROM transactions t WHERE t.ym IS NOT NULL AND NOT EXISTS
         (SELECT 1 FROM month_budgets b WHERE b.ym = t.ym AND b.category_id = t.category_id)""").fetchone()[0] == 0
+
+
+
+def test_month_summary_says_whether_the_household_has_any_entries(conn):
+    """The Bank opens its help card only while this is False. It counts entries in any month."""
+    core.ensure_months(conn, "2026-01")
+    core.ensure_months(conn, "2026-02")
+    assert core.month_summary(conn, "2026-02")["has_entries"] is False
+    core.add_entry(conn, ym="2026-01", category_id=1, amount_cents=500, description="tea")
+    assert core.month_summary(conn, "2026-02")["has_entries"] is True

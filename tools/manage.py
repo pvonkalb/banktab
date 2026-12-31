@@ -54,6 +54,7 @@ def ask_password() -> str:
 def main(argv: list[str]) -> None:
     if not argv:
         raise SystemExit(__doc__)
+    core.private_files(DATA_DIR)
     cmd, args = argv[0], argv[1:]
     if cmd == "migrate-legacy" and len(args) == 2:
         hid = accounts.migrate_legacy(Path(args[0]), DATA_DIR, args[1])
@@ -68,18 +69,27 @@ def main(argv: list[str]) -> None:
         hid = accounts.create_household(conn, DATA_DIR, args[0])
         print(f"Created household {hid}")
     elif cmd == "import-household" and len(args) == 2:
+        name = accounts.one_line(args[1])
+        if not name:
+            raise SystemExit("Enter a household name.")
         src = sqlite3.connect(args[0])
-        hid = conn.execute("INSERT INTO households(name, setup_done) VALUES (?, 1)", (args[1],)).lastrowid
+        hid = conn.execute("INSERT INTO households(name, setup_done) VALUES (?, 1)", (name,)).lastrowid
         path = accounts.household_path(DATA_DIR, hid)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         dst = sqlite3.connect(path)
         src.backup(dst)
         dst.close(); src.close()
         h = core.connect(path); core.init_db(h)
-        h.execute("UPDATE users SET password_hash=''"); h.execute("DELETE FROM sessions"); h.close()
+        for u in h.execute("SELECT id, username, display_name FROM users").fetchall():
+            h.execute("UPDATE users SET display_name=?, password_hash='' WHERE id=?",
+                      (accounts.one_line(u["display_name"]) or u["username"], u["id"]))
+        h.execute("DELETE FROM sessions"); h.close()
         print(f"Imported {args[0]} as household {hid}. Add a login with: adduser <username> \"<Name>\" {hid}")
     elif cmd == "adduser" and len(args) >= 3:
         username, name, hid = args[0], args[1], int(args[2])
+        display_name = accounts.one_line(name)
+        if not display_name:
+            raise SystemExit("Enter a display name.")
         role = "member" if "--member" in args else "owner"
         email = args[args.index("--email") + 1] if "--email" in args else None
         if not conn.execute("SELECT 1 FROM households WHERE id=?", (hid,)).fetchone():
@@ -87,11 +97,11 @@ def main(argv: list[str]) -> None:
         uid = conn.execute(
             "INSERT INTO users(username, email, email_verified_at, display_name, password_hash, household_id, role, theme, accent) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
-            (username, email, "now" if email else None, name, accounts.hash_password(ask_password()), hid, role,
+            (username, email, "now" if email else None, display_name, accounts.hash_password(ask_password()), hid, role,
              accounts.DEFAULT_THEME, accounts.DEFAULT_ACCENT)).lastrowid
         conn.execute("UPDATE users SET email_verified_at=datetime('now') WHERE id=? AND email IS NOT NULL", (uid,))
         h = accounts.open_household(DATA_DIR, hid)
-        accounts.sync_member(h, {"id": uid, "username": username, "display_name": name})
+        accounts.sync_member(h, {"id": uid, "username": username, "display_name": display_name})
         h.close()
         print(f"Added {username} ({role}) to household {hid}")
     elif cmd == "passwd" and len(args) == 1:

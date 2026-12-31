@@ -14,7 +14,7 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
  && useradd --system --uid 10001 budget \
- && mkdir /data && chown budget /data
+ && mkdir /data && chown budget /data && chmod 700 /data
 
 COPY app ./app
 # demo.py and debug.py are small and have no extra dependencies. offsite_backup.py is left out

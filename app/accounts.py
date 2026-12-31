@@ -19,6 +19,7 @@ import secrets
 import smtplib
 import sqlite3
 import threading
+import unicodedata
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -49,21 +50,77 @@ def household_path(data_dir: Path, household_id: int) -> Path:
 
 
 def open_accounts(data_dir: Path) -> sqlite3.Connection:
-    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     conn = core.connect(accounts_path(data_dir))
-    conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+    # The unique Owner index is in the schema, but an old file may still have two owners, so the
+    # script runs without it first and _ensure_roles adds it once the data fits.
+    schema = SCHEMA.read_text(encoding="utf-8")
+    conn.executescript("\n".join(ln for ln in schema.splitlines() if "ux_one_owner" not in ln))
     _ensure_autoincrement(conn)
     _ensure_columns(conn)
+    _ensure_roles(conn)
     return conn
+
+
+ROLES_VERSION = 1   # PRAGMA user_version once the four household roles are in
+
+
+def _ensure_roles(conn) -> None:
+    """Four household roles (decision 0021). Runs once per accounts.db, in one transaction:
+
+    - widen users.role's CHECK to owner/partner/member/viewer (a table rebuild: SQLite can't
+      change a CHECK in place),
+    - make every existing member a partner, so nobody loses anything they could do before,
+    - leave exactly one owner per household (the earliest), and add the index that keeps it so.
+    PRAGMA user_version records that it's done, so people made Members later stay Members."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= ROLES_VERSION:
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_one_owner ON users(household_id) WHERE role = 'owner'")
+        return
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with core.tx(conn):
+            if "'viewer'" not in sql:
+                schema = SCHEMA.read_text(encoding="utf-8")
+                create = schema[schema.index("CREATE TABLE IF NOT EXISTS users ("):]
+                create = create[:create.index(");") + 2].replace("IF NOT EXISTS users (", "users_new (")
+                conn.execute(create)
+                new = {r[1] for r in conn.execute("PRAGMA table_info(users_new)")}
+                cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)") if r["name"] in new]
+                pick = ", ".join("CASE role WHEN 'member' THEN 'partner' ELSE role END" if c == "role" else c for c in cols)
+                conn.execute(f"INSERT INTO users_new({', '.join(cols)}) SELECT {pick} FROM users")
+                conn.execute("DROP TABLE users")
+                conn.execute("ALTER TABLE users_new RENAME TO users")
+                conn.execute("CREATE INDEX IF NOT EXISTS ix_users_household ON users(household_id)")
+            else:
+                conn.execute("UPDATE users SET role='partner' WHERE role='member'")
+            # Two owners (allowed before) -> the earliest stays Owner, the rest become Partners.
+            conn.execute("""UPDATE users SET role='partner' WHERE role='owner' AND id NOT IN
+                            (SELECT min(id) FROM users WHERE role='owner' GROUP BY household_id)""")
+            # No owner at all -> the earliest person in the household becomes it.
+            conn.execute("""UPDATE users SET role='owner' WHERE id IN
+                            (SELECT min(id) FROM users GROUP BY household_id HAVING sum(role='owner') = 0)""")
+            # A file made by the new schema script may already have the index; build it fresh on the fixed data.
+            conn.execute("DROP INDEX IF EXISTS ux_one_owner")
+            conn.execute("CREATE UNIQUE INDEX ux_one_owner ON users(household_id) WHERE role = 'owner'")
+            conn.execute(f"PRAGMA user_version={ROLES_VERSION}")
+        bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if bad:
+            raise RuntimeError(f"role migration left broken references: {bad[:3]}")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
 
 
 def _ensure_columns(conn) -> None:
     """Columns added after the first release."""
     add = {"households": [("currency", "TEXT NOT NULL DEFAULT 'USD'"), ("buffer_cents", "INTEGER"),
                           ("fund_cents", "INTEGER"), ("fund_as_of", "TEXT"), ("fund_set_at", "TEXT"),
-                          ("fund_category_id", "INTEGER")],
+                          ("fund_category_id", "INTEGER"),
+                          ("timezone", "TEXT")],   # NULL = server zone, so upgrades move nobody
            "users": [("theme", f"TEXT NOT NULL DEFAULT '{DEFAULT_THEME}'"), ("accent", f"TEXT NOT NULL DEFAULT '{DEFAULT_ACCENT}'"), ("style", "TEXT NOT NULL DEFAULT 'sleek'"),
-                     ("totp_secret", "TEXT"), ("totp_on_at", "TEXT"), ("totp_last_step", "INTEGER")]}
+                     ("totp_secret", "TEXT"), ("totp_on_at", "TEXT"), ("totp_last_step", "INTEGER"),
+                     ("scoped", "INTEGER NOT NULL DEFAULT 0")],
+           "tokens": [("role", "TEXT")]}
     for table, cols in add.items():
         have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         for name, decl in cols:
@@ -79,11 +136,13 @@ def backup_all(data_dir: Path, dest: Path, keep: int) -> tuple[Path, int, int]:
     Safe while the app runs. Keeps the newest `keep` backups. Returns (folder, files, removed)."""
     import datetime as _dt
     import shutil
-    out = dest / f"backup-{_dt.datetime.now():%Y%m%d-%H%M%S}"
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out = dest / f"backup-{_dt.datetime.now(_dt.timezone.utc):%Y%m%d-%H%M%SZ}"
+    out.mkdir(mode=0o700, exist_ok=True)
     files = [p for p in [accounts_path(data_dir), *sorted((data_dir / "households").glob("*.db"))] if p.exists()]
     for f in files:
         target = out / f.relative_to(data_dir)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         src, dst = sqlite3.connect(f), sqlite3.connect(target)
         with dst:
             src.backup(dst)
@@ -120,15 +179,19 @@ def _ensure_autoincrement(conn) -> None:
 
 def open_household(data_dir: Path, household_id: int) -> sqlite3.Connection:
     path = household_path(data_dir, household_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     conn = core.connect(path)
     core.init_db(conn)
     return conn
 
 
-def create_household(acct: sqlite3.Connection, data_dir: Path, name: str, setup_done: bool = False) -> int:
-    hid = acct.execute("INSERT INTO households(name, setup_done) VALUES (?,?)",
-                       (name.strip() or "My budget", int(setup_done))).lastrowid
+def create_household(acct: sqlite3.Connection, data_dir: Path, name: str, setup_done: bool = False,
+                     timezone: str | None = None) -> int:
+    """timezone: the browser's IANA zone at signup. Anything that isn't a real zone is dropped (NULL =
+    server time) rather than failing signup, because the person never typed it."""
+    from . import clock
+    hid = acct.execute("INSERT INTO households(name, setup_done, timezone) VALUES (?,?,?)",
+                       (one_line(name) or "My budget", int(setup_done), clock.valid_zone(timezone))).lastrowid
     path = household_path(data_dir, hid)
     if path.exists():  # leftover from a deleted household with a reused id
         path.unlink()
@@ -152,6 +215,10 @@ COMMON = {"password", "password1", "password123", "123456789", "1234567890", "qw
 
 
 def check_new_password(pw: str) -> None:
+    # scrypt drops trailing NUL bytes, so "passphrase\x00" would share a hash with "passphrase".
+    # Refuse NUL in new passwords; hashes already stored are untouched.
+    if "\x00" in pw:
+        raise AccountError("Passwords can't contain a null character.")
     if len(pw) < 10:
         raise AccountError("Use at least 10 characters for your password.")
     if len(pw) > 200:
@@ -160,16 +227,35 @@ def check_new_password(pw: str) -> None:
         raise AccountError("That password is too easy to guess. Try a short phrase.")
 
 
+# Production scrypt cost: about 166 ms per hash or check. Tests lower SCRYPT_N through a
+# fixture so signing in and creating households are fast; production always uses these values
+# and no environment variable can change them.
+SCRYPT_N = 2**15
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_MAXMEM = 2**26
+_OLD_SCRYPT_N = 2**15   # hashes saved before the parameters were stored in the line
+
+
 def hash_password(pw: str) -> str:
     salt = secrets.token_bytes(16)
-    h = hashlib.scrypt(pw.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26)
-    return f"scrypt${salt.hex()}${h.hex()}"
+    h = hashlib.scrypt(pw.encode(), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, maxmem=SCRYPT_MAXMEM)
+    # The cost travels with the hash so a hash made under test parameters still verifies in a
+    # server process running production parameters (and a later cost change can't strand data).
+    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${h.hex()}"
 
 
 def check_password(pw: str, stored: str) -> bool:
     try:
-        _, salt, h = stored.split("$")
-        got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**15, r=8, p=1, maxmem=2**26)
+        parts = stored.split("$")
+        if len(parts) == 3:
+            # Lines written before the cost was stored used n=2**15, r=8, p=1.
+            _, salt, h = parts
+            n, r, p = _OLD_SCRYPT_N, 8, 1
+        else:
+            _, n_text, r_text, p_text, salt, h = parts
+            n, r, p = int(n_text), int(r_text), int(p_text)
+        got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=n, r=r, p=p, maxmem=SCRYPT_MAXMEM)
         return hmac.compare_digest(got.hex(), h)
     except Exception:
         return False
@@ -200,6 +286,19 @@ def clean_email(email: str) -> str:
             or not all(_EMAIL_LABEL.fullmatch(x) for x in labels) or labels[-1].isdigit()):
         raise bad
     return email
+
+
+_LINE_BREAKS = re.compile(r"[\r\n\t\v\f\u0085\u2028\u2029]+")
+
+
+def one_line(text: str) -> str:
+    """Collapse line breaks and tabs to single spaces and drop other control characters and
+    unpaired surrogates (which SQLite and email cannot encode), so a name is always one line.
+    Python's email package refuses a header value that contains a line feed, so a newline in a
+    name used to make an email fail in the background."""
+    text = _LINE_BREAKS.sub(" ", text or "")
+    text = "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cs"))
+    return re.sub(r" +", " ", text).strip()
 
 
 # ---------------------------------------------------------------- one-time links
@@ -251,9 +350,12 @@ def send_email(to: str, subject: str, body: str) -> None:
     def _send():
         try:
             msg = EmailMessage()
-            msg["From"] = os.environ.get("BUDGET_SMTP_FROM") or os.environ.get("BUDGET_SMTP_USER", "")
-            msg["To"] = to
-            msg["Subject"] = subject
+            # Header values may not contain line feeds. Callers store names on one line, but old
+            # rows or a legacy migration may still hold them, and the background thread would
+            # fail silently, so clean every header here as well.
+            msg["From"] = one_line(os.environ.get("BUDGET_SMTP_FROM") or os.environ.get("BUDGET_SMTP_USER", ""))
+            msg["To"] = one_line(to)
+            msg["Subject"] = one_line(subject)
             msg.set_content(body)
             port = int(os.environ.get("BUDGET_SMTP_PORT", "587"))
             host = os.environ["BUDGET_SMTP_HOST"]
@@ -282,9 +384,12 @@ def migrate_legacy(legacy_db: Path, data_dir: Path, household_name: str) -> int:
     src = core.connect(legacy_db)
     core.init_db(src)  # bring the old file up to date first
     users = [dict(r) for r in src.execute("SELECT id, username, display_name, password_hash FROM users ORDER BY id")]
-    hid = acct.execute("INSERT INTO households(name, setup_done) VALUES (?, 1)", (household_name,)).lastrowid
+    for u in users:
+        u["display_name"] = one_line(u["display_name"]) or u["username"]
+    hid = acct.execute("INSERT INTO households(name, setup_done) VALUES (?, 1)",
+                       (one_line(household_name) or "My budget",)).lastrowid
     dest_path = household_path(data_dir, hid)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     dest = sqlite3.connect(dest_path)
     src.backup(dest)
     dest.close()
@@ -297,6 +402,8 @@ def migrate_legacy(legacy_db: Path, data_dir: Path, household_name: str) -> int:
                 (u["id"], u["username"], u["display_name"], u["password_hash"], hid, DEFAULT_THEME, DEFAULT_ACCENT))
     h = core.connect(dest_path)
     h.execute("UPDATE users SET password_hash=''")  # passwords now live only in accounts.db
+    for u in users:
+        h.execute("UPDATE users SET display_name=? WHERE id=?", (u["display_name"], u["id"]))
     h.execute("DELETE FROM sessions")
     h.close()
     acct.close()

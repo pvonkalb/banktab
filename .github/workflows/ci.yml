@@ -13,22 +13,25 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
       - name: Install
-        run: pip install -r requirements.txt pytest==9.0.3 httpx==0.28.1
+        # hypothesis and pytest-cov are test-only pins from requirements-dev.txt; Playwright is not
+        # needed here because the browser folder skips itself when it is missing.
+        run: pip install -r requirements.txt pytest==9.0.3 httpx==0.28.1 hypothesis==6.179.0 pytest-cov==7.1.0
       - name: Tests
-        run: python -m pytest -q tests
+        # Keep the coverage floor in step with the baseline table in TESTING.md.
+        run: python -m pytest -q tests --cov=app --cov-report=term-missing --cov-fail-under=96
 
   browser:
     # Clicks through the app in a real browser (Chromium) on a made-up demo household.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
@@ -42,8 +45,8 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Check dependencies for known vulnerabilities
@@ -54,7 +57,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build image
         run: docker build -t banktab:ci .
       - name: Start it and wait for the health check

@@ -31,7 +31,7 @@ def app_(tmp_path, monkeypatch):
 
 
 def new_key(c, name="Claude Code"):
-    r = c.post("/api/ai-keys", headers=H, json={"name": name})
+    r = c.post("/api/ai-keys", headers=H, json={"name": name, "password": getattr(c, "pw", "correct horse battery")})
     assert r.status_code == 200, r.text
     return r.json()["key"]
 
@@ -101,10 +101,10 @@ def test_keys_api(app_):
     assert app_.post("/api/ai-keys", json={"name": "x"}).status_code == 403            # needs the header
     keys = [new_key(app_, f"k{i}") for i in range(5)]
     assert all(k.startswith("btai_") and len(k) == 37 for k in keys) and len(set(keys)) == 5
-    r = app_.post("/api/ai-keys", headers=H, json={"name": "sixth"})
+    r = app_.post("/api/ai-keys", headers=H, json={"name": "sixth", "password": app_.pw})
     assert r.status_code == 400 and "up to 5" in r.json()["detail"]
-    assert app_.post("/api/ai-keys", headers=H, json={"name": "  "}).status_code == 400
-    assert app_.post("/api/ai-keys", headers=H, json={"name": "x" * 61}).status_code == 422
+    assert app_.post("/api/ai-keys", headers=H, json={"name": "  ", "password": app_.pw}).status_code == 400
+    assert app_.post("/api/ai-keys", headers=H, json={"name": "x" * 61, "password": app_.pw}).status_code == 422
     got = app_.get("/api/ai-keys").json()
     assert [k["name"] for k in got["keys"]] == ["k0", "k1", "k2", "k3", "k4"] and got["url"].endswith("/mcp")
     assert all("key" not in k and "token_hash" not in k for k in got["keys"])
@@ -127,11 +127,11 @@ def test_households_and_people_are_separate(app_, tmp_path):
     assert names == {"Food/Drink", "Misc"}
     assert "Groceries" in {c["name"] for c in MCP(key).tool("list_categories")["categories"]}
     assert "No category" in MCP(pkey).tool("category_history", category="Groceries")
-    # Sarah (same household) has their own keys and activity
+    # Sarah (same household, a Member) can't hold AI keys at all, let alone see or revoke others'
     sarah = TestClient(main.app)
     assert sarah.post("/api/login", headers=H, json={"username": "sarah", "password": app_.pw}).status_code == 200
-    assert sarah.get("/api/ai-keys").json() == {**sarah.get("/api/ai-keys").json(), "keys": [], "activity": []}
-    assert sarah.delete(f"/api/ai-keys/{kid}", headers=H).status_code == 404
+    assert sarah.get("/api/ai-keys").status_code == 403
+    assert sarah.delete(f"/api/ai-keys/{kid}", headers=H).status_code == 403
 
 
 def _db_hash(path):

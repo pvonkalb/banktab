@@ -46,11 +46,11 @@ def test_households_are_isolated(env):
     assert f.get("/api/state").json()["household"]["name"] == "Friends"
     assert f.get(f"/api/transactions?q=secret").json() == []
     assert f.get(f"/api/entries/{tid}").status_code == 404
-    assert f.patch(f"/api/entries/{tid}", headers=H, json={"amount_cents": 1}).status_code == 400
-    assert f.delete(f"/api/entries/{tid}", headers=H).status_code == 400
+    assert f.patch(f"/api/entries/{tid}", headers=H, json={"amount_cents": 1}).status_code == 404
+    assert f.delete(f"/api/entries/{tid}", headers=H).status_code == 404
     assert all(t["name"] != "Sam only" for t in f.get("/api/tags").json())
     assert f.delete(f"/api/tags/{tag}", headers=H).status_code == 404
-    assert "secret costco" not in f.get("/api/export.csv").text
+    assert "secret costco" not in f.post("/api/export.csv", headers=H, json={"password": PW}).text
     # Sam's entry is untouched
     assert p.get(f"/api/entries/{tid}").json()["amount_cents"] == 4321
     # and the household endpoint only lists your own members
@@ -88,7 +88,8 @@ def test_signup_verify_setup(env, monkeypatch):
 
     st = c.get("/api/state").json()   # verify logged them in
     assert st["household"] == {"id": st["household"]["id"], "name": "Sam & Alex", "setup_done": False, "currency": "USD", "buffer_cents": None,
-                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None}
+                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None,
+                                  "timezone": None, "server_timezone": st["household"]["server_timezone"]}
     assert st["user"]["role"] == "owner"
     r = c.post("/api/setup", headers=H, json={"categories": [{"name": "Groceries", "grp": "Needs", "budget_cents": 60000},
                                                              {"name": "Roth IRA", "grp": "Investing - Long", "budget_cents": 50000,
@@ -123,7 +124,7 @@ def test_password_reset(env):
     make_household(data, "Sam & Alex", "sam")
     p = client_for("sam")
     # add + confirm an email so reset can work
-    assert p.patch("/api/account", headers=H, json={"email": "sam@example.com"}).json()["verify_sent"]
+    assert p.patch("/api/account", headers=H, json={"email": "sam@example.com", "password": PW}).json()["verify_sent"]
     p.post("/api/verify", headers=H, json={"token": link_token(sent[-1][2])})
     assert p.get("/api/state").json()["user"]["email"] == "sam@example.com"
 
@@ -131,7 +132,7 @@ def test_password_reset(env):
     n = len(sent)
     assert anon.post("/api/forgot", headers=H, json={"email": "nobody@example.com"}).json() == {"ok": True}
     assert len(sent) == n  # no email, same answer
-    anon.post("/api/forgot", headers=H, json={"email": "sam@example.com"})
+    anon.post("/api/forgot", headers=H, json={"email": "sam@example.com", "password": PW})
     token = link_token(sent[-1][2])
     assert anon.post("/api/reset", headers=H, json={"token": token, "password": "short"}).status_code == 400
     assert anon.post("/api/reset", headers=H, json={"token": token, "password": "brand new passphrase"}).status_code == 200
@@ -141,11 +142,45 @@ def test_password_reset(env):
     client_for("sam@example.com", "brand new passphrase")   # email works as login too
 
 
+def test_reset_check_peeks_without_using_the_link(env):
+    """The reset page asks whether its link still works before showing the form."""
+    data, sent = env
+    make_household(data, "Sam & Alex", "sam")
+    p = client_for("sam")
+    p.patch("/api/account", headers=H, json={"email": "sam@example.com", "password": PW})
+    p.post("/api/verify", headers=H, json={"token": link_token(sent[-1][2])})
+    anon = TestClient(main.app)
+    anon.post("/api/forgot", headers=H, json={"email": "sam@example.com"})
+    token = link_token(sent[-1][2])
+
+    check = lambda t, **kw: anon.post("/api/reset/check", json={"token": t}, **kw)
+    assert check(token, headers=H).json() == {"ok": True}
+    assert check(token, headers=H).json() == {"ok": True}          # checking twice doesn't use it up
+    assert check("not-a-real-token", headers=H).json() == {"ok": False}
+    assert check("", headers=H).json() == {"ok": False}
+    assert check("x" * 201, headers=H).status_code == 422          # longer than any real token
+    assert check(token).status_code == 403                          # no CSRF header
+    assert "sam" not in check(token, headers=H).text                # yes or no, never who it's for
+
+    # An expired link says so, before anyone types a password.
+    conn = sqlite3.connect(data / "accounts.db")
+    conn.execute("UPDATE tokens SET expires_at = datetime('now', '-1 minute') WHERE token_hash=?", (accounts.sha(token),))
+    conn.commit(); conn.close()
+    assert check(token, headers=H).json() == {"ok": False}
+    assert anon.post("/api/reset", headers=H, json={"token": token, "password": "brand new passphrase"}).status_code == 400
+
+
+def test_reset_check_is_rate_limited(env):
+    anon = TestClient(main.app)
+    codes = [anon.post("/api/reset/check", headers=H, json={"token": f"guess-{i}"}).status_code for i in range(32)]
+    assert codes[:30] == [200] * 30 and codes[-1] == 429
+
+
 def test_invite_join_and_members(env, monkeypatch):
     data, sent = env
     make_household(data, "Sam & Alex", "sam")
     p = client_for("sam")
-    inv = p.post("/api/household/invites", headers=H, json={"email": "alex@example.com"}).json()
+    inv = p.post("/api/household/invites", headers=H, json={"email": "alex@example.com", "password": PW}).json()
     token = link_token(inv["link"])
     anon = TestClient(main.app)
     info = anon.get(f"/api/invite?token={token}").json()
@@ -162,16 +197,17 @@ def test_invite_join_and_members(env, monkeypatch):
     # only owners manage the household
     assert anon.post("/api/household/invites", headers=H, json={}).status_code == 403
     assert anon.patch("/api/household", headers=H, json={"name": "Hacked"}).status_code == 403
-    # but any member can update the emergency fund balance, and everyone sees it
-    assert anon.patch("/api/household/fund", headers=H, json={"fund_cents": 50000}).status_code == 200
-    assert p.get("/api/state").json()["household"]["fund_cents"] == 50000
+    # a Member can't change the emergency fund balance (Owner/Partner), but everyone sees it
+    assert anon.patch("/api/household/fund", headers=H, json={"fund_cents": 50000}).status_code == 403
+    assert p.patch("/api/household/fund", headers=H, json={"fund_cents": 50000}).status_code == 200
+    assert anon.get("/api/state").json()["household"]["fund_cents"] == 50000
     # invite links are one-use
     assert anon.post("/api/join", headers=H, json={"token": token, "name": "X", "email": "x@example.com",
                                                    "password": "another passphrase"}).status_code == 400
     # a link-only invite (no email) needs the joiner to confirm their address, when email can be sent
     monkeypatch.setenv("BUDGET_SMTP_HOST", "smtp.example.com")
     monkeypatch.setattr(main, "BASE_URL", "https://budget.example.com")
-    t2 = link_token(p.post("/api/household/invites", headers=H, json={}).json()["link"])
+    t2 = link_token(p.post("/api/household/invites", headers=H, json={"password": PW}).json()["link"])
     assert TestClient(main.app).post("/api/join", headers=H, json={"token": t2, "name": "Kid", "email": "kid@example.com",
                                                                    "password": "kids passphrase!"}).json()["verify"] is True
     members = p.get("/api/household").json()["members"]
@@ -208,6 +244,87 @@ def test_change_password(env):
     assert b.get("/api/state").status_code == 401   # other devices signed out
     a.patch("/api/account", headers=H, json={"display_name": "P"})
     assert a.get("/api/state").json()["user"]["display_name"] == "P"
+
+
+def test_first_run_refuses_a_password_with_a_nul_byte(env):
+    # scrypt ignores trailing NUL bytes, so accepting one would let the shorter password in.
+    data, _ = env
+    c = TestClient(main.app)
+    assert c.get("/api/config").json()["first_run"] is True
+    code = main._setup_code
+    bad = {"code": code, "name": "Sam", "login": "sam", "password": "correct horse battery\x00", "household": "Home"}
+    r = c.post("/api/first-run", headers=H, json=bad)
+    assert r.status_code == 400 and "null" in r.json()["detail"].lower()
+    assert c.get("/api/config").json()["first_run"] is True   # setup code still unused, nothing created
+    good = {**bad, "password": "correct horse battery"}
+    assert c.post("/api/first-run", headers=H, json=good).status_code == 200
+    assert c.get("/api/state").json()["user"]["role"] == "owner"
+
+
+def test_signup_refuses_a_password_with_a_nul_byte(env, monkeypatch):
+    data, sent = env
+    monkeypatch.setattr(main, "SIGNUP_OPEN", True)
+    c = TestClient(main.app)
+    body = {"name": "Sam", "email": "sam@example.com", "password": "correct horse battery\x00"}
+    r = c.post("/api/signup", headers=H, json=body)
+    assert r.status_code == 400 and "null" in r.json()["detail"].lower()
+    assert sent == []
+    assert c.post("/api/signup", headers=H, json={**body, "password": "correct horse battery"}).status_code == 200
+    assert len(sent) == 1
+
+
+def test_password_reset_refuses_a_password_with_a_nul_byte(env):
+    data, sent = env
+    make_household(data, "H", "sam")
+    p = client_for("sam")
+    p.patch("/api/account", headers=H, json={"email": "sam@example.com", "password": PW})
+    p.post("/api/verify", headers=H, json={"token": link_token(sent[-1][2])})
+    anon = TestClient(main.app)
+    anon.post("/api/forgot", headers=H, json={"email": "sam@example.com"})
+    token = link_token(sent[-1][2])
+    r = anon.post("/api/reset", headers=H, json={"token": token, "password": "brand new passphr\x00ase"})
+    assert r.status_code == 400 and "null" in r.json()["detail"].lower()
+    assert anon.post("/api/reset/check", headers=H, json={"token": token}).json() == {"ok": True}  # link unused
+    assert anon.post("/api/reset", headers=H, json={"token": token, "password": "brand new passphrase"}).status_code == 200
+    client_for("sam", "brand new passphrase")
+
+
+def test_join_refuses_a_password_with_a_nul_byte(env, monkeypatch):
+    monkeypatch.delenv("BUDGET_SMTP_HOST", raising=False)
+    data, _ = env
+    make_household(data, "H", "sam")
+    owner = client_for("sam")
+    token = link_token(owner.post("/api/household/invites", headers=H, json={"password": PW}).json()["link"])
+    anon = TestClient(main.app)
+    body = {"token": token, "name": "Alex", "email": "alex@example.com", "password": "alexs passphra\x00se"}
+    r = anon.post("/api/join", headers=H, json=body)
+    assert r.status_code == 400 and "null" in r.json()["detail"].lower()
+    # The invite was not used up by the refused join.
+    assert anon.post("/api/join", headers=H, json={**body, "password": "alexs passphrase"}).status_code == 200
+    client_for("alex@example.com", "alexs passphrase")
+
+
+def test_change_password_refuses_a_password_with_a_nul_byte(env):
+    data, _ = env
+    make_household(data, "H", "sam")
+    a = client_for("sam")
+    r = a.post("/api/account/password", headers=H, json={"current": PW, "new": "new passphra\x00se!"})
+    assert r.status_code == 400 and "null" in r.json()["detail"].lower()
+    client_for("sam", PW)   # the old password still works, the refused one was never stored
+    assert a.post("/api/account/password", headers=H, json={"current": PW, "new": "new passphrase!"}).status_code == 200
+    client_for("sam", "new passphrase!")
+
+
+def test_a_stored_hash_from_a_legacy_nul_password_still_verifies(env):
+    # Accounts created before NUL was refused must keep logging in with the exact password they chose.
+    data, _ = env
+    legacy = "legacy pass\x00word"
+    make_household(data, "H", "sam")
+    acct = accounts.open_accounts(data)
+    acct.execute("UPDATE users SET password_hash=? WHERE username='sam'", (accounts.hash_password(legacy),))
+    acct.commit()
+    acct.close()
+    assert client_for("sam", legacy).get("/api/state").status_code == 200
 
 
 def test_csv_import(env):
@@ -261,7 +378,8 @@ def test_migrate_legacy(env):
     c = client_for("sam")
     st = c.get("/api/state").json()
     assert st["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None,
-                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None}
+                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None,
+            "timezone": None, "server_timezone": st["household"]["server_timezone"]}
     tx = c.get(f"/api/transactions?q=old").json()[0]
     assert tx["entered_by_name"] == "Sam" and tx["amount_cents"] == 250
     h = core.connect(accounts.household_path(dest, hid))
@@ -292,10 +410,10 @@ def test_email_links_need_base_url(env, monkeypatch):
     monkeypatch.setattr(main, "BASE_URL", "")
     make_household(data, "H", "sam")
     p = client_for("sam")
-    r = p.post("/api/household/invites", headers=H, json={})
+    r = p.post("/api/household/invites", headers=H, json={"password": PW})
     assert r.status_code == 500 and "BUDGET_BASE_URL" in r.json()["detail"]
     monkeypatch.setattr(main, "BASE_URL", "https://budget.example.com")
-    assert p.post("/api/household/invites", headers=H, json={}).json()["link"].startswith("https://budget.example.com/#/join?token=")
+    assert p.post("/api/household/invites", headers=H, json={"password": PW}).json()["link"].startswith("https://budget.example.com/#/join?token=")
 
 
 def test_old_accounts_db_gets_autoincrement(env):
@@ -334,7 +452,7 @@ def test_security_hardening(env):
     ym = p.get("/api/state").json()["summary"]["ym"]
     p.post("/api/entries", headers=H, json={"ym": ym, "category_id": 1, "amount_cents": 100,
                                             "description": '=HYPERLINK("http://evil","x")', "notes": "+1+1"})
-    csv = p.get("/api/export.csv").text
+    csv = p.post("/api/export.csv", headers=H, json={"password": PW}).text
     assert "'=HYPERLINK" in csv and "'+1+1" in csv
     # extra headers
     h = p.get("/api/state").headers
@@ -383,7 +501,8 @@ def test_first_run_claims_orphan_household(env):
                                                   "password": "sams passphrase"})
     assert r.status_code == 200
     assert c.get("/api/state").json()["household"] == {"id": hid, "name": "Sam & Alex", "setup_done": True, "currency": "USD", "buffer_cents": None,
-                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None}
+                                  "fund_cents": None, "fund_as_of": None, "fund_category_id": None,
+            "timezone": None, "server_timezone": main.clock.server_zone_label()}
 
 
 def test_theme_currency_backup_health(env):
@@ -413,7 +532,8 @@ def test_theme_currency_backup_health(env):
     assert p.patch("/api/household", headers=H, json={"currency": "eur"}).status_code == 422
     p.patch("/api/household", headers=H, json={"currency": "EUR"})
     assert p.get("/api/state").json()["household"]["currency"] == "EUR"
-    r = p.get("/api/household/backup")
+    assert p.get("/api/household/backup").status_code in (404, 405)   # a GET can no longer download it
+    r = p.post("/api/household/backup", headers=H, json={"password": PW})
     assert r.status_code == 200 and r.content[:16] == b"SQLite format 3\x00"
     out, n, _ = accounts.backup_all(data, data / "backups", keep=2)
     assert n == 2 and (out / "accounts.db").exists()
@@ -445,7 +565,7 @@ def test_invite_join_without_email_setup_signs_straight_in(env, monkeypatch):
     data, _ = env
     make_household(data, "H", "sam")
     owner = client_for("sam")
-    link = owner.post("/api/household/invites", headers=H, json={}).json()["link"]
+    link = owner.post("/api/household/invites", headers=H, json={"password": PW}).json()["link"]
     token = link.split("token=")[1]
     c = TestClient(main.app)
     r = c.post("/api/join", headers=H, json={"token": token, "name": "Riley", "email": "riley@example.com", "password": "a long enough password"})

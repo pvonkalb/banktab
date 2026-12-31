@@ -51,11 +51,18 @@ def bill(browser, server, logged_in):
 def edit(page, entry):
     page.api("PATCH", f"/api/entries/{entry['id']}", {"date": f"{entry['ym']}-10"})   # each test starts on the 10th
     page.go("#/month")                          # Save goes back, like tapping an entry on the Month page
-    page.p.locator("header.top").wait_for()
+    # Wait for each screen's own finished state, not for a clock. Under load (Dec 29, load average 15) the old
+    # helper waited 5 s for the edit button and still read the Month add row's compact "Today" button: the
+    # Month page hadn't finished drawing when the hash changed. So: the Month page is done when its title and
+    # its add row's compact date button are there; the edit page is done when its "Edit ..." title and the
+    # form's own (not compact) date button are there.
+    expect(page.p.locator("header.top .month-switch")).to_be_visible(timeout=30_000)
+    expect(page.p.locator(f"{BTN}.compact")).to_have_count(1, timeout=30_000)
     page.p.evaluate("id => { location.hash = `#/edit/${id}`; }", entry["id"])
-    # The Month page's add row has a .dp-btn too ("Today"); under load it was still there when a bare wait_for()
-    # returned, so tests read the wrong button. Wait for the edit page's own button, which shows the 10th.
-    expect(page.p.locator(BTN)).to_have_attribute("aria-label", re.compile(r"\b10\b"))
+    expect(page.p.locator("header.top h1")).to_have_text(re.compile(r"^Edit\b"), timeout=30_000)
+    expect(page.p.locator("header.top .month-switch")).to_have_count(0, timeout=30_000)
+    expect(page.p.locator(f"{BTN}.compact")).to_have_count(0, timeout=30_000)
+    expect(page.p.locator(f"form.form {BTN}")).to_have_attribute("aria-label", re.compile(r"\b10\b"), timeout=30_000)
 
 
 def saved_date(page, entry):

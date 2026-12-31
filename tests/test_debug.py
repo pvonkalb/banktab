@@ -98,17 +98,18 @@ def test_debug_sessions_are_private(client, tmp_path):
 def test_debug_one_session_at_a_time_and_limits(client, monkeypatch):
     login(client)
     a = client.post("/api/debug/start", headers=H, json={}).json()["id"]
-    b = client.post("/api/debug/start", headers=H, json={}).json()["id"]
+    assert client.post("/api/debug/start", headers=H, json={}).status_code == 429     # one at a time; the first keeps going
     by = {s["id"]: s for s in client.get("/api/debug").json()["sessions"]}
-    assert by[a]["active"] is False and by[b]["active"] is True
-    assert client.post(f"/api/debug/{a}/events", headers=H, json={"events": []}).status_code == 409
-    assert client.post(f"/api/debug/{b}/events", headers=H, json={"events": [{"k": "tap"}] * 201}).status_code == 422
+    assert list(by) == [a] and by[a]["active"] is True
+    assert client.post(f"/api/debug/{a}/events", headers=H, json={"events": [{"k": "tap"}] * 201}).status_code == 422
     assert client.post("/api/debug/start", headers=H, json={"device": "x" * 201}).status_code == 422
-    # a full session turns itself off
+    # a full session turns itself off, and then a new one can start
     monkeypatch.setattr(main, "DEBUG_MAX_FILE", 2000)
-    r = client.post(f"/api/debug/{b}/events", headers=H, json={"events": [{"k": "toast", "msg": "y" * 3000}]})
+    r = client.post(f"/api/debug/{a}/events", headers=H, json={"events": [{"k": "toast", "msg": "y" * 3000}]})
     assert r.status_code == 409 and "full" in r.json()["detail"]
-    assert next(s for s in client.get("/api/debug").json()["sessions"] if s["id"] == b)["active"] is False
+    assert next(s for s in client.get("/api/debug").json()["sessions"] if s["id"] == a)["active"] is False
+    assert client.post(f"/api/debug/{a}/events", headers=H, json={"events": []}).status_code == 409
+    assert client.post("/api/debug/start", headers=H, json={}).status_code == 200
 
 
 def test_debug_expires_and_cleans_up(client):

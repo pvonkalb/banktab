@@ -239,9 +239,17 @@ function ymLabel(ym, short = false) {
 function dateLabel(d) {
   if (!d) return "";
   const [y, m, day] = d.split("-").map(Number);
-  return `${MONTH_NAMES[m - 1].slice(0, 3)} ${day}${y !== new Date().getFullYear() ? ", " + y : ""}`;
+  return `${MONTH_NAMES[m - 1].slice(0, 3)} ${day}${y !== +todayISO().slice(0, 4) ? ", " + y : ""}`;
 }
-function todayISO() { return S?.today || new Date().toISOString().slice(0, 10); }
+// "Today" is the household's date from the server (its time zone in Settings → Household), so two
+// people in different places, or two tabs, agree on which day and month an entry lands in. Before
+// state has loaded, fall back to this device's own local date (toISOString would give UTC's).
+function todayISO() {
+  if (S?.today) return S.today;
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function deviceZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } }
 
 function toast(msg, bad = false) {
   dbg.log("toast", { msg, bad });
@@ -260,7 +268,7 @@ function fingerprint(text) {  // FNV-1a, enough to tell two saves apart
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return h.toString(36);
 }
-async function api(method, path, body, { once } = {}) {
+async function api(method, path, body, { once, stepUp } = {}) {
   const opts = { method, headers: { "X-Budget": "1" }, credentials: "same-origin" };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -284,12 +292,16 @@ async function api(method, path, body, { once } = {}) {
     throw new Error(offline ? "You're offline, so this wasn't saved. Everything you typed is still here: try again when you have signal."
       : "Couldn't reach Banktab, so this may not have saved. Press Save again when you have signal: if it did go through, it won't be added twice.");
   }
-  if (r.status === 401 && !path.startsWith("/api/login")) {  // a wrong password or code is just an error message
+  // A "password again" prompt gets a 401 for a wrong password or code: that's an error message in the
+  // dialog, not a logout. Only a real "Please log in" answer means the session ended.
+  const wrongStepUp = stepUp && r.status === 401 && (await r.clone().json().catch(() => null))?.detail !== "Please log in";
+  if (r.status === 401 && !path.startsWith("/api/login") && !wrongStepUp) {  // a wrong password or code is just an error message
     rec(401, { err: "logged out" });
     S = null;
     // The login ended mid-form (expired, or signed out from another device): keep what was typed so it's
     // back on the form after logging in. Only in this browser tab (sessionStorage), and only for a day.
     const kept = method !== "GET" && keepDraft();
+    closeAllModals();   // after the draft is kept: a box may hold the form being saved
     if (!isPublicRoute()) renderLogin().then(() => kept && toast("Your login ended, so that wasn't saved. Log in again and what you typed will be back on the form."));
     throw new Error("Please log in");
   }
@@ -312,7 +324,7 @@ async function api(method, path, body, { once } = {}) {
 // again on the server; login, password and two-step screens never send what's on the form.
 const DBG_KEY = "banktab.debug";
 const DBG_SECRET = /pass|totp|recovery|token|secret|cookie|authori|^(code|key|otp|current|new)$/i;
-const DBG_PRIVATE = ["/api/login", "/api/signup", "/api/forgot", "/api/reset", "/api/join", "/api/account/password", "/api/account/2fa"];
+const DBG_PRIVATE = ["/api/login", "/api/signup", "/api/forgot", "/api/reset", "/api/join", "/api/account/password", "/api/account/2fa", "/api/household/backup"];
 const APP_V = new URL(import.meta.url).searchParams.get("v") || "";
 function dbgScrub(v, depth = 0) {
   if (depth > 6) return "…";
@@ -500,7 +512,7 @@ function debugCard() {
         el("p.muted", { style: "margin:0" }, `On for another device (${live.device || "another browser"}) until ${utcDate(live.ends_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. This device isn't being recorded.`),
         el("div.actions", {},
           el("button.btn", { type: "button", onclick: act(() => api("POST", `/api/debug/${live.id}/stop`)) }, "Turn it off there"),
-          el("button.btn.primary", { type: "button", onclick: act(dbgStart) }, "Record this device instead")));
+          el("button.btn.primary", { type: "button", onclick: act(async () => { await api("POST", `/api/debug/${live.id}/stop`); await dbgStart(); }) }, "Record this device instead")));
     } else {
       card.replaceChildren(head(false),
         el("p.muted", { style: "margin:0" }, "Found something that looks wrong or doesn't work? Turn this on, do the thing again, and tap ",
@@ -528,6 +540,27 @@ async function loadState(ym) {
   }
   return S;
 }
+// Household roles (docs/DECISIONS/0021-household-roles.md). S.me comes from the server's one
+// permission map; the server checks every request again, so hiding a control is a courtesy, not the lock.
+const can = (action) => !!S?.me?.can?.includes(action);
+const myRole = () => S?.me?.role || S?.user?.role;
+const roleName = () => S?.me?.label || "";
+// Owner and Partner change any entry. A Member changes only spending they added, never a move.
+const mayEditTx = (t) => can("spend") && (myRole() !== "member" || (t.kind !== "move" && t.entered_by === S.user.id));
+// Says why a screen is read-only for this person (empty for Owner and Partner).
+const readOnlyWhy = () => myRole() === "viewer" ? "Your role (Viewer) can see the budget and balances but can't change anything. Ask the household Owner if you need something changed."
+  : myRole() === "member" ? "Your role (Member) can see the budget and add spending, and can change only the entries you added. Ask the household Owner for anything else."
+  : "";
+// One line explaining a read-only screen or a hidden control.
+const roleNote = (text) => el("div.banner.info", { role: "status" }, el("div.grow", {}, text));
+// Deleting a vault, card or tracker asks a Partner for their password again (password step-up); the Owner goes straight through.
+function deleteBox({ title, text, okLabel = "Delete" }, send) {
+  if (S?.me?.step_up?.includes("delete"))
+    return stepUpBox({ title, okLabel, why: text + " As a Partner, Banktab asks for your password before deleting.",
+      run: (creds) => send(creds) });
+  return confirmBox(title, text, okLabel, () => send({}), true);
+}
+
 const catById = (id) => S.categories.find((c) => c.id === id);
 const tagById = (id) => S.tags.find((t) => t.id === id);
 const openMonths = () => S.months.filter((m) => m.status === "open").map((m) => m.ym);
@@ -837,7 +870,7 @@ function quickBar(active) {
     title: "Search every month by name, note or amount (45 finds every $45.xx). Press Enter.",
     onkeydown: (e) => { if (e.key === "Enter" && q.value.trim()) go(`#/search/${encodeURIComponent(q.value.trim())}`); } });
   return el("div.quickbar", {},
-    el("a.qb-add", { href: "#/add" }, icon("plus"), "Add"),
+    can("spend") ? el("a.qb-add", { href: "#/add" }, icon("plus"), "Add") : null,
     q,
     el("span.grow", {}),
     el("a.qb-link", { href: "#/trackers", class: active === "trackers" ? "on" : null }, icon("tag"), "Trackers"));
@@ -882,7 +915,7 @@ function shell(active, ...content) {
         el("span", {}, el("b", {}, S.household.name), el("small", {}, "Banktab"))),
       link(`#/bank/${viewYm()}`, "bank", "Bank", "bank"),
       link(`#/month/${viewYm()}`, "month", "Month", "month"),
-      link("#/add", "plus", "Add", "add", "add-btn rail-off"),
+      can("spend") ? link("#/add", "plus", "Add", "add", "add-btn rail-off") : null,
       link(reportsHref(), "chart", "Reports", "reports"),
 
       link("#/cards", "card", "Cards", "cards", "wide-only"),
@@ -902,6 +935,22 @@ function dbgWrap(content) {
   return [dbgBar(), ...content];
 }
 
+// A short, calm note for a link that leads nowhere (a typo, an old bookmark, something deleted), with a way
+// back, in place of a silent jump to another screen. The address is shown as plain text, never as HTML.
+// decodeURIComponent throws URIError on broken %-encoding ("%FF", "%E0%A4%A"); a typed or pasted address
+// must never turn into a raw "URI malformed" toast, so fall back to the text exactly as it was written.
+function safeDecode(s) {
+  try { return decodeURIComponent(s.replace(/%(?![0-9a-f]{2})/gi, "%25")); } catch { return s; }
+}
+function notFound(title, text, back = "#/bank", backLabel = "Go to the Bank", active = null) {
+  const shown = safeDecode(location.hash).slice(0, 120);
+  $app.replaceChildren(shell(active, topBar(title),
+    el("section.card.not-found", {},
+      el("p", {}, text),
+      shown ? el("p.small.faint", {}, "Address: ", el("code.nf-addr", {}, shown)) : null,
+      el("a.btn.primary", { href: back }, backLabel))));
+}
+
 function topBar(title, backHref, ...right) {
   return el("header.top", {},
     typeof backHref === "function" ? el("button.icon-btn", { type: "button", onclick: backHref, "aria-label": "Back" }, icon("back"))
@@ -910,17 +959,76 @@ function topBar(title, backHref, ...right) {
     ...right);
 }
 
+// Every open box, so a logout can close them: a "Please log in" answer must show the login page, not a
+// box left on top of it (holding a typed password).
+const openModals = new Set();
+function closeAllModals() { for (const c of [...openModals]) c(); }
+
 function modal(title, body, { onClose } = {}) {
   const bg = el("div.modal-bg", {
     onclick: (e) => { if (e.target === bg) close(); },
   });
   const box = el("div.modal", { role: "dialog", "aria-modal": "true", "aria-label": title }, el("h2", {}, title), body);
   bg.append(box);
-  function close() { bg.remove(); document.removeEventListener("keydown", esc); onClose?.(); }
-  function esc(e) { if (e.key === "Escape") close(); }
+  const opener = document.activeElement;   // focus goes back here when the box closes
+  function close() {
+    if (!openModals.delete(close)) return;   // already closed (e.g. by a logout, then Cancel)
+    bg.remove(); document.removeEventListener("keydown", esc); onClose?.(); if (opener?.isConnected) opener.focus();
+  }
+  function esc(e) {
+    if (e.key === "Escape") return close();
+    if (e.key !== "Tab") return;
+    // Keep Tab inside the box: wrap from the last control to the first and back.
+    const items = [...box.querySelectorAll("input,select,textarea,button,a[href]")].filter((n) => !n.disabled && n.offsetParent !== null);
+    if (!items.length) return;
+    const [first, last] = [items[0], items[items.length - 1]];
+    if (e.shiftKey && (document.activeElement === first || !box.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (document.activeElement === last || !box.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+  }
   document.addEventListener("keydown", esc);
+  openModals.add(close);
   document.body.append(bg);
   box.querySelector("input,select,textarea,button")?.focus();
+  return close;
+}
+
+// "Enter your password again" before a risky action (change email, make an AI key, download a backup).
+// A stolen login cookie alone can't do these. `run({ password, code })` does the action and throws on a
+// wrong answer, which is shown in the box (the box stays open so they can try again).
+function stepUpBox({ title, why, okLabel, run, lead = null, onClose }) {
+  const pw = el("input.input", { id: "su-pw", type: "password", autocomplete: "current-password", required: true, maxlength: 200, "aria-describedby": "su-why" });
+  const code = S?.user?.twofa ? el("input.input", { id: "su-code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", required: true, maxlength: 40, "aria-describedby": "su-why" }) : null;
+  const err = el("p.err", { role: "alert", id: "su-err" });
+  const ok = el("button.btn.primary", { type: "submit" }, okLabel);
+  let busy = false;   // a double click or Enter twice must not send twice
+  const body = el("div", {});
+  const close = modal(title, body, { onClose });
+  fill(body, el("form.form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      busy = true; ok.disabled = true; err.textContent = "";
+      try {
+        const out = await run({ password: pw.value, ...(code ? { code: code.value } : {}) });
+        if (out?.show) out.show(body, close);   // e.g. the new AI key replaces the form, and is shown once
+        else close();
+      }
+      catch (x) {
+        err.textContent = x.message;
+        const bad = code && /code/i.test(x.message) && !/password/i.test(x.message) ? code : pw;
+        bad.setAttribute("aria-invalid", "true"); bad.setAttribute("aria-describedby", "su-why su-err"); bad.focus(); bad.select();
+        busy = false; ok.disabled = false;
+      }
+    },
+  },
+    lead,
+    el("p.muted", { id: "su-why", style: "margin:0" }, why),
+    el("div.field", {}, el("label", { for: "su-pw" }, "Your password"), pw),
+    code ? el("div.field", {}, el("label", { for: "su-code" }, "Code from your authenticator app"), code,
+      el("div.small.faint", {}, "Or one of your recovery codes.")) : null,
+    err,
+    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), ok)));
+  pw.focus();
   return close;
 }
 
@@ -964,15 +1072,39 @@ function authForm(fields, label, onSubmit) {
   return el("form.form", {
     onsubmit: async (e) => {
       e.preventDefault();
+      hidePasswords(e.currentTarget);
       btn.disabled = true; err.textContent = "";
       try { await onSubmit(); } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
     },
   }, ...fields, err, btn);
 }
 
-const field = (label, input, hint) => el("div.field", {}, el("label", { for: input.id }, label), input, hint ? el("div.small.faint", {}, hint) : null);
+const field = (label, input, hint) => el("div.field", {}, el("label", { for: input.id }, label), input._wrap || input, hint ? el("div.small.faint", {}, hint) : null);
 let _fid = 0;
 const input = (props) => el("input.input", { id: `f${++_fid}`, required: true, ...props });
+
+// A password box with a Show / Hide button (GOV.UK password input pattern; see docs/DECISIONS/0023-show-password-toggle.md).
+// The button's name says what it will do ("Show password" / "Hide password"), so per the W3C APG it has
+// no aria-pressed; a polite live line says the new state. It's hidden again before every submit and when
+// the page comes back from the back/forward cache, so the browser never saves or restores it as text.
+function passwordInput(props) {
+  const box = input({ type: "password", spellcheck: "false", autocapitalize: "none", ...props });
+  const said = el("span.vh", { "aria-live": "polite" });
+  const btn = el("button.pw-toggle", { type: "button", "aria-controls": box.id, "aria-label": "Show password",
+    onclick: () => setShown(box.type === "password", true) }, "Show");
+  function setShown(show, announce) {
+    box.type = show ? "text" : "password";
+    btn.textContent = show ? "Hide" : "Show";
+    btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    if (announce) said.textContent = show ? "Your password is visible" : "Your password is hidden";
+  }
+  // Quietly reset the live line too, so a screen reader never reads a stale "visible" after submit.
+  box._hide = () => { setShown(false, false); said.textContent = ""; };
+  box._wrap = el("div.pw-wrap", {}, box, btn, said);
+  return box;
+}
+const hidePasswords = (root) => root.querySelectorAll("input.input").forEach((i) => i._hide?.());
+window.addEventListener("pageshow", (e) => { if (e.persisted) hidePasswords(document); });
 
 function afterLogin() {
   CONFIG = null;
@@ -1099,7 +1231,7 @@ function autoComplete(input, sugs, { amount = null, advance = false, skip = () =
     const r = input.getBoundingClientRect(), v = visible();
     const below = v.bottom - r.bottom, above = r.top - v.top;
     const up = below < 180 && above > below;   // not much room below: open upward instead
-    const w = Math.max(r.width, 240);
+    const w = Math.min(Math.max(r.width, 240), document.documentElement.clientWidth - 8);   // never wider than a tiny screen
     list.style.width = `${w}px`;
     list.style.left = `${Math.max(4, Math.min(r.left, document.documentElement.clientWidth - w - 4)) + scrollX}px`;
     list.style.maxHeight = `${Math.max(120, (up ? above : below) - 12)}px`;
@@ -1217,7 +1349,7 @@ async function renderLogin() {
   const cfg = await getConfig();
   if (cfg.first_run) return renderFirstRun();
   const user = input({ autocomplete: "username", autocapitalize: "none" });
-  const pass = input({ type: "password", autocomplete: "current-password" });
+  const pass = passwordInput({ autocomplete: "current-password" });
   authPage("Log in", null,
     authForm([field("Email or username", user), field("Password", pass)], "Log in", async () => {
       let r;
@@ -1253,7 +1385,7 @@ function renderFirstRun() {
   const name = input({ autocomplete: "name", maxlength: 60 });
   const login = input({ autocomplete: "username", autocapitalize: "none", maxlength: 254 });
   const household = el("input.input", { id: `f${++_fid}`, maxlength: 60, placeholder: "e.g. The Smiths" });
-  const pass = input({ type: "password", autocomplete: "new-password", minlength: 10 });
+  const pass = passwordInput({ autocomplete: "new-password", minlength: 10 });
   authPage("Welcome! Create the first account", "This server is new. The first account becomes the owner of the first household.",
     authForm([
       field("Setup code", code, "Printed in the server's log when it started (for Docker: docker logs budget)."),
@@ -1274,13 +1406,13 @@ async function renderSignup() {
   const name = input({ autocomplete: "name", maxlength: 60 });
   const email = input({ type: "email", autocomplete: "email", maxlength: 254 });
   const household = el("input.input", { id: `f${++_fid}`, maxlength: 60, placeholder: "e.g. Sam & Alex" });
-  const pass = input({ type: "password", autocomplete: "new-password", minlength: 10 });
+  const pass = passwordInput({ autocomplete: "new-password", minlength: 10 });
   // Hidden from people (and screen readers); bots fill it in.
   const trap = el("input", { name: "website", tabindex: "-1", autocomplete: "off", "aria-hidden": "true", class: "trap" });
   authPage("Create your budget", "Free, private, and just for your household.",
     authForm([field("Your name", name), field("Email", email), field("Household name", household, "Optional. You can change it later."),
       field("Password", pass, "At least 10 characters. A short phrase works well."), trap], "Create account", async () => {
-      await api("POST", "/api/signup", { name: name.value, email: email.value, household: household.value, password: pass.value, website: trap.value });
+      await api("POST", "/api/signup", { name: name.value, email: email.value, household: household.value, password: pass.value, website: trap.value, timezone: deviceZone() });
       checkEmailPage(email.value, "Click the link in it to confirm your address, then you're in.");
     }),
     el("p.small.faint", {}, "By signing up you agree to how your data is handled on the ", el("a", { href: "#/privacy" }, "privacy page"), "."),
@@ -1315,11 +1447,26 @@ function renderForgot() {
     el("div.login-links", {}, el("a", { href: "#/login" }, "Back to log in")));
 }
 
-function renderReset(params) {
-  const pass = input({ type: "password", autocomplete: "new-password", minlength: 10 });
+async function renderReset(params) {
+  const token = params.get("token") || "";
+  // Check the link before asking for a password, so nobody types one only to hear it was dead.
+  authPage("Checking your link…", null);
+  let live = false;   // empty or longer than any real token: dead, no need to ask
+  try { if (token && token.length <= 200) live = (await api("POST", "/api/reset/check", { token })).ok; }
+  catch (x) {   // offline or rate limited: say so, and offer a retry
+    return authPage("We couldn't check your link", x.message,
+      el("button.btn.primary.block", { type: "button", onclick: () => renderReset(params) }, "Try again"),
+      el("div.login-links", {}, el("a", { href: "#/login" }, "Back to log in")));
+  }
+  if (!live) {
+    return authPage("This link has expired", "Reset links work once, for 1 hour. Ask for a new one and use the newest email.",
+      el("a.btn.primary.block", { href: "#/forgot" }, "Send a new link"),
+      el("div.login-links", {}, el("a", { href: "#/login" }, "Back to log in")));
+  }
+  const pass = passwordInput({ autocomplete: "new-password", minlength: 10 });
   authPage("Choose a new password", "This signs you out everywhere else.",
     authForm([field("New password", pass, "At least 10 characters.")], "Save password", async () => {
-      const r = await api("POST", "/api/reset", { token: params.get("token") || "", password: pass.value });
+      const r = await api("POST", "/api/reset", { token, password: pass.value });
       toast(r.login ? "Password changed. Log in with it and your code." : "Password changed");
       location.hash = r.login ? "#/login" : "#/bank";
     }));
@@ -1332,7 +1479,7 @@ async function renderJoin(params) {
   catch (x) { return authPage("That invite didn't work", x.message, el("a.btn.block", { href: "#/login" }, "Go to log in")); }
   const name = input({ autocomplete: "name", maxlength: 60 });
   const email = input({ type: "email", autocomplete: "email", value: info.email });
-  const pass = input({ type: "password", autocomplete: "new-password", minlength: 10 });
+  const pass = passwordInput({ autocomplete: "new-password", minlength: 10 });
   authPage(`Join ${info.household}`, `${info.invited_by || "Someone"} invited you to share their budget.`,
     authForm([field("Your name", name), field("Email", email), field("Password", pass, "At least 10 characters.")], "Join", async () => {
       const r = await api("POST", "/api/join", { token, name: name.value, email: email.value, password: pass.value });
@@ -1363,7 +1510,7 @@ function renderPrivacy() {
       p("No selling or sharing your data, no tracking or analytics, no third-party scripts. The app doesn't connect to your bank. If you import a bank file, only the rows you choose are saved."),
       el("h2", {}, "Backups and deleting"),
       p("The server keeps daily rolling backups, 14 days by default (whoever runs the server can change that). A household owner can delete the whole household in Settings → Household; it's removed right away and drops out of backups as they roll over. ",
-        "You can download everything as a CSV file at any time from Settings → Account.")),
+        "You can download everything as a CSV file at any time from Settings → Account. Banktab asks for your password first, so someone who only has your login can't download the whole file in one go.")),
     el("a.btn.block", { href: S ? "#/bank" : "#/login" }, S ? "Back to the app" : "Back to log in"));
 }
 
@@ -1412,17 +1559,20 @@ async function renderSetup() {
       toast("You're all set"); location.hash = useRows ? "#/bank" : "#/settings?tab=categories"; render();
     } catch (x) { toast(x.message, true); }
   };
+  const maySetup = can("manage");
+  if (!maySetup) for (const x of body.querySelectorAll("input")) x.disabled = true;
   $app.replaceChildren(el("main.setup", {},
     el("div.login-brand", {}, logo(), el("span", {}, S.household.name)),
     el("h1", {}, "Set up your budget"),
+    maySetup ? null : roleNote(`Your role (${roleName()}) can see the budget, but the first-time setup is done by the household Owner or a Partner.`),
     el("p.muted", {}, "This is envelope budgeting: each category gets money every month, and whatever you don't spend rolls over so you can save up. ",
       "Start from these and change anything. You can rename, add or remove categories any time in Settings."),
     el("div.card.pad", { style: "margin-bottom:6px" }, el("div.field", {}, el("label", {}, "Monthly take-home income (optional)"), income),
       el("p.small.faint", { style: "margin:6px 0 0" }, "Used to show how much is left to assign. Budgeted: ", total)),
     body,
-    el("div.actions", { style: "margin:18px 0 40px" },
+    maySetup ? el("div.actions", { style: "margin:18px 0 40px" },
       el("button.btn.primary", { onclick: () => submit(true) }, "Start budgeting"),
-      el("button.btn", { onclick: () => submit(false) }, "Start empty instead"))));
+      el("button.btn", { onclick: () => submit(false) }, "Start empty instead")) : null));
 }
 
 // Over this month's budget: amber if the category's savings (bank) still cover it, red if the bank is negative too.
@@ -1582,6 +1732,7 @@ function goalDialog(cat) {
 // The oldest open month can be closed, including the current one (early close, e.g. on the 29th);
 // only the latest closed month can be reopened.
 function monthAction() {
+  if (!can("manage")) return null;
   const m = S.summary, thisMonth = todayISO().slice(0, 7);
   if (m.status === "open" && m.ym <= thisMonth && openMonths()[0] === m.ym)
     return el("button.btn.sm" + (m.ym < thisMonth ? ".primary" : ""), { onclick: () => closeMonthDialog(m.ym), title: m.ym < thisMonth ? null : "Close this month before it ends" },
@@ -2011,7 +2162,9 @@ async function renderBank(ym) {
 
   function draw() {
     const name = tabs.tab, all = name === "All", gs = all ? order : [name];
-    if (!order.length) return content.replaceChildren(el("div.empty", {}, "No categories yet. Add some in Settings → Categories."));
+    if (!order.length) return content.replaceChildren(emptyState("No categories yet",
+      "A category holds money for one kind of spending, like Groceries or Rent. Add one to start your budget.",
+      "Add a category", "#/settings?tab=categories"));
     content.replaceChildren(...(view === "list" ? [listView(gs, all)] : gs.flatMap((g) => [
       all ? el("div.bank-sep", {}, [gIcon(g), " ", groupName(g), " "], el("span.num", { class: bankTone(bankOf(groups[g])) }, money(bankOf(groups[g])))) : null,
       el("div.slots", {}, groups[g].map(tile))]).filter(Boolean)));
@@ -2033,15 +2186,17 @@ async function renderBank(ym) {
 
   $app.replaceChildren(shell("bank",
     monthHeader("#/bank", monthAction()),
-    tagBanner(), tagChips(), howItWorks(), banner, overIncomeBanner(m),
+    tagBanner(), tagChips(), howItWorks(m), banner, overIncomeBanner(m),
     el("div.bank-total", {}, el("span.lbl", {}, "The Bank"),
-      el("span.num", { class: bankTone(m.bank_total), title: "Everything your categories have saved up, over all months" }, money(m.bank_total))),
+      el("span.num", { class: bankTone(m.bank_total), title: "Everything your categories have saved up, over all months. Overspending carries forward: a balance below $0 stays until you move money in." }, money(m.bank_total))),
     tabs.bar,
-    el("div.bank-bar", {}, el("div.seg.mini", { role: "group", "aria-label": "View" }, viewBtns)),
+    // With no categories there are no tiles: the Tiles/List switch and the tile legend would explain nothing.
+    order.length ? el("div.bank-bar", {}, el("div.seg.mini", { role: "group", "aria-label": "View" }, viewBtns)) : null,
     content,
-    el("p.small.faint", {}, "The big number is each category's bank: everything saved up in it so far (gold, or red below $0). ",
+    order.length ? el("p.small.faint", {}, "The big number is each category's bank: everything saved up in it so far (gold, or red below $0). ",
       "The small line is what's left of this month's budget. A red corner means the bank is below $0; amber means over this month ",
-      "(the bank still covers it) or spending fast. Tap a category to see how its bank adds up.")));
+      "(the bank still covers it) or spending fast. Tap a category to see how its bank adds up. ",
+      el("b", {}, "Overspending carries forward:"), " a balance below $0 stays until you move money in.") : null));
   tabs.pick(tabs.tab, false);
 }
 
@@ -2073,9 +2228,9 @@ async function fillDueCard(wrap, ym) {
       el("div.amt.num", {}, money(b.logged ? b.logged.logged_cents : b.amount_cents)),
       el("div.actions", { style: "flex-wrap:nowrap;gap:6px" },
         b.logged ? el("button.btn.sm", { type: "button", onclick: () => go(`#/edit/${b.logged.tx_id}`) }, "View")
-          : b.skipped ? el("button.btn.sm", { type: "button", onclick: () => skipBill(b, ym, false) }, "Undo skip")
-            : [el("button.btn.sm", { type: "button", onclick: () => skipBill(b, ym, true), title: "Not paying it this month" }, "Skip"),
-              el("button.btn.sm.primary", { type: "button", onclick: () => logBillDialog(b, ym) }, "Log")]));
+          : b.skipped ? (can("manage") ? el("button.btn.sm", { type: "button", onclick: () => skipBill(b, ym, false) }, "Undo skip") : null)
+            : [can("manage") ? el("button.btn.sm", { type: "button", onclick: () => skipBill(b, ym, true), title: "Not paying it this month" }, "Skip") : null,
+              can("spend") ? el("button.btn.sm.primary", { type: "button", onclick: () => logBillDialog(b, ym) }, "Log") : null].filter(Boolean)));
   };
   // Keep the card short: show a few, the rest on request.
   const SHOW = 3;
@@ -2155,9 +2310,12 @@ async function renderMonth(ym) {
   const banner = pending.length ? el("div.banner.info", {},
     el("div.grow", {}, el("strong", {}, `${ymLabel(pending[0])} is still open. `),
       el("span.muted", {}, "Close it once everything has posted to lock in its leftovers.")),
-    el("button.btn.sm", { onclick: () => closeMonthDialog(pending[0]) }, `Review & close ${ymLabel(pending[0], true)}`)) : null;
+    can("manage") ? el("button.btn.sm", { onclick: () => closeMonthDialog(pending[0]) }, `Review & close ${ymLabel(pending[0], true)}`)
+      : el("a.btn.sm", { href: `#/month/${pending[0]}` }, "Go to month")) : null;
 
-  let groups = {}, order = [], tabs = null, txs = [];
+  let groups = {}, order = [], tabs = null, txs = [], txsLoaded = false;   // loaded: an empty list is real, not "still coming"
+  const sortHint = el("p.small.faint", {}, "Oldest first, like a statement. Click Date or Amount to sort; click an entry to change or delete it.",
+    isOpen ? "" : ` ${ymLabel(m.ym)} is closed; reopen it to add or change entries. You can still tap an entry to change its trackers or reimbursed.`);
   const stored = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
   const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
   let quickHidden = stored("banktab.monthQuickHidden", "0") === "1";
@@ -2296,17 +2454,26 @@ async function renderMonth(ym) {
     allMonths.hidden = !q;
     allMonths.href = `#/search/${encodeURIComponent(find.value.trim())}`;
     allMonths.textContent = `Search every month for “${find.value.trim()}” ›`;
-    const empty = q ? `Nothing in ${ymLabel(m.ym)} matches “${find.value.trim()}”.` : ids ? `Nothing logged in ${tab} yet this month.` : "Nothing logged yet this month.";
+    // Before the entries arrive (or if they never do, offline) the row says so, not "nothing logged".
+    const empty = !txsLoaded ? "Loading…" : q ? `Nothing in ${ymLabel(m.ym)} matches “${find.value.trim()}”.` : ids ? `Nothing logged in ${tab} yet this month.` : isOpen ? "Nothing logged yet this month." : `Nothing was logged in ${ymLabel(m.ym)}.`;
+    const canAdd = isOpen && can("spend");
     const table = el("table.t.entries-table", {},
       el("thead", {}, el("tr", {}, sortHead("date", "Date", "e-date"), el("th.e-desc", {}, "Description"), el("th.e-cat", {}, "Category"),
         sortHead("amt", "Amount", "e-amt.r"), el("th.e-notes", {}, "Notes"))),
       el("tbody", {}, shown.length ? shown.map(entryRow) : el("tr", {}, el("td.empty", { colspan: "5" }, empty))),
-      isOpen && !narrow.matches ? el("tfoot", {}, addRow.row) : null);
-    const rest = [el("div.card.table-wrap.entries-card", {}, table), isOpen ? addRow.hint : null].filter(Boolean);
-    if (isOpen && narrow.matches && listHolder.firstChild === addRow.block) {   // phone: leave the add form in place
+      canAdd && !narrow.matches ? el("tfoot", {}, addRow.row) : null);
+    // A month with nothing in it yet gets the empty card instead of a table of headings over one
+    // "nothing" row. A closed month can't take new entries, so it keeps the plain line.
+    const blank = txsLoaded && isOpen && !q && !ids && !txs.length;
+    sortHint.hidden = blank;   // "click Date to sort, click an entry" means nothing with no entries
+    phoneSort.hidden = blank;  // nor does the phone's Date/Amount switch
+    const rest = blank ? [emptyState("Nothing logged this month yet.",
+      "Log what you spend and what comes in, and each entry shows up here.", "Add an entry", `#/add?ym=${m.ym}`)]
+      : [el("div.card.table-wrap.entries-card", {}, table), canAdd ? addRow.hint : null].filter(Boolean);
+    if (canAdd && narrow.matches && listHolder.firstChild === addRow.block) {   // phone: leave the add form in place
       while (addRow.block.nextSibling) addRow.block.nextSibling.remove();
       addRow.block.after(...rest);
-    } else listHolder.replaceChildren(isOpen && narrow.matches ? addRow.block : "", ...rest);
+    } else listHolder.replaceChildren(canAdd && narrow.matches ? addRow.block : "", ...rest);
     if (inAdd && was.isConnected && document.activeElement !== was) {
       was.focus({ preventScroll: true });
       if (sel) try { was.setSelectionRange(...sel); } catch { /* not a text box */ }
@@ -2398,21 +2565,22 @@ async function renderMonth(ym) {
 
   async function refresh() {
     const [st, list] = await Promise.all([api("GET", `/api/state?ym=${m.ym}`), api("GET", `/api/transactions?ym=${m.ym}`)]);
-    S = st; txs = list;
+    S = st; txs = list; txsLoaded = true;
     addRow.fill(); build();
   }
 
   $app.replaceChildren(shell("month",
-    monthHeader("#/month", monthAction()), tagBanner(), tagChips(), banner, overIncomeBanner(m), tabsHolder, quickHolder,
+    monthHeader("#/month", monthAction()), tagBanner(), tagChips(), banner, overIncomeBanner(m),
+    myRole() === "viewer" ? roleNote(readOnlyWhy()) : myRole() === "member" ? roleNote("As a Member you can add spending here and change only the entries you added.") : null,
+    tabsHolder, quickHolder,
     el("div.section-h.entries-h", {}, entriesH, countEl,
       el("div.actions", {}, find, phoneSort,
-        isOpen ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, batchLabel()) : null,
-        isOpen ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
-    allMonths, listHolder,
-    el("p.small.faint", {}, "Oldest first, like a statement. Click Date or Amount to sort; click an entry to change or delete it.",
-      isOpen ? "" : ` ${ymLabel(m.ym)} is closed; reopen it to add or change entries. You can still tap an entry to change its trackers or reimbursed.`)));
+        isOpen && can("spend") ? el("a.btn.sm", { href: `#/batch?ym=${m.ym}` }, batchLabel()) : null,
+        isOpen && can("spend") ? el("a.btn.sm", { href: "#/statement" }, "Check a statement") : null)),
+    allMonths, listHolder, sortHint));
   build();
   txs = await api("GET", `/api/transactions?ym=${m.ym}`);
+  txsLoaded = true;
   drawEntries();
 }
 
@@ -2437,7 +2605,7 @@ function assignSummary() {
         : "Income not given to a category yet. A small buffer for mistakes is fine; only below $0 is a problem. Set your usual buffer in Settings → Household."),
     defaults !== m.budgeted ? el("p.small.faint", { style: "margin:4px 0 0" },
       `The monthly budgets below add up to ${money(defaults)}; ${ymLabel(m.ym)} has ${money(m.budgeted)} because some categories were changed for that month only.`) : null,
-    m.status === "open" && m.unassigned > 0 ? el("button.link-btn.job-btn", { type: "button", onclick: () => assignDialog(m) }, "Give it a job (this month only) ›") : null);
+    m.status === "open" && m.unassigned > 0 && can("move") ? el("button.link-btn.job-btn", { type: "button", onclick: () => assignDialog(m) }, "Give it a job (this month only) ›") : null);
 }
 
 // "Give it a job": raise one category's budget for this month out of Left to assign.
@@ -2472,35 +2640,44 @@ function assignDialog(m) {
       el("button.btn.primary", { type: "submit" }, "Add to budget"))));
 }
 
-// "How Banktab works": the method in five lines, on the Bank page until it's dismissed; after that a
-// small link brings it back. Remembered per device.
-function howItWorks() {
+// An empty screen says why it's empty and offers one step that fills it (the Net worth card is the
+// model). The step is a link with a real href because it goes somewhere: it opens in a new tab, and a screen
+// reader calls it a link. `onclick` lets a screen do the step in place instead (Cards adds a form there).
+// Only call this after the screen's data has loaded: a failed load shows its own error, never "nothing yet".
+function emptyState(title, line, label, href, onclick) {
+  return el("div.card.pad.empty-state", {},
+    el("h2", {}, title), el("p.muted", {}, line),
+    label ? el("a.btn.primary", { href, onclick }, label) : null);
+}
+
+// "New here? How Banktab works": the method in seven short steps, as a disclosure above the Bank so the
+// tiles stay above the fold on a phone. It starts open only for a household with no entries yet (that's when
+// it helps), and a close is remembered per device so it doesn't reopen on every visit.
+function howItWorks(m) {
   let done = false;
   try { done = localStorage.getItem("banktab.introDone") === "1"; } catch { /* private mode */ }
-  const wrap = el("div", {});
-  const card = () => el("div.card.pad.intro", {},
-    el("div.intro-h", {}, el("strong", {}, "How Banktab works"),
-      el("button.btn.sm", { type: "button", onclick: () => { try { localStorage.setItem("banktab.introDone", "1"); } catch { /* fine */ } draw(true); } }, "Got it")),
+  return el("details.card.pad.intro", {
+    open: !done && !m.has_entries,
+    // Fires for opening too; only a close counts as "seen it".
+    ontoggle: (e) => { if (!e.currentTarget.open) { try { localStorage.setItem("banktab.introDone", "1"); } catch { /* fine */ } } },
+  },
+    el("summary", {}, el("strong", {}, "New here? How Banktab works"), el("span.small.faint", {}, "7 short steps")),
     el("ol.intro-list", {},
-      el("li", {}, el("b", {}, "Give every dollar a job. "), "Each month your income is split across categories (Settings → Categories sets the amounts)."),
+      el("li", {}, el("b", {}, "Split your income into categories. "), "Each month, every category gets an amount (Settings → Categories)."),
       el("li", {}, el("b", {}, "Spend from a category. "), "Log purchases with ", el("b", {}, "Add"), ". Each row shows what that category has left."),
-      el("li", {}, el("b", {}, "Check your statement weekly. "), "On the Month page, ", el("b", {}, "Check a statement"), " takes your card's CSV and shows what isn't logged yet, plus anything logged that the card never charged."),
-      el("li", {}, el("b", {}, "Leftovers roll into its bank. "), "Whatever a category doesn't spend stays in its bank for later, like a trip or a repair."),
-      el("li", {}, el("b", {}, "Over? "), "Fine while its bank covers it. If its bank goes below $0, tap ", el("b", {}, "Cover"), " to move money in from another category."),
-      el("li", {}, el("b", {}, "Close the month "), "once everything has posted. That locks its numbers so later changes can't rewrite them.")),
+      el("li", {}, el("b", {}, "Check your statement each week. "), "On Month, ", el("b", {}, "Check a statement"), " compares your card's CSV with what you logged."),
+      el("li", {}, el("b", {}, "Leftovers stay in the category. "), "Unspent money adds to its balance for later, like a trip or a repair."),
+      el("li", {}, el("b", {}, "Plan for costs that don't come monthly. "), "Car repairs, gifts, a yearly bill: give each a category and a little every month."),
+      el("li", {}, el("b", {}, "Overspent? "), "The category's balance can go below $0 and stays there until you ", el("b", {}, "move money in"), " from another category."),
+      el("li", {}, el("b", {}, "Close the month "), "once everything has posted. Its numbers are then locked.")),
     el("p.small.faint", { style: "margin:8px 0 0" }, "Tap any number's label (Spent, Bank…) to see what it means."));
-  const draw = (hidden) => wrap.replaceChildren(hidden
-    ? el("button.link-btn.intro-again", { type: "button", onclick: () => draw(false) }, "How Banktab works")
-    : card());
-  draw(done);
-  return wrap;
 }
 
 // What each of the top numbers means, in one plain sentence. Tapping a label shows it (phones have no hover).
 const STAT_HELP = {
   "Left this month": "What all your categories still have this month: their budgets, plus money moved in or added, minus what was spent. Below $0 means more was spent than budgeted; each category's bank may still cover it.",
   "Spent": "Purchases this month. Moving money between categories isn't spending, so it doesn't count here.",
-  "Bank": "Everything your categories have saved up over all months. Whatever a category doesn't spend rolls in here and stays for later.",
+  "Bank": "Everything your categories have saved up over all months. Whatever a category doesn't spend rolls in here and stays for later. Overspending carries forward: a balance below $0 stays until you move money in.",
   "Left to assign": "Income that isn't in any category yet. Keeping a small buffer for mistakes is fine; only below $0 is a problem (that means budgets add up to more than income).",
   "Budgeted": "Everything given to categories this month. What's left of your income after that (Left to assign) is shown in Settings → Categories, where budgets are set.",
 };
@@ -2557,6 +2734,7 @@ function closedEntrySheet(t) {
   const month = ymLabel(t.ym);
   if (t.kind === "move") return toast(`${month} is closed. Reopen it from its Month page to change this move.`);
   const tags = new Set(t.tag_ids);
+  const canChange = mayEditTx(t);
   const chips = el("div.chips", {});
   const drawChips = () => {
     const list = S.tags.filter((g) => !g.archived || tags.has(g.id));
@@ -2564,9 +2742,10 @@ function closedEntrySheet(t) {
       type: "button", class: tags.has(g.id) ? "on" : null, "aria-pressed": String(tags.has(g.id)),
       onclick: () => { tags.has(g.id) ? tags.delete(g.id) : tags.add(g.id); drawChips(); },
     }, g.name, g.archived ? " (closed)" : "")) : [el("span.small.muted", {}, "No trackers yet. Make one under Trackers.")]));
+    if (!canChange) for (const b of chips.querySelectorAll("button")) b.disabled = true;
   };
   drawChips();
-  const reimbursed = el("input", { type: "checkbox", checked: t.reimbursed });
+  const reimbursed = el("input", { type: "checkbox", checked: t.reimbursed, disabled: !canChange });
   const err = el("p.small", { class: "neg", style: "margin:0;min-height:1.2em", role: "alert" });
   const saveBtn = el("button.btn.primary", { type: "submit" }, "Save");
   const same = (a, b) => a.size === b.length && b.every((x) => a.has(x));
@@ -2575,6 +2754,7 @@ function closedEntrySheet(t) {
     onsubmit: async (e) => {
       e.preventDefault();
       if (saveBtn.disabled) return;
+      if (!canChange) return close();
       const body = {};
       if (!same(tags, t.tag_ids)) body.tag_ids = [...tags];
       if (reimbursed.checked !== !!t.reimbursed) body.reimbursed = reimbursed.checked;
@@ -2589,10 +2769,11 @@ function closedEntrySheet(t) {
       el("div.small.muted", {}, [t.date ? dateLabel(t.date) : null, t.category, t.notes, t.entered_by_name].filter(Boolean).join(" · "))),
     el("div.field", {}, el("span.label-row", {}, "Trackers (for taxes or projects)"), chips),
     el("label.check", {}, reimbursed, "Reimbursed (your HSA or insurance paid you back)"),
-    el("p.small.muted", { style: "margin:0" }, `Trackers and reimbursed never change the budget, so they can change here. `,
-      `To change the amount, category, description or date, reopen ${month} from its Month page.`),
+    el("p.small.muted", { style: "margin:0" }, canChange
+      ? [`Trackers and reimbursed never change the budget, so they can change here. `, `To change the amount, category, description or date, reopen ${month} from its Month page.`]
+      : `Your role (${roleName()}) can see this entry but can't change it.`),
     err,
-    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
+    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, canChange ? "Cancel" : "Close"), canChange ? saveBtn : null)));
 }
 
 function closeMonthDialog(ym) {
@@ -2635,9 +2816,10 @@ async function renderCategory(id, ym) {
   if (!/^\d{4}-\d{2}$/.test(ym || "")) { await loadState(); return go(`#/cat/${id}/${S.summary.ym}`); }   // no month in the link: use this one
   await loadState(ym);
   const c = S.summary.categories.find((x) => x.id === id);
-  if (!c) { toast("That category isn't in this month (it may have been retired)", true); return go(`#/month/${S.summary.ym}`); }
+  if (!c) return notFound("Category not found", "That category isn't in this month. It may have been retired or deleted; its old months still show it.", `#/month/${S.summary.ym}`, "Go to this month", "month");
   const isOpen = S.summary.status === "open";
-  const budgetInput = el("input.input.num", { value: centsToInput(c.budget), inputmode: "decimal", style: "max-width:140px", disabled: !isOpen, "aria-label": "Budget this month" });
+  const mayBudget = isOpen && can("move");
+  const budgetInput = el("input.input.num", { value: centsToInput(c.budget), inputmode: "decimal", style: "max-width:140px", disabled: !mayBudget, "aria-label": "Budget this month" });
   const saveBudget = async () => {
     const v = parseMoney(budgetInput.value);
     if (v === null) { badMoney(budgetInput, "Enter an amount like 250.00"); return; }
@@ -2654,7 +2836,7 @@ async function renderCategory(id, ym) {
   $app.replaceChildren(shell("month",
     topBar(c.name, `#/month/${ym}`, el("span.pill", { class: isOpen ? "open" : null }, ymLabel(ym, true))),
     el("div.stats", {},
-      el("div.card.stat", {}, el("div.label", {}, "Budget this month"), isOpen ? budgetInput : el("div.value", {}, moneyEl(c.budget)),
+      el("div.card.stat", {}, el("div.label", {}, "Budget this month"), mayBudget ? budgetInput : el("div.value", {}, moneyEl(c.budget)),
         c.budget_from_bills ? el("div.small.faint", {}, "Set from your bills list") : null),
       stat("Spent", c.spent, null, `What ${c.name} bought this month. Money moved in or out isn't spending.`),
       stat("Left this month", c.left, inNote(c) ? `${availSum(c)} − ${money(c.spent)} spent` : null,
@@ -2662,11 +2844,11 @@ async function renderCategory(id, ym) {
       stat("Bank", c.balance, null, `Everything ${c.name} has saved up over all months. If this month goes over, the bank covers it as long as it stays above $0.`)),
     c.goal ? el("div.card.goals", { style: "margin-bottom:12px" }, goalBlock(c, "Savings goal")) : null,
     el("div.actions", { style: "margin-bottom:14px" },
-      isOpen ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
-      isOpen ? el("a.btn", {
+      isOpen && can("spend") ? el("a.btn.primary", { href: `#/add?cat=${id}&ym=${ym}` }, "Add entry") : null,
+      isOpen && can("move") ? el("a.btn", {
         href: `#/add?kind=move&to=${id}&ym=${ym}` + (c.balance < 0 && !payback(c) ? `&amount=${-c.balance}&cover=1` : "") }, c.balance < 0 && !payback(c) ? "Cover it" : "Move money in") : null,
-      isOpen ? el("a.btn", { href: `#/add?kind=move&from=${id}&ym=${ym}` }, "Move money out") : null,
-      c.archived ? null : el("button.btn", { type: "button", onclick: () => goalDialog(catById(id)) }, c.goal ? "Edit goal" : "Set a goal")),
+      isOpen && can("move") ? el("a.btn", { href: `#/add?kind=move&from=${id}&ym=${ym}` }, "Move money out") : null,
+      c.archived || !can("manage") ? null : el("button.btn", { type: "button", onclick: () => goalDialog(catById(id)) }, c.goal ? "Edit goal" : "Set a goal")),
     el("div.section-h", {}, el("h2", {}, "Last 12 months")), histWrap,
     el("div.section-h", {}, el("h2", {}, `Entries in ${ymLabel(ym)}`)), txWrap));
 
@@ -2707,11 +2889,17 @@ async function getSuggestions() {
 async function renderEntryForm(params, editId) {
   await loadState(params.get("ym") || undefined);
   let existing = null;
-  if (editId) {
-    existing = await fetchTx(editId);
-    if (!existing) { toast("That entry no longer exists", true); return go("#/month"); }
+  if (editId !== undefined) {
+    existing = Number.isInteger(editId) && editId > 0 ? await fetchTx(editId) : null;
+    if (!existing) return notFound("Entry not found", "That entry isn't here any more. Someone in your household may have deleted it.", "#/month", "Go to Month", "month");
   }
   const opens = openMonths();
+  if (!existing && !can("spend")) {   // a Viewer can open Add from a link: say why there is no form
+    $app.replaceChildren(shell("add", topBar("Add", () => (history.length > 1 ? history.back() : go("#/bank"))),
+      el("div.card.pad", { style: "max-width:560px" }, el("h2.card-title", {}, "Adding entries"),
+        el("p.muted", { style: "margin:0" }, readOnlyWhy()))));
+    return;
+  }
   if (!opens.length && !existing) { toast("No open month", true); return go("#/month"); }
 
   const st = {
@@ -2725,6 +2913,7 @@ async function renderEntryForm(params, editId) {
   };
   const draft = takeDraft();
   if (draft) Object.assign(st, { kind: draft.kind, cat: draft.cat, from: draft.from, to: draft.to, intent: draft.intent, tags: new Set(draft.tags || []) });
+  if (!existing && st.kind === "move" && !can("move")) st.kind = "spend";   // Members and Viewers can't move money
   if (existing?.kind === "move") {
     const other = await fetchMoveOther(existing);
     if (existing.amount_cents > 0) { st.from = existing.category_id; st.to = other?.category_id; }
@@ -2973,7 +3162,7 @@ async function renderEntryForm(params, editId) {
 
   function drawSeg() {
     const kinds = lockedKind || st.kind === "record" ? [[st.kind, { spend: "Spend", add: "Add money", move: "Move money", record: "Tracking only" }[st.kind]]]
-      : [["spend", "Spend"], ["add", "Add money"], ["move", "Move money"]];
+      : [["spend", "Spend"], ["add", "Add money"], ...(can("move") ? [["move", "Move money"]] : [])];
     seg.replaceChildren(...kinds.map(([k, label]) => el("button", {
       type: "button", role: "tab", class: st.kind === k ? "on" : null, "aria-selected": st.kind === k,
       onclick: () => { st.kind = k; drawSeg(); drawCats(); layout(); },
@@ -3090,16 +3279,22 @@ async function renderEntryForm(params, editId) {
       // The message sits inside the Save bar, which stays on screen on phones, so a refused Save always says why.
       el("div.actions.entry-actions", {}, err, delBtn, againBtn, saveBtn))));
   if (existing?.kind === "move" && existing.description) desc.value = existing.description;
-  // An entry in a closed month is shown read-only, with the way to change it, instead of a Save that fails.
-  if (existing?.ym && monthStatus(existing.ym) === "closed") {
+  // An entry in a closed month, or one this person's role can't change, is shown read-only with the reason
+  // instead of a Save that fails.
+  const monthLocked = !!existing?.ym && monthStatus(existing.ym) === "closed";
+  const roleLocked = !!existing && !mayEditTx(existing);
+  if (existing && (monthLocked || roleLocked)) {
     const form = $app.querySelector("form");
     form.querySelectorAll("input, select, textarea, .chip, .seg button").forEach((x) => { x.disabled = true; });
     dateBox.sync();
     [saveBtn, againBtn, delBtn].forEach((x) => x?.remove());
+    const why = monthLocked
+      ? "Its entries are locked so its leftovers stay as they were. To change this one, reopen the month from its Month page, edit, then close it again."
+      : myRole() === "member" ? "Your role (Member) can change only entries you added." + (existing.kind === "move" ? " Moving money between categories is for the Owner and Partners." : " This one was added by someone else.")
+      : readOnlyWhy();
     form.prepend(el("div.banner.info", { style: "margin:0" }, el("div.grow", {},
-      el("strong", {}, `${ymLabel(existing.ym)} is closed. `),
-      "Its entries are locked so its leftovers stay as they were. To change this one, reopen the month from its Month page, edit, then close it again."),
-      el("a.btn.sm", { href: `#/month/${existing.ym}` }, "Go to month")));
+      el("strong", {}, monthLocked ? `${ymLabel(existing.ym)} is closed. ` : "Read-only. "), why),
+      monthLocked ? el("a.btn.sm", { href: `#/month/${existing.ym}` }, "Go to month") : null));
   }
   drawSeg(); drawCats(); drawIntent(); drawTags(); layout();
   if (!existing) amount.focus();
@@ -3136,9 +3331,16 @@ async function renderSearch(q) {
   const qs = `q=${encodeURIComponent(q)}`;
   // Totals come from the server over every match; the list itself shows the newest 2,000.
   const [rows, tot] = await Promise.all([api("GET", `/api/transactions?${qs}`), api("GET", `/api/transactions/totals?${qs}`)]);
+  if (!rows.length) {
+    // Nothing logged anywhere yet: searching harder won't help, logging will. Otherwise send them back to
+    // the month, where every entry of this month is listed and can be filtered as you type.
+    return wrap.replaceWith(S.summary.has_entries
+      ? emptyState("No matches", `Nothing in any month has “${q}” in its name or notes. ${rng ? "No entry has that amount either. Check the number, or try a word from its name." : "Try fewer letters, or an amount like 45."}`, "Back to Month", "#/month")
+      : emptyState("Nothing to search yet", "Search looks through the name and notes of every entry. Log one and it can be found here.", "Add an entry", "#/add"));
+  }
   wrap.before(el("p.muted.small", {}, `${tot.count.toLocaleString()} entries · ${money(tot.spent_cents)} spent`,
     tot.count > rows.length ? ` · showing the newest ${rows.length.toLocaleString()}` : ""));
-  wrap.replaceChildren(...(rows.length ? rows.map((t) => txRow(t, { showCategory: true, showMonth: true })) : [el("div.empty", {}, "No matches.")]));
+  wrap.replaceChildren(...rows.map((t) => txRow(t, { showCategory: true, showMonth: true })));
 }
 
 // ------------------------------------------------------------------ one place (from Reports → Top places)
@@ -3190,11 +3392,12 @@ async function renderFund() {
   // Grouped like the money ("28,418.0 mo"), so a huge balance can wrap at a comma instead of running past a phone.
   const oneDp = new Intl.NumberFormat(fmt.resolvedOptions().locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const covers = (m) => `${oneDp.format(Math.floor((bal * 10) / m) / 10)} mo`;
-  // Amounts of 10+ characters may wrap after a thousands comma on phones (styles: .wrap-amt), so a
-  // $2M group or a $99M balance never draws over its neighbour or pushes the page sideways. Ten, not the Month
-  // page's eleven: three "$10,556.67" columns beside "Investing" are 12px wider than a 320px card. They only wrap
-  // when the table has no room, and "$3,518.89" never does.
-  const amt = (s) => s.length >= 10 ? el("span.wrap-amt", {}, breakAtCommas(s)) : s;
+  // An amount reads as one number. On phones the two tables become short lists with each figure on its own line
+  // (styles: "fund figures on phones"), so up to "$99,999,999.99" (14 characters) a figure never breaks there.
+  // Only something longer, like a "9,999,999,999.0 mo" cover, may still wrap after a comma, so it never pushes the
+  // page sideways. Wider screens keep the table, where a $2M group's 10+ character figures may still wrap at a comma.
+  const amt = (s) => s.length >= 10 ? el("span.wrap-amt", { class: s.length <= 14 ? "fund-amt" : null }, breakAtCommas(s))
+    : el("span.fund-amt", {}, s);
   const glyph = (g) => el("span.g", { "aria-hidden": "true" }, gIcon(g));
 
   let savings;
@@ -3204,7 +3407,7 @@ async function renderFund() {
       el("div.fund-hy", {}, el("p.muted", { style: "margin:0" }, "Add your savings account balance to see how many months it covers.",
         f.logged ? ` After that, the ${f.logged} entr${f.logged === 1 ? "y" : "ies"} you've marked as emergency fund transfers ` +
           "will keep it up to date when logged after the balance." : ""),
-        el("button.btn.primary", { onclick: () => fundDialog(null) }, "Add balance")));
+        can("manage") ? el("button.btn.primary", { onclick: () => fundDialog(null) }, "Add balance") : null));
   } else {
     const goal = (m) => {
       const target = need * m, done = bal >= target, pct = Math.max(0, Math.min(100, Math.floor((bal / target) * 100)));
@@ -3225,7 +3428,7 @@ async function renderFund() {
     savings = el("div.card.pad.fund-card", {},
       el("div.section-title", {}, el("span", {}, "Your emergency savings"),
         f.as_of ? el("span.small.faint", {}, ts.length ? `you entered ${money(f.entered)} on ${dateLabel(f.as_of)}` : `updated ${dateLabel(f.as_of)}`) : null),
-      el("div.fund-hy", {}, el("span.fund-big.num", {}, amt(money(bal))), el("button.btn", { onclick: () => fundDialog(f) }, "Update balance")),
+      el("div.fund-hy", {}, el("span.fund-big.num", {}, amt(money(bal))), can("manage") ? el("button.btn", { onclick: () => fundDialog(f) }, "Update balance") : null),
       since,
       need > 0 ? el("p.fund-covers", {}, "Covers ", el("strong", {}, `${covers(need).replace(" mo", " months")}`), " of Needs",
         fun > 0 ? [" · ", el("strong", {}, `${covers(need + fun).replace(" mo", " months")}`), " of Needs + Fun"] : null) : null,
@@ -3245,15 +3448,20 @@ async function renderFund() {
     el("p.small.faint", { style: "margin:8px 0 0" }, "Needs only is the bare minimum; Needs + Fun keeps everyday life going but stops investing.")) : null;
 
   const row = (label, c, tag = "td") => el("tr", {},
-    el(tag, {}, label), el(`${tag}.r.num`, {}, amt(money(c))), el(`${tag}.r.num.opt`, {}, total ? `${((c / total) * 100).toFixed(2)}%` : "–"),
-    el(`${tag}.r.num`, {}, amt(money(c * 3))), el(`${tag}.r.num`, {}, amt(money(c * 6))), el(`${tag}.r.num.opt`, {}, amt(money(c * 12))));
-  const groupCard = el("div.card.pad", {},
+    el(tag, {}, label), el(`${tag}.r.num`, { "data-l": "Monthly" }, amt(money(c))),
+    el(`${tag}.r.num.opt`, {}, total ? `${((c / total) * 100).toFixed(2)}%` : "–"),
+    el(`${tag}.r.num`, { "data-l": "3 months" }, amt(money(c * 3))), el(`${tag}.r.num`, { "data-l": "6 months" }, amt(money(c * 6))),
+    el(`${tag}.r.num.opt`, {}, amt(money(c * 12))));
+  const hasCats = S.categories.some((c) => !c.archived);
+  const groupCard = !order.length ? emptyState("No budgets yet",
+    "This page works out what a month of your budget costs, so it needs at least one category with a monthly budget.",
+    hasCats ? "Set a budget" : "Add a category", "#/settings?tab=categories") : el("div.card.pad", {},
     el("div.section-title", {}, el("span", {}, "Monthly budget by group")),
-    order.length ? el("div.scroll-x", {}, el("table.t.fund-grp", {},
+    el("div.scroll-x", {}, el("table.t.fund-grp", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Group"), el("th.r", {}, "Monthly"), el("th.r.opt", {}, "Share"),
         el("th.r", {}, "3 months"), el("th.r", {}, "6 months"), el("th.r.opt", {}, "12 months"))),
       el("tbody", {}, order.map((g) => row([glyph(g), groupName(g)], per[g]))),
-      el("tfoot", {}, row(el("strong", {}, "Total"), total)))) : el("div.empty", {}, `No budgets in ${ymLabel(ym)} yet.`),
+      el("tfoot", {}, row(el("strong", {}, "Total"), total)))),
     el("p.small.faint", { style: "margin:8px 0 0" },
       `From ${ymLabel(ym)}'s budgets. Change a budget on the Month page or in Settings and these update. ` +
       "Amounts are exact multiples of the budgets in cents."));
@@ -3265,6 +3473,7 @@ async function renderFund() {
     el("p.muted", { style: "margin-top:0" }, "What your budget costs over 3, 6 and 12 months, and how long the money in your " +
       "emergency savings (kept outside the budget, like a savings account) would last if the paychecks stopped. " +
       "The balance you enter here never changes the budget."),
+    !can("manage") ? roleNote(`Only the Owner or a Partner can change the emergency-fund balance and its staging bucket. Your role (${roleName()}) can see them.`) : null,
     savings, stageCard(), scenCard, groupCard));
 }
 
@@ -3272,7 +3481,7 @@ async function renderFund() {
 function stageCard() {
   const cats = S.summary.categories.filter((c) => !c.archived && !payback(c));
   const cur = S.household.fund_category_id || 0, c = cats.find((x) => x.id === cur);
-  const sel = el("select.input", { "aria-label": "Staging bucket", style: "max-width:260px",
+  const sel = el("select.input", { "aria-label": "Staging bucket", style: "max-width:260px", disabled: !can("manage"),
     onchange: async () => {
       sel.disabled = true;
       try { await api("PATCH", "/api/household/fund-category", { category_id: +sel.value }); await renderFund(); toast(+sel.value ? "Staging bucket set" : "No staging bucket"); }
@@ -3286,7 +3495,7 @@ function stageCard() {
       "It gets a “↗ Staged for savings” label, and a Sweep link that logs the transfer: spent from that category, added to the balance above."),
     el("div.actions", { style: "gap:12px;align-items:center;flex-wrap:wrap" }, sel,
       c ? el("span.small", {}, "Bank now: ", el("b.num", { class: bankTone(c.balance) }, money(c.balance))) : null,
-      c && c.balance > 0 && S.summary.status === "open" ? el("a.btn.sm", { href: `#/add?cat=${c.id}&fund=1&desc=${encodeURIComponent("Sweep to emergency fund")}&amount=${c.balance}&ym=${S.summary.ym}` }, `Sweep ${money(c.balance)} ›`) : null));
+      c && c.balance > 0 && S.summary.status === "open" && can("spend") ? el("a.btn.sm", { href: `#/add?cat=${c.id}&fund=1&desc=${encodeURIComponent("Sweep to emergency fund")}&amount=${c.balance}&ym=${S.summary.ym}` }, `Sweep ${money(c.balance)} ›`) : null));
 }
 
 function fundDialog(f) {
@@ -3332,12 +3541,21 @@ async function renderTrackers(params) {
     el("div.sub", {}, t.years.map((y) => `${y.year}: ${money(y.total)}`).join(" · ") || "No entries yet"),
     el("div.sub.r", {}, `${t.n} entries`))) : el("div.empty", {}, "None."));
   const active = tags.filter((t) => !t.archived), archived = tags.filter((t) => t.archived);
+  const manage = can("manage");
+  const why = "A tracker totals the entries you tag, for taxes like medical or HSA, or for a project like a trip.";
+  // The link opens the dialog in place; its href does the same from a new tab (?new=1 below).
+  // Member and Viewer can't add trackers, so they get no link that leads to a form the server will refuse.
+  const none = () => manage
+    ? emptyState(tags.length ? "No open trackers" : "No trackers yet", why, "New tracker", "#/trackers?new=1",
+      (e) => { e.preventDefault(); tagDialog(); })
+    : emptyState(tags.length ? "No open trackers" : "No trackers yet", why);
   $app.replaceChildren(shell("trackers",
-    topBar("Trackers", null, el("button.btn.sm.primary", { onclick: () => tagDialog() }, "New tracker")),
+    topBar("Trackers", null, manage ? el("button.btn.sm.primary", { onclick: () => tagDialog() }, "New tracker") : null),
+    manage ? null : roleNote(`Read-only for ${roleName()}: trackers are added by the Owner or a Partner.`),
     el("p.muted", { style: "margin-top:0" }, "Tag entries to total them up for taxes (house repairs, medical/HSA) or one-off projects like a trip. Tag a purchase from the Add screen under “More”."),
-    list(active),
+    active.length ? list(active) : none(),
     archived.length ? [el("div.group-h", {}, el("span", {}, "Closed")), list(archived)] : null));
-  if (params.get("new")) tagDialog();
+  if (params.get("new") && manage) tagDialog();
 }
 
 function tagDialog(tag) {
@@ -3370,15 +3588,15 @@ function tagDialog(tag) {
 }
 
 function deleteTagDialog(tag) {
-  confirmBox(`Delete “${tag.name}”?`,
-    `This removes the tracker and its totals. Purchases tagged with it stay in their envelopes and just lose the tag. ` +
-    `Tracking-only records that belong only to this tracker are deleted. ` +
-    `If you just want it out of the way, close it instead, which keeps the history for taxes.`,
-    "Delete tracker", async () => {
-      const r = await api("DELETE", `/api/tags/${tag.id}`);
+  deleteBox({ title: `Delete “${tag.name}”?`,
+    text: `This removes the tracker and its totals. Purchases tagged with it stay in their envelopes and just lose the tag. ` +
+      `Tracking-only records that belong only to this tracker are deleted. ` +
+      `If you just want it out of the way, close it instead, which keeps the history for taxes.`,
+    okLabel: "Delete tracker" }, async (creds) => {
+      const r = await api("DELETE", `/api/tags/${tag.id}`, creds, { stepUp: true });
       toast(r.records_deleted ? `Deleted (and ${r.records_deleted} tracking-only records)` : "Deleted");
       go("#/trackers");
-    }, true);
+    });
 }
 
 async function setTagClosed(tag, closed) {
@@ -3392,7 +3610,7 @@ async function renderTracker(id, params) {
   await loadState();
   const tags = await api("GET", "/api/tags");
   const tag = tags.find((t) => t.id === id);
-  if (!tag) return go("#/trackers");
+  if (!tag) return notFound("Tracker not found", "That tracker isn't here any more. It may have been deleted.", "#/trackers", "Go to Trackers", "trackers");
   const year = params.get("year") || "";
   const rows = await api("GET", `/api/transactions?tag_id=${id}`);
   const yearOf = (t) => (t.date || t.ym || String(t.year || "")).slice(0, 4) || "No date";
@@ -3406,9 +3624,9 @@ async function renderTracker(id, params) {
     tag.years.map((y) => el("a.chip", { href: `#/tracker/${id}?year=${y.year}`, class: year === String(y.year) ? "on" : null }, `${y.year}`)));
 
   $app.replaceChildren(shell("trackers",
-    topBar(tag.name, "#/trackers", el("button.btn.sm", { onclick: () => tagDialog(tag) }, "Edit")),
+    topBar(tag.name, "#/trackers", can("manage") ? el("button.btn.sm", { onclick: () => tagDialog(tag) }, "Edit") : null),
     tag.archived ? el("p.muted", { style: "margin-top:0" }, "This tracker is closed. ",
-      el("button.btn.sm", { onclick: () => setTagClosed(tag, false) }, "Reopen")) : null,
+      can("manage") ? el("button.btn.sm", { onclick: () => setTagClosed(tag, false) }, "Reopen") : null) : null,
     yearChips,
     el("div.stats", { style: "margin-top:12px" },
       stat(year ? `Total ${year}` : "Total", total),
@@ -3416,10 +3634,10 @@ async function renderTracker(id, params) {
       tag.kind === "tax" ? stat("Reimbursed", reimbursed) : null,
       tag.kind === "tax" ? stat("Not reimbursed", total - reimbursed) : null),
     el("div.actions", { style: "margin-bottom:12px" },
-      el("a.btn.sm", { href: `/api/tags/${id}/export.csv${year ? "?year=" + year : ""}` }, "Download CSV"),
-      el("a.btn.sm", { href: `#/add?kind=record&tag=${id}&back=1` }, "Add tracking-only record"),
-      tag.archived ? null : el("button.btn.sm", { onclick: () => setTagClosed(tag, true) }, "Close tracker")),
-    el("div.card.tx-list", {}, shown.length ? shown.map((t) => trackerRow(t, tag)) : el("div.empty", {}, "Nothing here yet.")),
+      can("export") ? el("button.btn.sm", { type: "button", onclick: () => csvExportBox(`/api/tags/${id}/export.csv`, year ? { year } : {}) }, "Download CSV") : null,
+      can("spend") ? el("a.btn.sm", { href: `#/add?kind=record&tag=${id}&back=1` }, "Add tracking-only record") : null,
+      tag.archived || !can("manage") ? null : el("button.btn.sm", { onclick: () => setTagClosed(tag, true) }, "Close tracker")),
+    el("div.card.tx-list", {}, shown.length ? shown.map((t) => trackerRow(t, tag)) : el("div.empty", {}, year ? `Nothing tagged in ${year}.` : "Nothing tagged yet.")),
     shown.length ? el("p.small.faint", { style: "margin:8px 0 0;max-width:720px" },
       "Each amount is what it adds to this tracker's total; a refund shows with a minus and takes away. ",
       tag.kind === "tax" ? "Tick reimbursed when your HSA or insurance pays you back. It works on closed months too, and never changes the budget." : "") : null));
@@ -3431,7 +3649,7 @@ function trackerRow(t, tag) {
   const row = txRow(t, { showCategory: true, showMonth: !t.date, asCost: true, hideTag: tag.id });
   if (tag.kind === "tax") {
     const box = el("input", {
-      type: "checkbox", checked: t.reimbursed, "aria-label": "Reimbursed",
+      type: "checkbox", checked: t.reimbursed, "aria-label": "Reimbursed", disabled: !mayEditTx(t),
       onclick: (e) => e.stopPropagation(),
       onchange: async (e) => {
         try { await api("PATCH", `/api/entries/${t.id}`, { reimbursed: e.target.checked }); toast(e.target.checked ? "Marked reimbursed" : "Unmarked"); render(); }
@@ -3449,6 +3667,11 @@ function trackerRow(t, tag) {
 
 async function renderBatch(params) {
   await loadState();
+  if (!can("spend")) {
+    $app.replaceChildren(shell("month", topBar("Add several", () => (history.length > 1 ? history.back() : go("#/month"))),
+      roleNote(readOnlyWhy())));
+    return;
+  }
   const opens = openMonths();
   if (!opens.length) { toast("No open month", true); return go("#/bank"); }
   const cats = S.categories.filter((c) => !c.archived);
@@ -3758,7 +3981,7 @@ async function renderBudgetCheck(params) {
   };
   const suggestion = (c) => {
     if (c.status === "suggest") return el("div.bc-sug", {}, el("div.small", {}, "Typical month ", el("b.num", {}, money(c.suggested))),
-      el("button.btn.sm", { type: "button", "data-noRow": "1", onclick: (e) => { e.stopPropagation(); setBudgetTo(c); } }, `Set budget to ${money(c.suggested)}`));
+      can("manage") ? el("button.btn.sm", { type: "button", "data-noRow": "1", onclick: (e) => { e.stopPropagation(); setBudgetTo(c); } }, `Set budget to ${money(c.suggested)}`) : null);
     if (c.status === "bills") return el("div.bc-sug", {}, el("div.small", {}, "Typical month ", el("b.num", {}, money(c.suggested))),
       el("a.small", { href: "#/settings?tab=bills", onclick: (e) => e.stopPropagation() }, "Budget comes from bills: update them in Settings → Bills"));
     const why = { fits: "Fits", few: "Not enough months yet", saving: "Saving up: big months are expected", payback: "Not judged (payback)", retired: "Retired" };
@@ -3845,8 +4068,9 @@ function cardsMonths(v) {
 }
 
 async function cardsAnalysis(body, data, params, tab) {
-  if (!data.cards.length) return body.replaceChildren(el("div.empty", {}, "Add your cards first, with what each one pays. ", el("a", { href: "#/cards?tab=cards" }, "Your cards")));
-  if (!data.cards.some((c) => c.purchases)) return body.replaceChildren(el("div.empty", {}, "Import a card export to see your spending. ", el("a", { href: "#/cards?tab=import" }, "Import")));
+  if (!data.cards.length) return body.replaceChildren(emptyState("No cards yet", "Add each credit card and what it pays back. Then Banktab can tell you which card to use for what.", "Add your cards", "#/cards?tab=cards"));
+  if (!data.cards.some((c) => c.purchases)) return body.replaceChildren(emptyState("No card spending yet",
+    "Import the purchases file your card's website exports, and this shows what each card earned and what it could have.", "Import a file", "#/cards?tab=import"));
   const n = cardsMonths(params.get("n"));
   try { localStorage.setItem("banktab.cardMonths", String(n)); } catch { /* fine */ }
   const d = await api("GET", `/api/cards/summary?months=${n}`);
@@ -4052,7 +4276,11 @@ function cardFileRows(rows, m) {
 }
 
 function cardsImport(body, data) {
-  if (!data.cards.length) return body.replaceChildren(el("div.empty", {}, "Add your cards first, so Banktab knows which file is which. ", el("a", { href: "#/cards?tab=cards" }, "Your cards")));
+  if (!data.cards.length) {
+    const note = can("manage") ? null : roleNote(`Read-only for ${roleName()}: card exports are imported by the Owner or a Partner.`);
+    return fill(body, note, emptyState("No cards yet", "Add each credit card and what it pays back. Then Banktab can tell you which card to use for what.", "Add your cards", "#/cards?tab=cards"));
+  }
+  if (!can("manage")) return body.replaceChildren(roleNote(`Read-only for ${roleName()}: card exports are imported by the Owner or a Partner.`));
   const file = el("input", { type: "file", accept: ".csv,text/csv", multiple: true, "aria-label": "Card CSV files" });
   const area = el("div", {});
   body.replaceChildren(
@@ -4145,18 +4373,31 @@ async function cardsReadFiles(area, file, data) {
 
 // ---- your cards: name, last 4, and what each pays
 function cardsSetup(body, data) {
+  const manage = can("manage");
   const seen = [...new Set([...data.bank_categories, ...BANK_CATS])];
   const list = el("datalist", { id: "cd-cats" }, seen.map((c) => el("option", { value: c })));
   const forms = el("div.cd-forms", {}, data.cards.map((c) => cardForm(c, data)));
+  const addCard = () => {
+    const f = cardForm({ id: null, name: "", last4: [], unit: "cash", base_rate: 1, point_cents: 1, rates: [], purchases: 0 }, data);
+    forms.append(f); f.querySelector("input").focus();
+  };
   const add = el("div.card.pad.cd-add", {},
-    el("button.btn.primary", { type: "button", onclick: () => {
-      const f = cardForm({ id: null, name: "", last4: [], unit: "cash", base_rate: 1, point_cents: 1, rates: [], purchases: 0 }, data);
-      forms.append(f); f.querySelector("input").focus();
-    } }, "+ Add a card"),
+    el("button.btn.primary", { type: "button", onclick: addCard }, "+ Add a card"),
     el("p.small.faint", { style: "margin:8px 0 0" }, "Copy the rates from your card's current terms: what it pays on everything, and each bonus category with its rate."));
-  body.replaceChildren(list,
-    el("p.muted.cd-intro", {}, "Each card and what it pays. Bonus categories use the bank's own labels, as they appear in its export."),
-    forms, add);
+  const intro = el("p.muted.cd-intro", {}, "Each card and what it pays. Bonus categories use the bank's own labels, as they appear in its export.");
+  const note = manage ? null : roleNote(`Read-only for ${roleName()}: cards and their rates are changed by the Owner or a Partner.`);
+  const showForm = (openFirst) => {
+    body.replaceChildren(list, note, intro, forms, manage ? add : null);
+    if (openFirst) addCard();
+    if (!manage) for (const x of forms.querySelectorAll("input, select, button")) x.disabled = true;
+  };
+  if (!data.cards.length) {
+    // No cards yet: one card that says what this is for. Its link opens the first card's form right here.
+    const empty = emptyState("No cards yet", "Add each credit card and what it pays back. Then Banktab can tell you which card to use for what.",
+      "Add a card", "#/cards?tab=cards", (e) => { e.preventDefault(); showForm(true); });
+    return body.replaceChildren(list, note, intro, empty);
+  }
+  showForm(false);
 }
 
 function cardForm(c, data) {
@@ -4211,12 +4452,12 @@ function cardForm(c, data) {
     el("div.field", {}, el("label", {}, "Bonus categories"), rows,
       el("button.btn.sm", { type: "button", onclick: () => { const r = rateRow(); rows.append(r); r.querySelector("input").focus(); } }, "+ Bonus category")),
     el("div.actions", {}, save,
-      c.id && c.purchases ? el("button.btn", { type: "button", onclick: () => confirmBox(`Clear ${c.name}'s purchases?`,
-        `Removes the ${c.purchases.toLocaleString()} imported purchases from ${c.name}, so you can import them again. The card and its rates stay.`,
-        "Clear purchases", async () => { await api("DELETE", `/api/cards/${c.id}?purchases_only=true`); toast("Purchases cleared"); render(); }, true) }, "Clear purchases") : null,
-      c.id ? el("button.btn", { type: "button", onclick: () => confirmBox(`Delete ${c.name}?`,
-        `Deletes the card${c.purchases ? ` and its ${c.purchases.toLocaleString()} imported purchases` : ""}. Your budget isn't affected.`,
-        "Delete card", async () => { await api("DELETE", `/api/cards/${c.id}`); toast(`${c.name} deleted`); render(); }, true) }, "Delete")
+      c.id && c.purchases ? el("button.btn", { type: "button", onclick: () => deleteBox({ title: `Clear ${c.name}'s purchases?`,
+        text: `Removes the ${c.purchases.toLocaleString()} imported purchases from ${c.name}, so you can import them again. The card and its rates stay.`, okLabel: "Clear purchases" },
+        async (creds) => { await api("DELETE", `/api/cards/${c.id}?purchases_only=true`, creds, { stepUp: true }); toast("Purchases cleared"); render(); }) }, "Clear purchases") : null,
+      c.id ? el("button.btn", { type: "button", onclick: () => deleteBox({ title: `Delete ${c.name}?`,
+        text: `Deletes the card${c.purchases ? ` and its ${c.purchases.toLocaleString()} imported purchases` : ""}. Your budget isn't affected.`, okLabel: "Delete card" },
+        async (creds) => { await api("DELETE", `/api/cards/${c.id}`, creds, { stepUp: true }); toast(`${c.name} deleted`); render(); }) }, "Delete")
         : el("button.btn", { type: "button", onclick: () => form.remove() }, "Cancel")));
   unit.addEventListener("change", showUnit);
   showUnit();
@@ -4272,7 +4513,14 @@ async function renderReports(params) {
   $app.replaceChildren(shell("reports", header, seg, dueWrap, isNow ? savingsGoals(S.summary) : null,
     isNow ? el("div.section-h", {}, el("h2", {}, "Spending")) : null, body));
   if (isNow && openYm) fillDueCard(dueWrap, openYm).catch(() => {});
-  if (n === 0 || start > thisMonth) { body.replaceChildren(el("div.empty", {}, "Nothing here yet.")); return; }
+  if (n === 0 || start > thisMonth) {
+    body.replaceChildren(el("div.empty", {}, start > thisMonth ? "This period hasn't started yet." : "Your budget starts after this period."));
+    return;
+  }
+  // Nothing logged in any month: a page of $0 charts would only look broken.
+  if (!S.summary.has_entries) return body.replaceChildren(emptyState("Nothing to report yet",
+    "Reports show where your money went: by category, by place and month by month. Log a few entries and they fill in.",
+    "Add an entry", "#/add"));
 
   const [data, places] = await Promise.all([api("GET", `/api/reports?start=${fetchStart}&end=${end}`),
     api("GET", `/api/reports/places?start=${start}&end=${end}`).catch(() => null)]);
@@ -4551,6 +4799,7 @@ async function renderSettings(params) {
 }
 
 async function settingsCategories(body) {
+  const manage = can("manage");
   const cats = S.categories;
   const save = async (id, patch) => {
     try { await api("PATCH", `/api/categories/${id}`, patch); toast("Saved"); await loadState(); render(); }
@@ -4558,7 +4807,7 @@ async function settingsCategories(body) {
   };
   const active = cats.filter((c) => !c.archived), archived = cats.filter((c) => c.archived);
   const row = (c, i, arr) => {
-    const budget = el("input.input.num", { value: centsToInput(c.default_budget_cents), inputmode: "decimal", disabled: !!c.budget_from_bills || !!c.archived, style: "width:110px", "aria-label": `${c.name} monthly budget` });
+    const budget = el("input.input.num", { value: centsToInput(c.default_budget_cents), inputmode: "decimal", disabled: !manage || !!c.budget_from_bills || !!c.archived, style: "width:110px", "aria-label": `${c.name} monthly budget` });
     budget.addEventListener("change", () => {
       const v = parseMoney(budget.value);
       const undo = () => { budget.value = centsToInput(c.default_budget_cents); };
@@ -4577,16 +4826,16 @@ async function settingsCategories(body) {
       }
       save(c.id, { default_budget_cents: v });
     });
-    const name = el("input.input", { value: c.name, maxlength: 60, style: "min-width:130px", "aria-label": "Name" });
+    const name = el("input.input", { value: c.name, maxlength: 60, disabled: !manage, style: "min-width:130px", "aria-label": "Name" });
     name.addEventListener("change", () => {
       if (!name.value.trim()) { name.value = c.name; return toast("A category needs a name, so it was left as it was", true); }
       save(c.id, { name: name.value });
     });
-    const grp = el("select.input", { "aria-label": "Group", style: "min-width:120px" }, el("option", { value: "" }, "—"), GROUPS.map((g) => el("option", { value: g }, g)),
+    const grp = el("select.input", { "aria-label": "Group", disabled: !manage, style: "min-width:120px" }, el("option", { value: "" }, "—"), GROUPS.map((g) => el("option", { value: g }, g)),
       c.grp && !GROUPS.includes(c.grp) ? el("option", { value: c.grp }, c.grp) : null);   // a group from an import keeps showing
     grp.value = c.grp || "";
     grp.addEventListener("change", () => save(c.id, { grp: grp.value || null }));
-    const track = el("select.input", { "aria-label": `${c.name}: how Banktab judges it`, style: "min-width:110px", disabled: !!c.archived },
+    const track = el("select.input", { "aria-label": `${c.name}: how Banktab judges it`, style: "min-width:110px", disabled: !manage || !!c.archived },
       TRACKS.map(([v, label]) => el("option", { value: v }, label)));
     track.value = c.track || "spending";
     track.addEventListener("change", () => save(c.id, { track: track.value }));
@@ -4605,16 +4854,17 @@ async function settingsCategories(body) {
       el("td", { "data-l": "Track" }, track),
       el("td.r", { "data-l": "Monthly" }, budget, c.budget_from_bills ? el("div.small.faint.from-bills", {}, "from bills") : null),
       el("td", { "data-l": "Reports" }, el("label.check", { title: "Reports also show this category's spending as invested (it still counts as spent)" },
-        el("input", { type: "checkbox", checked: !!c.is_investment, onchange: (e) => save(c.id, { is_investment: e.target.checked }) }), "Investment")),
-      el("td.cs-acts", {}, el("div.actions", { style: "flex-wrap:nowrap;gap:4px" },
+        el("input", { type: "checkbox", checked: !!c.is_investment, disabled: !manage, onchange: (e) => save(c.id, { is_investment: e.target.checked }) }), "Investment")),
+      el("td.cs-acts", {}, manage ? el("div.actions", { style: "flex-wrap:nowrap;gap:4px" },
         c.archived ? null : el("button.icon-btn", { "aria-label": "Move up", disabled: i === 0, onclick: swap(i - 1) }, "↑"),
         c.archived ? null : el("button.icon-btn", { "aria-label": "Move down", disabled: i === arr.length - 1, onclick: swap(i + 1) }, "↓"),
-        el("button.btn.sm", { onclick: () => c.archived ? save(c.id, { archived: false }) : confirmBox(`Retire ${c.name}?`, "It stops getting a budget in open and future months. Its history and bank balance stay. You can bring it back later.", "Retire", () => save(c.id, { archived: true })) }, c.archived ? "Restore" : "Retire"))));
+        el("button.btn.sm", { onclick: () => c.archived ? save(c.id, { archived: false }) : confirmBox(`Retire ${c.name}?`, "It stops getting a budget in open and future months. Its history and bank balance stay. You can bring it back later.", "Retire", () => save(c.id, { archived: true })) }, c.archived ? "Restore" : "Retire")) : null));
   };
   const newName = el("input.input", { placeholder: "New category", maxlength: 60, "aria-label": "New category name" });
   const newGrp = el("select.input", { "aria-label": "New category's group" }, GROUPS.map((g) => el("option", { value: g }, g)));
   const newBudget = el("input.input.num", { placeholder: "Monthly budget", inputmode: "decimal", "aria-label": "New category's monthly budget" });
   fill(body,
+    manage ? null : roleNote(`Read-only for ${roleName()}: categories and bills are changed by the Owner or a Partner.`),
     assignSummary(),
     el("p.muted", { style: "margin-top:12px" }, "Monthly budgets here are the defaults. Changing one updates every open month and all future months; closed months keep what they had. To change just one month, open the category from the Month screen. Tick “Investment” for categories that are real investments (like a Roth IRA) so Reports also show how much went to investing. It still counts as spent, like everywhere else."),
     el("p.muted", {}, "Track sets how Banktab judges a category: ", el("strong", {}, "Spending"), " is compared with how far through the month you are (on pace, under pace, spending fast). ",
@@ -4623,7 +4873,7 @@ async function settingsCategories(body) {
     el("div.card.table-wrap", {}, el("table.t.cat-settings", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Group"), el("th", {}, "Track"), el("th.r", {}, "Monthly"), el("th", { title: "Reports also show it as invested; it still counts as spent" }, "Reports"), el("th", {}))),
       el("tbody", {}, active.map(row)))),
-    el("form.card.pad.actions", {
+    manage ? el("form.card.pad.actions", {
       style: "margin-top:12px;align-items:flex-end",
       onsubmit: async (e) => {
         e.preventDefault();
@@ -4639,17 +4889,19 @@ async function settingsCategories(body) {
         if (v >= BIG_CENTS) return confirmBox(`Budget ${money(v)} a month for ${newName.value.trim()}?`, "That's a big monthly budget. Check the zeros and the decimal point.", "Yes, add it", add);
         add();
       },
-    }, newName, newGrp, newBudget, el("button.btn.primary", { type: "submit" }, "Add category")),
+    }, newName, newGrp, newBudget, el("button.btn.primary", { type: "submit" }, "Add category")) : null,
     archived.length ? [el("div.group-h", {}, el("span", {}, "Retired")), el("div.card.table-wrap", {}, el("table.t", {}, el("tbody", {}, archived.map(row))))] : null);
 }
 
 async function settingsBills(body) {
+  const manage = can("manage");
   const bills = await api("GET", "/api/bills");
   const perMonth = (b) => b.frequency === "monthly" ? b.amount_cents : b.frequency === "quarterly" ? b.amount_cents / 3 : b.amount_cents / 12;
   const billCats = S.categories.filter((c) => c.budget_from_bills);
   const groups = [...billCats.map((c) => [c, bills.filter((b) => b.category_id === c.id)]),
     [null, bills.filter((b) => !billCats.some((c) => c.id === b.category_id))]];
-  fill(body, el("p.muted", { style: "margin-top:0" }, "Bills set the budget of the category they belong to: monthly bills as they are, quarterly ÷ 3, yearly ÷ 12. Leftover cents are spread across the year, so twelve months always add up to exactly what the bills cost. Inactive bills stay listed but don't count."));
+  fill(body, manage ? null : roleNote(`Read-only for ${roleName()}: bills are changed by the Owner or a Partner.`),
+    el("p.muted", { style: "margin-top:0" }, "Bills set the budget of the category they belong to: monthly bills as they are, quarterly ÷ 3, yearly ÷ 12. Leftover cents are spread across the year, so twelve months always add up to exactly what the bills cost. Inactive bills stay listed but don't count."));
   for (const [cat, list] of groups) {
     if (!cat && !list.length) continue;
     const total = list.filter((b) => b.active).reduce((a, b) => a + perMonth(b), 0);
@@ -4657,13 +4909,13 @@ async function settingsBills(body) {
       el("div.group-h", {}, el("span", {}, cat ? cat.name : "Not linked to a category"), el("span.num", {}, money(Math.round(total)) + " / month")),
       el("div.card.table-wrap", {}, el("table.t", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Bill"), el("th.r", {}, "Amount"), el("th.r", {}, "Per month"))),
-        el("tbody", {}, list.length ? list.map((b) => el("tr.click", { onclick: () => billDialog(b), style: b.active ? null : "opacity:.5" },
+        el("tbody", {}, list.length ? list.map((b) => el(manage ? "tr.click" : "tr", { onclick: manage ? () => billDialog(b) : null, style: b.active ? null : "opacity:.5" },
           el("td", {}, b.name, el("div.small.faint", {},
             [b.frequency, dueLabel(b), b.renews && `renews ${b.renews}`, b.notes, !b.active && "inactive"].filter(Boolean).join(" · "))),
           el("td.r", {}, moneyEl(b.amount_cents)),
           el("td.r", {}, moneyEl(Math.round(perMonth(b)))))) : el("tr", {}, el("td.faint", { colspan: 3 }, "No bills"))))));
   }
-  fill(body, el("div.actions", { style: "margin-top:12px" }, el("button.btn.primary", { onclick: () => billDialog() }, "Add bill")));
+  if (manage) fill(body, el("div.actions", { style: "margin-top:12px" }, el("button.btn.primary", { onclick: () => billDialog() }, "Add bill")));
 }
 
 function dueLabel(b) {
@@ -4726,11 +4978,12 @@ function billDialog(b) {
 }
 
 async function settingsIncome(body) {
+  const manage = can("manage");
   const inc = await api("GET", "/api/income");
   const total = inc.filter((i) => i.active).reduce((a, i) => a + i.amount_cents, 0);
   const row = (i) => {
-    const name = el("input.input", { value: i?.name || "", placeholder: "e.g. Paycheck", maxlength: 80 });
-    const amt = el("input.input.num", { value: i ? centsToInput(i.amount_cents) : "", inputmode: "decimal", placeholder: "Monthly", style: "width:130px" });
+    const name = el("input.input", { value: i?.name || "", placeholder: "e.g. Paycheck", maxlength: 80, disabled: !manage });
+    const amt = el("input.input.num", { value: i ? centsToInput(i.amount_cents) : "", inputmode: "decimal", placeholder: "Monthly", disabled: !manage, style: "width:130px" });
     const saveIt = async () => {
       const v = parseMoney(amt.value);
       if (v === null && amt.value.trim()) { badMoney(amt, ""); return; }
@@ -4745,34 +4998,133 @@ async function settingsIncome(body) {
     name.setAttribute("aria-label", i ? "Income source name" : "New income source name");
     amt.setAttribute("aria-label", i ? `${i.name} per month` : "New income per month");
     return el("tr", {}, el("td.inc-name", { "data-l": "Source" }, name), el("td.r", { "data-l": "Per month" }, amt),
-      el("td.inc-act", {}, i ? el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${i.name}?`, "", "Remove", async () => { await api("DELETE", `/api/income/${i.id}`); render(); }, true) }, "Remove")
+      el("td.inc-act", {}, !manage ? null : i ? el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${i.name}?`, "", "Remove", async () => { await api("DELETE", `/api/income/${i.id}`); render(); }, true) }, "Remove")
         : el("button.btn.sm.primary", { onclick: saveIt }, "Add")));
   };
   fill(body,
+    manage ? null : roleNote(`Read-only for ${roleName()}: income is changed by the Owner or a Partner.`),
     el("p.muted", { style: "margin-top:0" }, "Monthly take-home income. Settings → Categories subtracts your category budgets from it to show what's left to assign."),
     el("div.card.table-wrap", {}, el("table.t.inc-settings", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Source"), el("th.r", {}, "Per month"), el("th", {}))),
-      el("tbody", {}, inc.map(row), row(null)),
+      el("tbody", {}, inc.map(row), manage ? row(null) : null),
       el("tfoot", {}, el("tr", {}, el("td", {}, el("strong", {}, "Total")), el("td.r", {}, moneyEl(total)), el("td", {}))))));
+}
+
+// Activity log (Settings → Household, Owners and Partners only). Reads GET /api/activity one page
+// at a time and appends older pages with the `before` cursor. Names and summaries are stored
+// snapshots of what people typed, so they are added only as text nodes (el() never uses innerHTML).
+const ACTIVITY_PAGE = 25;
+
+// An activity stamp (UTC "YYYY-MM-DD HH:MM:SS") as the household sees it: in the household's
+// time zone from Settings → Household, or this device's zone when the household follows the
+// server clock (the browser isn't told the server's offset, and the intro says so). Formatted
+// the way the rest of the app formats dates (en-US).
+function activityWhen(at) {
+  const d = utcDate(String(at || ""));
+  if (Number.isNaN(+d)) return String(at || "");
+  const opts = { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" };
+  try { return new Intl.DateTimeFormat("en-US", { ...opts, timeZone: S?.household?.timezone || undefined }).format(d); }
+  catch { return new Intl.DateTimeFormat("en-US", opts).format(d); }
+}
+
+function activitySection() {
+  const body = el("div");
+  const section = el("section.card.pad.act-card", { "aria-labelledby": "activity-title" },
+    el("h2.card-title", { id: "activity-title", style: "margin-bottom:6px" }, "Activity log"),
+    el("p.small.muted.act-intro", {},
+      "Who changed what in this budget, newest first: when it happened, who made the change, and what they did. " +
+      "Times are shown in the household's time zone from Settings, or on this device's clock while the household follows the server's time. " +
+      "Only the Owner and Partners can see this log. Banktab keeps the newest 10,000 changes for this household and drops older ones. " +
+      "Passwords, sign-in codes and card numbers are never stored in it."),
+    body);
+  let rows = [], nextBefore = null, total = 0, busy = false, loaded = false, focusAfter = null;
+
+  const draw = (error = null, retry = null) => {
+    const kids = [];
+    if (!loaded && !error) {
+      kids.push(el("p.small.muted.act-load", { role: "status", tabindex: "-1" }, "Loading activity…"));
+    } else if (loaded && !rows.length) {
+      kids.push(el("p.muted.act-empty", { tabindex: "-1" }, "Nothing has changed yet. Changes to your budget show up here, newest first."));
+    } else if (rows.length) {
+      kids.push(el("ol.act-list", { "aria-label": "Changes, newest first", tabindex: "-1" }, rows.map((r) => el("li.act-row", {},
+        el("div.act-sum", {}, r.summary || ""),
+        el("div.act-meta", {},
+          el("strong.act-who", {}, r.user_name || "Someone"),
+          el("span.small.faint", {}, " · "),
+          el("time.small.faint", { datetime: `${String(r.at || "").replace(" ", "T")}Z` }, activityWhen(r.at)))))));
+      // Only promise more changes when the cursor can reach them: a change recorded while the
+      // screen is open raises total_kept above the rows loaded, but the last page has no cursor.
+      const shown = rows.length.toLocaleString(), all = total.toLocaleString();
+      kids.push(el("div.act-foot", {},
+        el("span.small.faint.act-count", {}, nextBefore !== null && rows.length < total ? `Showing ${shown} of ${all} changes`
+          : `${shown} change${rows.length === 1 ? "" : "s"}`),
+        nextBefore !== null && !error ? el("button.btn.act-more", { type: "button", disabled: busy, onclick: () => fetchPage(nextBefore) },
+          busy ? "Loading older changes…" : "Show older changes") : null));
+    }
+    if (error) {
+      kids.push(el("div.banner.warn.act-err", { role: "alert", style: "margin:12px 0 0" },
+        el("div.grow", {}, error), el("button.btn.sm", { type: "button", onclick: retry }, "Try again")));
+    }
+    body.replaceChildren(...kids);
+    const want = focusAfter;
+    focusAfter = null;
+    if (want === "more") (body.querySelector(".act-more") || body.querySelector(".act-list"))?.focus();
+    else if (want === "alert") body.querySelector(".act-err button")?.focus();
+    else if (want === "status") body.querySelector(".act-load")?.focus();
+    else if (want === "result" || want === "list") (body.querySelector(".act-list") || body.querySelector(".act-empty"))?.focus();
+  };
+
+  async function fetchPage(before, retry = false) {
+    if (busy) return;
+    const paging = before !== null;
+    busy = true;
+    // A retry replaces the focused button with the loading state or the list, so say where
+    // keyboard focus should land next instead of letting it fall to the top of the page.
+    if (retry) focusAfter = loaded ? "list" : "status";
+    draw();
+    try {
+      const page = await api("GET", `/api/activity?limit=${ACTIVITY_PAGE}` + (paging ? `&before=${encodeURIComponent(before)}` : ""));
+      rows = rows.concat(page.items || []);
+      nextBefore = page.next_before ?? null;
+      total = page.total_kept ?? rows.length;
+      loaded = true;
+      busy = false;
+      if (paging) focusAfter = "more";
+      else if (retry) focusAfter = "result";
+      draw();
+    } catch (x) {
+      busy = false;
+      if (!S) return;  // session ended: api() is already showing the login screen
+      if (paging || retry) focusAfter = "alert";
+      draw(x.message || "Couldn't load the activity log.", () => fetchPage(before, true));
+    }
+  }
+
+  fetchPage(null);
+  return section;
 }
 
 async function settingsHousehold(body) {
   const h = await api("GET", "/api/household");
-  const isOwner = h.role === "owner";
-  const name = el("input.input", { value: h.name, maxlength: 60, disabled: !isOwner, "aria-label": "Household name" });
+  const me = h.me;
+  const manage = can("manage"), mayInvite = can("invite"), owner = can("owner");
+  const labelOf = Object.fromEntries(h.roles.map((r) => [r.role, r.label]));
+  const descOf = Object.fromEntries(h.roles.map((r) => [r.role, r.description]));
+  const grants = me.grants || [];
+  const name = el("input.input", { value: h.name, maxlength: 60, disabled: !manage, "aria-label": "Household name" });
   name.addEventListener("change", async () => {
     if (!name.value.trim()) return;
     try { await api("PATCH", "/api/household", { name: name.value }); toast("Saved"); await loadState(); render(); } catch (x) { toast(x.message, true); }
   });
   const CURRENCIES = ["USD", "CAD", "EUR", "GBP", "AUD", "NZD", "MXN", "CHF", "SEK", "NOK", "DKK", "PLN", "INR", "BRL", "ZAR", "SGD"];
-  const currency = el("select.input", { disabled: !isOwner, "aria-label": "Currency", style: "max-width:220px" },
+  const currency = el("select.input", { disabled: !manage, "aria-label": "Currency", style: "max-width:220px" },
     [...new Set([S.household.currency, ...CURRENCIES])].map((c) => el("option", { value: c }, c)));
   currency.value = S.household.currency;
   currency.addEventListener("change", async () => {
     try { await api("PATCH", "/api/household", { currency: currency.value }); toast("Saved"); await loadState(); render(); } catch (x) { toast(x.message, true); }
   });
   // Usual size of the Left to assign buffer; above it, the card nudges you to give the extra a job.
-  const buffer = el("input.input.num", { inputmode: "decimal", placeholder: "e.g. 25.00", disabled: !isOwner, "aria-label": "Buffer",
+  const buffer = el("input.input.num", { inputmode: "decimal", placeholder: "e.g. 25.00", disabled: !manage, "aria-label": "Buffer",
     style: "max-width:160px", value: S.household.buffer_cents ? centsToInput(S.household.buffer_cents) : "" });
   buffer.addEventListener("change", async () => {
     const v = buffer.value.trim() === "" ? 0 : parseMoney(buffer.value);
@@ -4781,65 +5133,155 @@ async function settingsHousehold(body) {
     try { await api("PATCH", "/api/household", { buffer_cents: v }); toast(v ? `Buffer set to ${money(v)}` : "Buffer turned off"); await loadState(); }
     catch (x) { toast(x.message, true); }
   });
-  const memberRow = (m) => el("tr", {},
-    el("td", {}, m.display_name, m.id === S.user.id ? el("span.faint", {}, " (you)") : null, el("div.small.faint", {}, m.email || "")),
-    el("td", {}, m.role === "owner" ? "Owner" : "Member"),
-    el("td.r", {}, isOwner && m.id !== S.user.id ? el("div.actions", { style: "justify-content:flex-end;gap:6px" },   // wraps on a small phone instead of pushing Remove off the card
-      el("button.btn.sm", { onclick: () => roleChange(m) }, m.role === "owner" ? "Make member" : "Make owner"),
-      el("button.btn.sm.danger", { onclick: () => confirmBox(`Remove ${m.display_name}?`, "Their login stops working right away. Entries they added stay, still labeled with their name.", "Remove",
-        async () => { await api("DELETE", `/api/household/members/${m.id}`); toast("Removed"); render(); }, true) }, "Remove")) : null));
-  const roleChange = async (m) => {
-    try { await api("PATCH", `/api/household/members/${m.id}`, { role: m.role === "owner" ? "member" : "owner" }); render(); } catch (x) { toast(x.message, true); }
+  // Time zone: decides when a new day and a new month start for the whole household.
+  const tz = await api("GET", "/api/timezones").catch(() => ({ zones: [], server: "" }));
+  const curZone = S.household.timezone || "", dev = deviceZone();
+  const zoneNames = [...new Set([...(curZone ? [curZone] : []), ...tz.zones])].sort();
+  const zone = el("select.input", { disabled: !manage, "aria-label": "Time zone", style: "max-width:320px" },
+    el("option", { value: "" }, `Server time (${tz.server || S.household.server_timezone || "server"})`),
+    zoneNames.map((z) => el("option", { value: z }, z.replace(/_/g, " "))));
+  zone.value = curZone;
+  const saveZone = async (value) => {
+    try {
+      await api("PATCH", "/api/household", { timezone: value });
+      toast(value ? `Time zone set to ${value.replace(/_/g, " ")}` : "Using the server's time");
+      await loadState(); render();
+    } catch (x) { toast(x.message, true); zone.value = curZone; }
+  };
+  zone.addEventListener("change", () => saveZone(zone.value));
+  const useDevice = manage && dev && dev !== curZone && tz.zones.includes(dev)
+    ? el("button.btn.sm", { type: "button", style: "margin-top:8px", onclick: () => saveZone(dev) }, `Use this device's zone (${dev.replace(/_/g, " ")})`)
+    : null;
+
+  // Changing a role: lowering or giving Member/Viewer takes no password; making someone a Partner does.
+  const changeRole = async (m, role) => {
+    if (role === m.role) return;
+    if (role === "partner") {
+      stepUpBox({ title: `Make ${m.display_name} a Partner`, okLabel: "Make Partner", onClose: () => render(),
+        why: "A Partner can change the budget, invite people and export data, so Banktab asks for your password first.",
+        run: async (creds) => {
+          await api("PATCH", `/api/household/members/${m.id}`, { role, ...creds }, { stepUp: true });
+          toast(`${m.display_name} is now a Partner`); await loadState();
+        } });
+      return;
+    }
+    try { await api("PATCH", `/api/household/members/${m.id}`, { role }); toast(`${m.display_name} is now a ${labelOf[role]}`); await loadState(); render(); }
+    catch (x) { toast(x.message, true); render(); }
+  };
+  const removeMember = (m) => confirmBox(`Remove ${m.display_name}?`, "Their login stops working right away. Entries they added stay, still labeled with their name.", "Remove",
+    async () => { await api("DELETE", `/api/household/members/${m.id}`); toast("Removed"); await loadState(); render(); }, true);
+  // The picker offers only the roles this person may hand out (from the server's grant list).
+  const rolePicker = (m) => {
+    const sel = el("select.input", { "aria-label": `Role for ${m.display_name}`, style: "max-width:150px", onchange: () => changeRole(m, sel.value) });
+    for (const r of grants) sel.append(el("option", { value: r }, labelOf[r]));
+    if (!grants.includes(m.role)) sel.prepend(el("option", { value: m.role, disabled: true }, labelOf[m.role] || m.role));
+    sel.value = m.role;
+    return sel;
+  };
+  const memberRow = (m) => {
+    const editable = m.manageable && grants.length > 0;
+    return el("tr", {},
+      el("td", { "data-l": "Person" }, m.display_name, m.id === S.user.id ? el("span.faint", {}, " (you)") : null,
+        el("div.small.faint", { style: "overflow-wrap:anywhere" }, m.email || "")),
+      el("td", { "data-l": "Role" }, editable ? rolePicker(m) : el("strong", {}, labelOf[m.role] || m.role),
+        el("div.small.faint", { style: "margin-top:4px;white-space:normal" }, descOf[m.role] || "")),
+      el("td.r", { "data-l": "Remove" }, editable ? el("button.btn.sm.danger", { onclick: () => removeMember(m) }, "Remove") : null));
   };
 
+  const backupBtn = can("export") ? el("div.actions", {}, el("button.btn.sm", { type: "button", onclick: () => stepUpBox({
+      title: "Download full backup", okLabel: "Download", why: "The backup holds everything in this budget, so Banktab asks for your password first.",
+      run: downloadBackup }) }, "Download full backup (.db)"),
+    el("span.small.faint", {}, "Everything in this budget as one file. Keep it somewhere safe.")) : null;
+
   fill(body,
+    roleNote([el("strong", {}, `You are the ${me.label}. `), descOf[me.role] || ""]),
     el("div.card.pad.form", { style: "max-width:620px;margin-bottom:14px" },
       el("div.field", {}, el("label", {}, "Household name"), name,
         el("div.small.faint", {}, "Shown in the menu. Everyone in the household shares one budget.")),
       el("div.field", {}, el("label", {}, "Currency"), currency, el("div.small.faint", {}, "How amounts are shown. Changing it doesn't convert anything. Only currencies with two decimal places (like dollars and euros) are offered, because Banktab keeps money in hundredths."),
         NOT_TWO_DECIMALS.has(S.household.currency) ? el("div.banner.warn", { role: "status", style: "margin-top:8px" },
           `${S.household.currency} doesn't use two decimal places, so amounts here may be shown 100 times too small (or too large). Nothing has been changed or deleted. Switch to a two-decimal currency, or ask for ${S.household.currency} support to be added.`) : null),
+      el("div.field", {}, el("label", {}, "Time zone"), zone, useDevice,
+        el("div.small.faint", {}, `Decides when a new day and a new month start for everyone in this household, so an entry added late on the 31st stays in that month. Today here is ${dateLabel(todayISO())}. Changing it never moves entries you've already added.${manage ? "" : " Only an Owner or a Partner can change it."}`)),
       el("div.field", {}, el("label", {}, "Left to assign buffer (optional)"), buffer,
         el("div.small.faint", {}, "The amount you like to keep unassigned for mistakes. Leave it empty to turn this off. When Left to assign (shown in Settings → Categories) is more than this, it's pointed out there so the extra can be given a job.")),
-      isOwner ? el("div.actions", {}, el("a.btn.sm", { href: "/api/household/backup" }, "Download full backup (.db)"),
-        el("span.small.faint", {}, "Everything in this budget as one file. Keep it somewhere safe.")) : null),
+      !manage ? el("p.small.faint", { style: "margin:0" }, `Your role (${me.label}) can see these settings but can't change them.`) : null,
+      backupBtn),
     el("div.group-h", {}, el("span", {}, "People")),
-    el("div.card.table-wrap", { style: "max-width:620px" }, el("table.t", {}, el("tbody", {}, h.members.map(memberRow)))));
+    el("div.card.table-wrap", { style: "max-width:620px" }, el("table.t.roles-table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Person"), el("th", {}, "Role"), el("th", {}))),
+      el("tbody", {}, h.members.map(memberRow)))),
+    el("div.card.pad", { style: "max-width:620px;margin-top:12px" },
+      el("div.section-title", {}, el("span", {}, "What each role can do")),
+      el("dl.role-list", {}, h.roles.map((r) => [el("dt", {}, r.label), el("dd", {}, r.description)]))));
 
-  if (isOwner) {
+  // The log is a section of the Household tab rather than a tab of its own: it sits next to the
+  // roles that can read it, and people without access simply don't see it. Members and Viewers
+  // get no section and no request; the server answers 403 for them anyway.
+  if (can("log")) fill(body, activitySection());
+
+  // Hand over ownership: Owner only. The Owner becomes a Partner and the chosen person becomes Owner.
+  if (owner) {
+    const others = h.members.filter((m) => m.id !== S.user.id);
+    const pick = el("select.input", { "aria-label": "New Owner", style: "max-width:220px" },
+      others.map((m) => el("option", { value: m.id }, `${m.display_name} · ${labelOf[m.role] || m.role}`)));
+    fill(body, el("div.group-h", { style: "margin-top:22px" }, el("span", {}, "Ownership")),
+      el("div.card.pad.form", { style: "max-width:620px" },
+        el("p.small.muted", { style: "margin:0" }, "The Owner can hand over the household, delete it and make people Partners. There is always exactly one Owner; handing it over makes you a Partner."),
+        others.length ? el("div.actions", { style: "align-items:center" }, pick, el("button.btn", { type: "button", onclick: () => {
+          const who = others.find((m) => String(m.id) === pick.value);
+          if (!who) return;
+          stepUpBox({ title: "Hand over ownership", okLabel: "Hand over ownership", onClose: () => render(),
+            why: `You become a Partner and ${who.display_name} becomes the Owner. Banktab asks for your password first.`,
+            run: async (creds) => {
+              await api("POST", "/api/household/transfer", { user_id: who.id, ...creds }, { stepUp: true });
+              toast(`${who.display_name} is now the Owner`); await loadState();
+            } });
+        } }, "Hand over ownership…")) : el("p.small.faint", { style: "margin:0" }, "Invite someone first: you can only hand over ownership to another person in the household.")));
+  }
+
+  if (mayInvite) {
+    const role = el("select.input", { "aria-label": "Their role", style: "max-width:150px" }, grants.map((r) => el("option", { value: r }, labelOf[r])));
+    if (grants.includes("member")) role.value = "member";
     const email = el("input.input", { type: "email", placeholder: "Their email (optional)", maxlength: 254, style: "flex:1;min-width:200px" });
     const out = el("div", {});
     fill(body,
       el("div.group-h", {}, el("span", {}, "Invite someone")),
       el("form.card.pad.form", {
         style: "max-width:620px",
-        onsubmit: async (e) => {
+        onsubmit: (e) => {
           e.preventDefault();
-          try {
-            const r = await api("POST", "/api/household/invites", { email: email.value });
-            const box = el("input.input", { value: r.link, readonly: true, "aria-label": "Invite link" });
-            out.replaceChildren(el("div.banner.info", { style: "margin:0;flex-direction:column;align-items:stretch" },
-              el("div", {}, r.emailed ? `Sent to ${email.value}. You can also share this link yourself:` : "Send them this link. It works once, for 7 days:"),
-              el("div.actions", { style: "flex-wrap:nowrap" }, box,
-                el("button.btn.sm", { type: "button", onclick: async () => { box.select(); try { await navigator.clipboard.writeText(r.link); toast("Copied"); } catch { document.execCommand("copy"); toast("Copied"); } } }, "Copy"))));
-            email.value = "";
-            loadInvites();
-          } catch (x) { toast(x.message, true); }
+          // An invite adds a new login to this budget, so it asks for the password (a stolen login
+          // cookie alone can't let someone in).
+          stepUpBox({ title: "Create invite link", okLabel: "Create link",
+            why: "An invite lets someone new into this budget, so Banktab asks for your password first.",
+            run: async (creds) => {
+              const r = await api("POST", "/api/household/invites", { email: email.value, role: role.value, ...creds }, { stepUp: true });
+              const box = el("input.input", { value: r.link, readonly: true, "aria-label": "Invite link" });
+              out.replaceChildren(el("div.banner.info", { style: "margin:0;flex-direction:column;align-items:stretch" },
+                el("div", {}, r.emailed ? `Sent to ${email.value}. You can also share this link yourself:` : "Send them this link. It works once, for 7 days:"),
+                el("div.actions", { style: "flex-wrap:nowrap" }, box,
+                  el("button.btn.sm", { type: "button", onclick: async () => { box.select(); try { await navigator.clipboard.writeText(r.link); toast("Copied"); } catch { document.execCommand("copy"); toast("Copied"); } } }, "Copy"))));
+              email.value = "";
+              loadInvites();
+            } });
         },
       },
         el("p.small.muted", { style: "margin:0" }, "They'll make their own login and share this budget with you (for example, a partner)."),
-        el("div.actions", {}, email, el("button.btn.primary", { type: "submit" }, "Create invite link")), out),
+        el("div.actions", {}, role, email, el("button.btn.primary", { type: "submit" }, "Create invite link")), out),
       el("div", { id: "invites" }));
     const loadInvites = async () => {
       const list = (await api("GET", "/api/household")).invites;
       const wrap = body.querySelector("#invites");
       wrap.replaceChildren(...(list.length ? [el("div.group-h", {}, el("span", {}, "Unused invites")),
         el("div.card.table-wrap", { style: "max-width:620px" }, el("table.t", {}, el("tbody", {}, list.map((i) => el("tr", {},
-          el("td", {}, i.email || "Link only", el("div.small.faint", {}, `expires ${i.expires_at.slice(0, 10)}`)),
+          el("td", {}, i.email || "Link only", el("div.small.faint", {}, `as ${i.role_label} · expires ${i.expires_at.slice(0, 10)}`)),
           el("td.r", {}, el("button.btn.sm", { onclick: async () => { await api("DELETE", `/api/household/invites/${i.id}`); loadInvites(); } }, "Cancel")))))))] : []));
     };
     loadInvites();
+  }
 
+  if (owner) {
     const pw = el("input.input", { type: "password", autocomplete: "current-password", placeholder: "Your password", style: "flex:1;min-width:180px" });
     fill(body,
       el("div.group-h", { style: "margin-top:28px" }, el("span", {}, "Danger zone")),
@@ -4909,11 +5351,15 @@ function settingsAccount(body) {
     try { await api("PATCH", "/api/account", { display_name: name.value }); toast("Saved"); await loadState(); } catch (x) { toast(x.message, true); }
   });
   const email = el("input.input", { type: "email", value: S.user.email || "", maxlength: 254, placeholder: "you@example.com", "aria-label": "Email" });
-  const saveEmail = el("button.btn.sm", { type: "button", onclick: async () => {
-    try {
-      const r = await api("PATCH", "/api/account", { email: email.value });
-      toast(r.verify_sent ? `Check ${email.value} for a link to confirm it` : "No change");
-    } catch (x) { toast(x.message, true); }
+  const saveEmail = el("button.btn.sm", { type: "button", onclick: () => {
+    if (email.value.trim() === (S.user.email || "")) return toast("No change");
+    const wanted = email.value;
+    stepUpBox({ title: "Change email", okLabel: "Change email",
+      why: "Your email is how a lost password gets reset, so Banktab asks for your password first." + (S.user.email ? " We'll also tell your current address." : ""),
+      run: async (creds) => {
+        const r = await api("PATCH", "/api/account", { email: wanted, ...creds }, { stepUp: true });
+        toast(r.verify_sent ? `Check ${wanted} for a link to confirm it` : "No change");
+      } });
   } }, "Save email");
   const cur = el("input.input", { type: "password", autocomplete: "current-password", "aria-label": "Current password" });
   const nw = el("input.input", { type: "password", autocomplete: "new-password", minlength: 10, "aria-label": "New password" });
@@ -4935,11 +5381,12 @@ function settingsAccount(body) {
       el("div.row2", {}, el("div.field", {}, el("label", {}, "Current"), cur), el("div.field", {}, el("label", {}, "New (10+ characters)"), nw)),
       el("div.actions", {}, el("button.btn.primary", { type: "submit" }, "Change password"))),
     twofaCard(),
-    aiCard(),
+    can("export") ? aiCard() : el("div.card.pad.form", { style: "max-width:520px;margin-bottom:14px" },
+      el("h2.card-title", {}, "AI connector"), el("p.small.muted", { style: "margin:0" }, `AI keys are made by the Owner or a Partner. Your role (${roleName()}) can't create or revoke them.`)),
     debugCard(),
     el("div.card.pad.form", { style: "max-width:520px" },
       el("div.actions", {},
-        el("a.btn", { href: "/api/export.csv" }, "Download all entries (CSV)"),
+        can("export") ? el("button.btn", { type: "button", onclick: () => csvExportBox("/api/export.csv") }, "Download all entries (CSV)") : null,
         el("a.btn", { href: "#/privacy" }, "Privacy"),
         el("button.btn", { onclick: async () => { try { const r = await api("POST", "/api/account/logout-others"); toast(r.signed_out ? `Signed out ${r.signed_out} other device${r.signed_out > 1 ? "s" : ""}` : "No other devices were signed in"); } catch (x) { toast(x.message, true); } } }, "Sign out other devices"),
         el("button.btn.danger", { onclick: async () => { forgetDrafts(); await dbg.stop(true); await api("POST", "/api/logout"); S = null; location.hash = "#/login"; } }, "Log out")),
@@ -5021,24 +5468,51 @@ function aiCard() {
   return card;
 }
 
+// A POST (password in the body, never in a URL), then the file is saved like a normal download. The file
+// goes from memory to disk through a short-lived blob: link: it is never in a page URL, the debug log
+// (this doesn't go through api()) or the service-worker cache (sw.js skips /api/ and anything not a GET).
+async function downloadFile(path, body, fallbackName, doneMsg) {
+  let r;
+  try { r = await fetch(path, { method: "POST", headers: { "X-Budget": "1", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) }); }
+  catch { throw new Error("Couldn't reach Banktab. Check your connection and try again."); }
+  if (!r.ok) {
+    const d = await r.json().catch(() => null);
+    // The login ended while the box was open: same as any other request (back to the login screen).
+    if (r.status === 401 && d?.detail === "Please log in") return api("GET", "/api/state");
+    throw new Error(d?.detail || `Something went wrong (${r.status})`);
+  }
+  const blob = await r.blob();
+  const name = /filename="?([^";]+)"?/.exec(r.headers.get("content-disposition") || "")?.[1] || fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast(doneMsg);
+}
+const downloadBackup = (creds) => downloadFile("/api/household/backup", creds, "banktab-backup.db", "Backup downloaded");
+
+// CSV exports ask for the password too: the file is every entry, with notes and who entered it.
+function csvExportBox(path, extra = {}) {
+  stepUpBox({ title: "Download CSV", okLabel: "Download",
+    why: "The file lists every entry with its notes, so Banktab asks for your password first. It's saved to this device only.",
+    run: (creds) => downloadFile(path, { ...extra, ...creds }, "banktab-export.csv", "CSV downloaded") });
+}
+
 function aiCreateDialog(d) {
   const name = el("input.input", { maxlength: 60, value: "Claude Code", "aria-label": "Key name", required: true });
-  const body = el("div", {});
-  const close = modal("New AI key", body, { onClose: () => render() });
-  fill(body, el("form.form", {
-    onsubmit: async (e) => {
-      e.preventDefault();
-      let k;
-      try { k = await api("POST", "/api/ai-keys", { name: name.value }); } catch (x) { return toast(x.message, true); }
-      showKey(k);
-    },
-  },
-    el("p.muted", { style: "margin:0" }, "Name it after where you'll use it, so you know which to revoke later."),
-    el("div.field", {}, el("label", {}, "Name"), name),
-    el("div.actions", {}, el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), el("button.btn.primary", { type: "submit" }, "Create key"))));
+  stepUpBox({ title: "New AI key", okLabel: "Create key", onClose: () => render(),
+    why: "An AI key can read your whole budget until you revoke it, so Banktab asks for your password first.",
+    lead: el("div", { style: "display:grid;gap:10px" },
+      el("p.muted", { style: "margin:0" }, "Name it after where you'll use it, so you know which to revoke later."),
+      el("div.field", {}, el("label", {}, "Name"), name)),
+    run: async (creds) => {
+      if (!name.value.trim()) throw new Error("Give the key a name, like the app you'll use it in.");
+      const k = await api("POST", "/api/ai-keys", { name: name.value, ...creds }, { stepUp: true });
+      return { show: (body, close) => showKey(k, body, close) };
+    } });
   name.select();
 
-  function showKey(k) {
+  function showKey(k, body, close) {
     const setups = aiSetups(k.url, k.key);
     const pane = el("div", {});
     const tabs = el("div.seg.ai-tabs", {}, setups.map(([label], i) => el("button", { type: "button", class: i ? null : "on", onclick: (e) => pick(i, e.currentTarget) }, label)));
@@ -5106,6 +5580,7 @@ function twofaSetupDialog() {
         e.preventDefault();
         let out;
         try { out = await api("POST", "/api/account/2fa/enable", { code: code.value }); } catch (x) { code.select(); return toast(x.message, true); }
+        S.user.twofa = true;   // so the next "password again" box asks for a code too, without a reload
         showCodes(out.recovery_codes, "Two-step login is on");
       },
     },
@@ -5143,7 +5618,7 @@ function twofaConfirmDialog(what) {
     onsubmit: async (e) => {
       e.preventDefault();
       try {
-        if (off) { await api("POST", "/api/account/2fa/disable", { password: pw.value, code: code.value }); close(); toast("Two-step login is off"); render(); }
+        if (off) { await api("POST", "/api/account/2fa/disable", { password: pw.value, code: code.value }); S.user.twofa = false; close(); toast("Two-step login is off"); render(); }
         else { const r = await api("POST", "/api/account/2fa/recovery-codes", { password: pw.value, code: code.value }); close(); recoveryCodesDialog(r.recovery_codes, "New recovery codes"); }
       } catch (x) { toast(x.message, true); }
     },
@@ -5215,6 +5690,10 @@ function moneyLoose(s) {
 }
 
 async function renderImport(body) {
+  if (!can("spend")) {
+    fill(body, roleNote(`Your role (${roleName()}) can see the budget but can't import entries. Ask the household Owner.`));
+    return;
+  }
   const file = el("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Bank CSV file" });
   const area = el("div", {});
   fill(body,
@@ -5422,6 +5901,10 @@ async function importReview(area, rows, skipped = [], { remap, fromSaved = false
 // "Check a statement": the weekly routine of putting the card statement next to the budget.
 async function renderStatement() {
   await loadState();
+  if (!can("spend")) {
+    $app.replaceChildren(shell("month", topBar("Check a statement", "#/month"), roleNote(readOnlyWhy())));
+    return;
+  }
   const file = el("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Statement CSV file" });
   const area = el("div", {});
   file.addEventListener("change", () => startStatement(area, file));
@@ -5485,10 +5968,11 @@ async function renderNetWorth(params) {
   const hasHoldings = vs.some((v) => v.valued === "holdings");
   retryWhileRefreshing(nw.refreshing, location.hash);
 
+  const mayVault = can("manage");
   const head = topBar("Net worth", null,
     el("span.grow", {}),
-    nw.vaults.some((v) => v.valued === "typed") ? el("button.btn", { type: "button", onclick: () => updateBalancesDialog(nw) }, "Update balances") : null,
-    el("button.btn.primary", { type: "button", onclick: () => vaultEditor(null) }, "+ Vault"));
+    mayVault && nw.vaults.some((v) => v.valued === "typed") ? el("button.btn", { type: "button", onclick: () => updateBalancesDialog(nw) }, "Update balances") : null,
+    mayVault ? el("button.btn.primary", { type: "button", onclick: () => vaultEditor(null) }, "+ Vault") : null);
 
   if (!nw.vaults.length) {
     $app.replaceChildren(shell("networth", head, el("div.card.pad.nw-empty", {},
@@ -5501,7 +5985,7 @@ async function renderNetWorth(params) {
         el("li", {}, pixIcon("shield"), el("span", {}, el("b", {}, "Savings, your home, loans: "), "type the balance now and then.")),
         el("li", {}, pixIcon("pouch"), el("span", {}, el("b", {}, "The Bank isn't counted: "), "budget money already has a job. It counts here once it lands in a vault."))),
       el("p.small.muted", {}, "Already keep an emergency fund? Set its balance on the ", el("a", { href: "#/fund" }, "Emergency fund page"), " and it joins your net worth."),
-      el("button.btn.primary", { type: "button", onclick: () => vaultEditor(null) }, "+ Add your first vault"))));
+      mayVault ? el("button.btn.primary", { type: "button", onclick: () => vaultEditor(null) }, "+ Add your first vault") : null)));
     return;
   }
 
@@ -5577,17 +6061,19 @@ async function renderNetWorth(params) {
 
 async function renderVault(id) {
   await loadState();
-  if (!Number.isInteger(id) || id < 1) return go("#/networth");
+  const gone = () => notFound("Account not found", "That account isn't in your net worth any more. It may have been deleted.", "#/networth", "Go to Net worth", "networth");
+  if (!Number.isInteger(id) || id < 1) return gone();
   let v;
-  try { v = await api("GET", `/api/vaults/${id}`); } catch (x) { toast(x.message, true); return go("#/networth"); }
+  try { v = await api("GET", `/api/vaults/${id}`); }
+  catch (x) { if (/was deleted|doesn't exist/.test(x.message)) return gone(); toast(x.message, true); return go("#/networth"); }
   const nw = await loadNetWorth();
   const holdings = v.valued === "holdings", debt = v.kind === "debt";
   retryWhileRefreshing(holdings && v.refreshing, location.hash);
   const first = v.history[0];
   const head = topBar(v.name, "#/networth",
     el("span.grow", {}),
-    el("button.btn", { type: "button", onclick: () => vaultEditor(v) }, "Edit"),
-    holdings ? el("button.btn.primary", { type: "button", onclick: () => importDialog(v) }, "Import", el("span.hide-sm", {}, " positions"))
+    can("manage") ? el("button.btn", { type: "button", onclick: () => vaultEditor(v) }, "Edit") : null,
+    !can("manage") ? null : holdings ? el("button.btn.primary", { type: "button", onclick: () => importDialog(v) }, "Import", el("span.hide-sm", {}, " positions"))
       : el("button.btn.primary", { type: "button", onclick: () => balanceDialog(v) }, "Update", el("span.hide-sm", {}, debt ? " owed" : " balance")));
   const badges = el("div.vault-badges", {},
     el("span.vb.acct", {}, pixIcon(VAULT_ICON[v.kind]), ` ${VAULT_KIND[v.kind]}`), el("span.vb.off", {}, ownerName(nw, v.owner_id)),
@@ -5610,7 +6096,7 @@ async function renderVault(id) {
     body = el("div.card.pad", {}, el("h2", { style: "margin-top:0" }, "Import your positions"),
       el("p.muted", {}, "Download the positions (holdings) file from your brokerage as a CSV, then import it here. Banktab keeps each fund's share count and prices them every day."),
       importHelp(),
-      el("button.btn.primary", { type: "button", onclick: () => importDialog(v) }, "Import positions"));
+      can("manage") ? el("button.btn.primary", { type: "button", onclick: () => importDialog(v) }, "Import positions") : null);
   } else if (holdings) {
     const base = v.value_cents - v.contrib_cents || 1;
     body = el("div", {},
@@ -5637,7 +6123,7 @@ async function renderVault(id) {
       el("thead", {}, el("tr", {}, el("th", {}, "Entered"), el("th.r", {}, debt ? "Owed" : "Balance"))),
       el("tbody", {}, typed.map((h) => el("tr", {}, el("td", {}, dateLabel(h.day)), el("td.r.num", {}, money(Math.abs(h.cents))))))))
       : el("div.card.pad", {}, el("p.muted", { style: "margin:0 0 12px" }, debt ? "Enter what's left on the loan from your latest statement." : "Enter today's balance to start its history."),
-        el("button.btn.primary", { type: "button", onclick: () => balanceDialog(v) }, debt ? "Enter what's owed" : "Enter balance"));
+        can("manage") ? el("button.btn.primary", { type: "button", onclick: () => balanceDialog(v) }, debt ? "Enter what's owed" : "Enter balance") : null);
   }
   $app.replaceChildren(shell("networth", head, badges, tiles, contrib, body,
     v.history.length > 1 ? el("div.card.pad", { style: "margin-top:14px" }, el("div.nw-label", {}, "Over time"), worthChart(v.history)) : null,
@@ -5714,9 +6200,9 @@ function vaultEditor(v) {
       el("div.small.faint", {}, "Money spent from that category, like a Roth IRA contribution or a car payment, counts here until the next import or balance you enter.")),
     err,
     el("div.actions", {},
-      isNew ? null : el("button.btn.danger", { type: "button", onclick: () => confirmBox(`Delete ${v.name}?`,
-        "The vault, its balance history and holdings are removed. The budget isn't touched.", "Delete vault",
-        async () => { await api("DELETE", `/api/vaults/${v.id}`); close(); NW = null; toast("Vault deleted"); go("#/networth"); }, true) }, "Delete"),
+      isNew ? null : el("button.btn.danger", { type: "button", onclick: () => deleteBox({ title: `Delete ${v.name}?`,
+        text: "The vault, its balance history and holdings are removed. The budget isn't touched.", okLabel: "Delete vault" },
+        async (creds) => { await api("DELETE", `/api/vaults/${v.id}`, creds, { stepUp: true }); close(); NW = null; toast("Vault deleted"); go("#/networth"); }) }, "Delete"),
       el("span.grow", {}),
       el("button.btn", { type: "button", onclick: () => close() }, "Cancel"), saveBtn)));
   if (isNew) name.focus();
@@ -5886,7 +6372,7 @@ async function renderRoute() {
       case "signup": return await renderSignup();
       case "verify": return await renderVerify(params);
       case "forgot": return renderForgot();
-      case "reset": return renderReset(params);
+      case "reset": return await renderReset(params);
       case "join": return await renderJoin(params);
       case "privacy": return renderPrivacy();
     }
@@ -5903,7 +6389,7 @@ async function renderRoute() {
       case "batch": return await renderBatch(params);
       case "statement": return await renderStatement();
       case "edit": return await renderEntryForm(params, +parts[1]);
-      case "search": return await renderSearch(decodeURIComponent(parts.slice(1).join("/")));
+      case "search": return await renderSearch(safeDecode(parts.slice(1).join("/")));
       case "place": return await renderPlace(params);
       case "reports": return await renderReports(params);
       case "trackers": return await renderTrackers(params);
@@ -5913,7 +6399,8 @@ async function renderRoute() {
       case "vault": return await renderVault(+parts[1]);
       case "cards": return await renderCards(params);
       case "settings": return await renderSettings(params);
-      default: return go("#/bank");
+      case undefined: return go("#/bank");   // "#/" on its own
+      default: return notFound("Page not found", "There's no page at this address. It may have a typo, or the page has moved.");
     }
   } catch (x) {
     if (x.message !== "Please log in") toast(x.message, true);

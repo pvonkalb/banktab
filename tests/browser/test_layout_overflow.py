@@ -314,3 +314,88 @@ def test_hostile_rows_never_widen_month_or_history_tables(browser, server, logge
     pg.ctx.close()
     assert errors == []
     assert bad == [], "\n".join(bad)
+
+
+@pytest.fixture(scope="module")
+def everyday_group(browser, server, logged_in, seeded, huge_group):
+    """One group budgeted $3,518.89 a month (3 months: $10,556.67) and one budgeted $1,234,567.89, so the
+    fund page shows an everyday figure and a seven-figure one beside the $2.47M hostile group."""
+    pg = _page(browser, server, logged_in["mike"])
+    ym = pg.api("GET", "/api/state")["summary"]["ym"]
+    for name, grp, cents in [("Steady rent", "Steady", 351_889), ("Seven figures", "Seven figures", BIG)]:
+        cat = pg.api("POST", "/api/categories", {"name": name, "grp": grp})["id"]
+        pg.api("PUT", f"/api/months/{ym}/budgets/{cat}", {"amount_cents": cents})
+    pg.ctx.close()
+
+
+# Every fund figure: how many lines it takes, whether it sits inside its card, and its text. Lines are counted by
+# their distinct tops: a figure with a <wbr> after each comma gets one rect per piece even when it's all on one line.
+AMOUNTS_JS = """() => [...document.querySelectorAll(".fund-amt")].filter((e) => e.getClientRects().length).map((e) => {
+  const r = e.getBoundingClientRect(), card = e.closest(".card").getBoundingClientRect();
+  const lines = new Set([...e.getClientRects()].map((q) => Math.round(q.top))).size;
+  return { t: e.textContent, lines, inside: r.left >= card.left - 1 && r.right <= card.right + 1 };
+})"""
+
+
+@pytest.mark.parametrize("w", [320, 390, 768])
+def test_fund_amounts_stay_on_one_line(browser, server, logged_in, seeded, huge_group, everyday_group, w):
+    """At 320 the 3- and 6-month columns showed "$10," on one line and "556.67" on the next, which reads
+    as two numbers. On phones every amount up to $99,999,999.99 is now one line, inside its card; only longer
+    text (a huge cover like "9,999,999,999.0 mo") may still wrap at a comma. 768 keeps its table as it was,
+    where a $2M group's figures may still wrap at a comma to fit, and nothing scrolls."""
+    pg = _page(browser, server, logged_in["mike"], viewport={"width": w, "height": 900})
+    pg.go("#/fund")
+    pg.p.locator("table.fund-grp").wait_for()
+    shown = pg.p.evaluate(AMOUNTS_JS)
+    texts = {a["t"] for a in shown}
+    for amt in ["$10,556.67", "$1,234,567.89", "$3,703,703.67", "$7,407,407.34", "$99,999,999.99"]:
+        assert amt in texts, f"{amt} is on the page as one figure"
+    if w < 768:
+        assert [a for a in shown if a["lines"] != 1] == [], "each figure takes one line"
+    assert [a for a in shown if not a["inside"]] == [], "each figure stays inside its card"
+    wrapped = pg.p.locator(".wrap-amt:not(.fund-amt)").all_inner_texts()
+    assert [t for t in wrapped if len(t.replace("​", "").replace("\n", "")) <= 14] == [], "only huge text wraps"
+    assert pg.p.evaluate(FUND_JS) == []
+    # Phones get the short lists; 768 and wider keep the table and its headers (this change leaves them alone).
+    assert pg.p.locator("table.fund-grp thead").is_visible() == (w >= 768)
+    errors = list(pg.errors)
+    pg.ctx.close()
+    assert errors == []
+
+
+@pytest.mark.parametrize("theme", ["bank", "paper"])
+def test_fund_misuse_amounts_stay_in_card_at_320(browser, server, logged_in, seeded, huge_group, everyday_group, theme):
+    """Misuse at the narrowest phone: a group budgeted $9,999,999.99 a month and a staging bucket that is
+    $9,999,999.99 overdrawn. Every figure, the negative one too, stays inside its card and nothing scrolls."""
+    pg = _page(browser, server, logged_in["mike"], viewport={"width": 320, "height": 900})
+    ym = pg.api("GET", "/api/state")["summary"]["ym"]
+    big = pg.api("POST", "/api/categories", {"name": f"Max budget {theme}", "grp": "Max budget"})["id"]
+    pg.api("PUT", f"/api/months/{ym}/budgets/{big}", {"amount_cents": 999_999_999})
+    stage = pg.api("POST", "/api/categories", {"name": f"Overdrawn stage {theme}", "grp": "Max budget"})["id"]
+    entry = pg.api("POST", "/api/entries", {"ym": ym, "category_id": stage, "kind": "spend",
+                                            "amount_cents": 999_999_999, "description": "Overdraw"})
+    pg.api("PATCH", "/api/household/fund-category", {"category_id": stage})
+    try:
+        pg.go("#/fund")
+        pg.p.locator("table.fund-grp").wait_for()
+        # Both themes share the layout; set it on the page so the check covers each one's fonts and borders.
+        pg.p.evaluate(f"document.documentElement.setAttribute('data-theme', '{theme}')")
+        neg = pg.p.locator(".card b.num", has_text="9,999,999.99").first
+        neg.wait_for()
+        assert "-" in neg.inner_text() or "−" in neg.inner_text(), "the overdrawn bucket shows as negative"
+        outside = pg.p.evaluate("""() => [...document.querySelectorAll('.card .num, .card .fund-amt')]
+          .filter((e) => e.getClientRects().length).filter((e) => {
+            const r = e.getBoundingClientRect(), c = e.closest('.card').getBoundingClientRect();
+            return r.left < c.left - 1 || r.right > c.right + 1; }).map((e) => e.textContent)""")
+        assert outside == [], f"figures past their card: {outside}"
+        assert pg.p.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert [a for a in pg.p.evaluate(AMOUNTS_JS) if a["lines"] != 1] == [], "each figure takes one line"
+        assert pg.p.evaluate(FUND_JS) == []
+        errors = list(pg.errors)
+    finally:
+        # Put the household back so later tests see the page they expect.
+        pg.api("PATCH", "/api/household/fund-category", {"category_id": 0})
+        pg.api("DELETE", f"/api/entries/{entry['id']}")
+        pg.api("PUT", f"/api/months/{ym}/budgets/{big}", {"amount_cents": 0})
+        pg.ctx.close()
+    assert errors == []
